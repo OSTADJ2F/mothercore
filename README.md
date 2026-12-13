@@ -78,20 +78,41 @@ The output binary is produced at `target\release\mothercore.exe`.
 
 ---
 
-## Architecture Overview
+## Architecture & Memory Model
 
+<p align="center">
+  <img src="docs/images/memory-architecture.svg" width="100%" alt="Mothercore Animated Memory and Execution Architecture">
+</p>
+
+| Memory Pool | Who Uses It | Host Location | How Data Moves |
+|---|---|---|---|
+| **Alias Pool (Render Targets & Pass Buffers)** | GPU only | **VRAM** (shared physical heaps) | Never copied back to RAM |
+| **Dynamic CPU-Written Buffers** | CPU writes, GPU reads | **RAM + VRAM** | Dirty 4 KB / 64 KB pages uploaded via fence-reused staging ring |
+| **Shared CPU + GPU Heaps** | CPU & GPU | **VRAM (ReBAR GPU Upload Heap)** | CPU writes land directly in CPU-visible VRAM on ReBAR + Win11 24H2+ |
+| **Streamed Textures** | GPU | **VRAM** (D3D12MA 128 MiB heaps) | Sub-allocated blocks filled via DirectStorage & staging ring |
+| **Explicit CPU Readbacks** | GPU writes, CPU reads | **VRAM → Readback Buffer** | Selective copyback only for known CPU-read targets |
+
+---
+
+## Security & Binary Verification (`v0.2.3`)
+
+Every release binary is built directly from this open-source repository with stripped debug symbols and zero embedded local paths.
+
+| Check | Result |
+|---|---|
+| **Release Binary** | `mothercore.exe` (`v0.2.3`, 35.86 MB) |
+| **SHA-256** | `cad9d70dc25feb173ed89a886645e8a52a624dcf09607aaf88b26376a6fa1d02` |
+| **Windows Defender (`MpCmdRun`)** | Clean — **0 threats detected** |
+| **VirusTotal** | [View VirusTotal Report](https://www.virustotal.com/gui/file/cad9d70dc25feb173ed89a886645e8a52a624dcf09607aaf88b26376a6fa1d02) |
+
+Verify locally in PowerShell:
+```powershell
+(Get-FileHash .\mothercore.exe -Algorithm SHA256).Hash.ToLower()
 ```
-Target x86-64 Binary ─► mothercore-loader ──► Native x86-64 execution
-                        prepare / map / bind        │ imports
-                                                    ▼
-                                             mothercore-hle ──► Host Windows APIs
-                                                    │ D3D12.X
-                                                    ▼
-                                             mothercore-gpu ──► Host D3D12 + DLSS / FSR / XeSS
-                                                    │ shader containers
-                                                    ▼
-                                            mothercore-shader ◄─► Disk Shader & Pipeline Cache
-```
+
+---
+
+## Crate Overview
 
 | Crate / App | Responsibility |
 |---|---|
