@@ -251,5 +251,5 @@
   <text x="334" y="594" class="card-body">Command lists &amp; VRAM heap allocations</text>
   <circle cx="622" cy="590" r="4" fill="#F26C5B"/>
   <text x="634" y="594" class="card-body">Selective GPU → CPU readback (on demand only)</text>
-  <text x="1088" y="594" text-anchor="end" class="badge" fill="#64748B">MOTHERCORE v0.2.3</text>
+  <text x="1088" y="594" text-anchor="end" class="badge" fill="#64748B">MOTHERCORE v0.2.4</text>
 </svg>

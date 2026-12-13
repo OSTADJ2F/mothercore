@@ -1,6 +1,6 @@
-# Pre-Benchmark Build Verification — Mothercore `v0.2.3`
+# Pre-Benchmark Build Verification — Mothercore `v0.2.4`
 
-**Build**: `Mothercore v0.2.3` (`f1e98c2`, `x86-64-v3`, Fat-LTO, Matched-IR PGO)  
+**Build**: `Mothercore v0.2.4` (`x86-64-v3`, Fat-LTO, Matched-IR PGO)  
 **Shader Pipeline**: 100% pure native DXIL translation (zero HLSL replacement shaders)  
 **Default Frame Generation**: Off (`ngx` backend; native benchmarks run with Frame Generation disabled)
 
