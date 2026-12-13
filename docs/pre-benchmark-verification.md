@@ -47,18 +47,17 @@
 
 ## Reference Verification Run — This Build (Downtown City Walk + Camera Spin, 45s)
 
-*Binary: `mothercore.exe` (`v0.2.5`, SHA-256 `d7b88010272c9ad2e798f6529f29c74a29b36b106fea201755713ed7e0afdf8a`)*  
+*Binary: `mothercore.exe` (`v0.2.5`, SHA-256 `ea22e6a1e6dac6d0bbefcd0bec734b9b535f0fd472d67f45a0234babc607d57c`)*  
 *Hardware: AMD Ryzen 7 5800X3D · NVIDIA GeForce RTX 5080 (16 GB) · 2560×1440 Windowed · DLSS Quality · Frame Generation OFF*
 
 | Metric | Measured Result |
 |---|---|
-| **Samples / Window** | `1,499` frames (`44.9 s` after `12 s` settle) |
-| **Average FPS** | **33.33 FPS** (`30.00 ms`) |
-| **Median FPS** | **33.48 FPS** (`29.87 ms`) |
-| **P95 FPS** | **27.95 FPS** (`35.78 ms`) |
-| **P99 FPS** | **26.06 FPS** (`38.37 ms`) |
-| **1% Low FPS** | **24.83 FPS** (`40.28 ms`) |
-| **Longest Frame** | **45.82 ms** (`>40 ms: 6`, `>50 ms: 0`) |
-| **Average Draws / Frame** | `7,323` (peaking at `11,904` draws/frame) |
+| **Samples / Window** | `1,449` frames (`45.0 s` after `12 s` settle) |
+| **Average FPS** | **32.19 FPS** (`31.06 ms`) |
+| **Median FPS** | **32.68 FPS** (`30.60 ms`) |
+| **P95 FPS** | **26.08 FPS** (`38.34 ms`) |
+| **P99 FPS** | **24.41 FPS** (`40.96 ms`) |
+| **1% Low FPS** | **19.85 FPS** (`50.39 ms`) |
+| **Average Draws / Frame** | `6,913` (peaking at `12,480` draws/frame) |
 | **Dropped Draws (Pipeline / Indirect)** | `0` / `0` |
-| **GPU Wait / Fence Wait at Present** | `0.0 ms` on GPU · `0.000 ms` fence wait · `0.000 ms` queue-release wait · `0` runs > 8 ms late |
+| **GPU Wait / Fence Wait at Present** | `0.000 ms` fence wait · `0.000 ms` queue-release wait |
