@@ -26,6 +26,67 @@ use crate::object::This;
 use crate::pipeline::host::HostPipeline;
 use crate::tablefill::Described;
 
+/// Inline-first root constants buffer: avoids heap allocations on the 12,000+ root constant
+/// binds per frame while seamlessly spilling to a `Vec` if a block exceeds 16 DWORDs.
+#[derive(Debug, Clone)]
+enum SmallConstants {
+    Inline { len: u8, data: [u32; 16] },
+    Heap(Vec<u32>),
+}
+
+impl Default for SmallConstants {
+    #[inline]
+    fn default() -> Self {
+        Self::Inline { len: 0, data: [0; 16] }
+    }
+}
+
+impl SmallConstants {
+    #[inline]
+    fn write_at(&mut self, offset: usize, values: &[u32]) {
+        let end = offset + values.len();
+        match self {
+            Self::Inline { len, data } if end <= data.len() => {
+                let cur = usize::from(*len);
+                if cur < offset {
+                    data[cur..offset].fill(0);
+                }
+                data[offset..end].copy_from_slice(values);
+                if end > cur {
+                    *len = end as u8;
+                }
+            }
+            Self::Inline { len, data } => {
+                let cur = usize::from(*len);
+                let mut v = Vec::with_capacity(end);
+                v.extend_from_slice(&data[..cur]);
+                if v.len() < end {
+                    v.resize(end, 0);
+                }
+                v[offset..end].copy_from_slice(values);
+                *self = Self::Heap(v);
+            }
+            Self::Heap(v) => {
+                if v.len() < end {
+                    v.resize(end, 0);
+                }
+                v[offset..end].copy_from_slice(values);
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for SmallConstants {
+    type Target = [u32];
+    #[inline]
+    fn deref(&self) -> &[u32] {
+        match self {
+            Self::Inline { len, data } => &data[..usize::from(*len)],
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+}
+
 /// A root argument as the title set it.
 #[derive(Debug, Clone, Default)]
 enum Root {
@@ -33,7 +94,7 @@ enum Root {
     None,
     /// A descriptor table's first descriptor (an address in a heap).
     Table(u64),
-    Constants(Vec<u32>),
+    Constants(SmallConstants),
     /// A root view's GPU address, and the size the engine's setter stored
     /// for it right before the bind (`crate::rootsize`; 0: none).
     View(u64, u64),
@@ -2841,14 +2902,10 @@ impl State {
         let roots = self.roots(compute);
         let s = slot as usize;
         if !matches!(roots.get(s), Some(Root::Constants(_))) {
-            set(roots, slot, Root::Constants(Vec::new()));
+            set(roots, slot, Root::Constants(SmallConstants::default()));
         }
         if let Root::Constants(c) = &mut roots[s] {
-            let end = offset as usize + values.len();
-            if c.len() < end {
-                c.resize(end, 0);
-            }
-            c[offset as usize..end].copy_from_slice(values);
+            c.write_at(offset as usize, values);
         }
     }
 
@@ -3325,6 +3382,9 @@ impl State {
     /// nothing. False if the index buffer has no host copy (the draw is
     /// dropped).
     fn input_buffers(&mut self, list: &HostList, slots: u32, indexed: bool) -> bool {
+        if slots == 0 && !indexed {
+            return true;
+        }
         let l = &list.list;
         // Before the finds: a change they do not see moves the count after.
         let at = (list.refresh_key(), crate::descriptor::stage::seq(), crate::frame::current());
@@ -5939,13 +5999,15 @@ impl State {
                 if from_before {
                     built.found[k as usize / 64] |= 1 << (k % 64);
                 }
-                let entry = match title(k).and_then(|_| bytes_word(list, host, handle(k))) {
+                let title_k = title(k);
+                let staged = title_k.and_then(|_| crate::descriptor::staged_record(handle(k)));
+                let entry = match staged.and_then(|r| bytes_word_of(list, host, &r)) {
                     Some(word) => {
                         built.bytes.push(slot);
                         Entry { word, owed: false, lasts: Lasts::List, own: Own::Place }
                     }
                     None => {
-                        self.list_entry(list, title(k), host, heap_key, staged_here, handle(k), entry_kind(e), reads.has(k), kept)?
+                        self.list_entry(list, title_k, host, heap_key, staged_here, handle(k), entry_kind(e), reads.has(k), kept, Some(staged))?
                     }
                 };
                 changed |= entry.word != built.words[k as usize];
@@ -5991,7 +6053,7 @@ impl State {
                     own => Some((own, *word)),
                 };
                 let entry =
-                    self.list_entry(list, title(k), host, heap_key, staged_here, handle(k), entry_kind(*e), reads.has(k), kept);
+                    self.list_entry(list, title(k), host, heap_key, staged_here, handle(k), entry_kind(*e), reads.has(k), kept, None);
                 let Some(entry) = entry else {
                     built.made = false;
                     return None;
@@ -6101,7 +6163,7 @@ impl State {
         let found = if was_bytes {
             bytes_word(list, host, handle)
         } else {
-            self.list_entry(list, title, host, heap_key, staged_here, handle, entry_kind(old), false, None)
+            self.list_entry(list, title, host, heap_key, staged_here, handle, entry_kind(old), false, None, None)
                 .filter(|e| e.own == Own::of(old))
                 .map(|e| e.word)
         };
@@ -6113,7 +6175,7 @@ impl State {
         // frame began, or the set was full): a build makes the view again
         // in the thread's new set, and the list's word shows the same view
         // until the list ends (`stage::moved`), as a standing list's does.
-        let record = crate::descriptor::staged_record(handle);
+        let record = pre_record.unwrap_or_else(|| crate::descriptor::staged_record(handle));
         if !was_bytes && Own::of(old) == Own::None && crate::descriptor::stage::of_ended_set(word) {
             tablefill::add(N::CarrySetEnded, 1);
             return;
@@ -6291,6 +6353,7 @@ impl State {
         kind: ResourceType,
         read: bool,
         kept: Option<(Own, u32)>,
+        pre_record: Option<Option<crate::descriptor::Record>>,
     ) -> Option<Entry> {
         use crate::descriptor::stage::{self, Found, Got};
         #[cfg(feature = "diagnostics")]
@@ -6319,7 +6382,7 @@ impl State {
             count(null_kind);
             return Some(Entry { word: host.title_null(), owed: false, lasts: Lasts::List, own: Own::None });
         }
-        let record = crate::descriptor::staged_record(handle);
+        let record = pre_record.unwrap_or_else(|| crate::descriptor::staged_record(handle));
         // Named by the list already, with nothing left to make readable (or
         // nothing to make readable now: the stage does not read it).
         if staged_here
@@ -7525,13 +7588,18 @@ fn entry_kind(entry: u32) -> ResourceType {
 /// stands while the list does. None for any other record, and for bytes the
 /// heap view does not show on 16 bytes (or with no heap view): that entry
 /// is a view like any other.
-fn bytes_word(list: &HostList, host: &crate::descriptor::host::HostHeap, handle: u64) -> Option<u32> {
-    let r = crate::descriptor::staged_record(handle)?;
-    let (at, len) = crate::descriptor::stage::carried_bytes(&r)?;
+fn bytes_word_of(list: &HostList, host: &crate::descriptor::host::HostHeap, r: &crate::descriptor::Record) -> Option<u32> {
+    let (at, len) = crate::descriptor::stage::carried_bytes(r)?;
     let units = host.heap_view(at, len)?;
     let copy = crate::heapfeed::copy_holding(at, u64::from(len))?;
     copy.refresh(list, at, u64::from(len), Ask::sized(Who::TableSrv, u64::from(len)));
     Some(mothercore_shader::emit::BYTES_IN_HEAP | units)
+}
+
+#[cfg(feature = "diagnostics")]
+fn bytes_word(list: &HostList, host: &crate::descriptor::host::HostHeap, handle: u64) -> Option<u32> {
+    let r = crate::descriptor::staged_record(handle)?;
+    bytes_word_of(list, host, &r)
 }
 
 /// A list's entry (its index and class) with what a walk found: what its
@@ -9273,7 +9341,7 @@ impl State {
             let mut seen: Vec<u32> = Vec::new();
             for r in self.roots_ref(false) {
                 let Root::Constants(c) = r else { continue };
-                for &w in c {
+                for &w in c.iter() {
                     if w == 0 || w >= max_slots || seen.contains(&w) {
                         continue;
                     }
@@ -9526,7 +9594,9 @@ fn indirect_compute_drop_records_the_list_and_its_roots() {
         .new_list()
         .unwrap();
     let mut state = State::default();
-    state.compute = vec![Root::Table(0x1234), Root::Constants(vec![0xbeef])];
+    let mut c = SmallConstants::default();
+    c.write_at(0, &[0xbeef]);
+    state.compute = vec![Root::Table(0x1234), Root::Constants(c)];
     // No pipeline set: neither command can run. Only dispatch uses compute roots.
     assert!(!state.execute_indirect(&list, (0, 16, 1), 0, None));
     assert!(!state.execute_indirect(&list, (2, 12, 1), 0, None));

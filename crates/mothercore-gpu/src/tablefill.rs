@@ -55,10 +55,40 @@ pub(crate) const CLASS_SHIFT: u32 = 16;
 /// The entry's index in the table.
 pub(crate) const INDEX: u32 = 0xFFFF;
 
+struct LayoutSlot {
+    layout: u64,
+    persistent: bool,
+    count: u32,
+    entries: Vec<u32>,
+}
+
+const LAYOUT_CACHE_LEN: usize = 512;
+
+struct LayoutCache {
+    slots: Box<[LayoutSlot]>,
+}
+
+impl LayoutCache {
+    fn new() -> Self {
+        let slots = (0..LAYOUT_CACHE_LEN)
+            .map(|_| LayoutSlot { layout: 0, persistent: false, count: 0, entries: Vec::new() })
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Self { slots }
+    }
+
+    #[inline]
+    fn idx(layout: u64, persistent: bool) -> usize {
+        (((layout >> 4) ^ (layout >> 13) ^ u64::from(persistent)) as usize) & (LAYOUT_CACHE_LEN - 1)
+    }
+}
+
 thread_local! {
     /// The thread's last fill no bind has taken: the table's address and
     /// its layout (0: none).
     static NOTE: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    /// Lock-free direct-mapped cache of parsed immutable `rage_desc_table_layout` descriptors.
+    static LAYOUT_CACHE: std::cell::RefCell<LayoutCache> = std::cell::RefCell::new(LayoutCache::new());
 }
 
 /// The title has filled the table at `table` (its CPU address, which is the
@@ -76,18 +106,26 @@ thread_local! {
 pub fn filled(table: u64, layout: u64) {
     add(N::Fills, 1);
     if layout != 0 {
-        // SAFETY: the layout the title's fill has just read, title data.
-        let [a, b] = unsafe { [((layout + 10) as *const u8).read(), ((layout + 12) as *const u8).read()] };
-        if a | b != 0 {
-            add(N::OddLayouts, 1);
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| {
-                tracing::warn!(
-                    layout = format_args!("{layout:#x}"),
-                    "descriptor tables: a transient table's layout has bytes +10 or +12 set, which its fill does not read \
-                     (said once; counted)"
-                )
-            });
+        let idx = LayoutCache::idx(layout, false);
+        let known = LAYOUT_CACHE.with(|cache| {
+            let c = cache.borrow();
+            let slot = &c.slots[idx];
+            slot.layout == layout && !slot.persistent
+        });
+        if !known {
+            // SAFETY: the layout the title's fill has just read, title data.
+            let [a, b] = unsafe { [((layout + 10) as *const u8).read(), ((layout + 12) as *const u8).read()] };
+            if a | b != 0 {
+                add(N::OddLayouts, 1);
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| {
+                    tracing::warn!(
+                        layout = format_args!("{layout:#x}"),
+                        "descriptor tables: a transient table's layout has bytes +10 or +12 set, which its fill does not read \
+                         (said once; counted)"
+                    )
+                });
+            }
         }
     }
     NOTE.set((table, layout));
@@ -123,6 +161,20 @@ pub(crate) fn entries(described: Described, out: &mut Vec<u32>) -> Option<u32> {
     if layout == 0 {
         return None;
     }
+    let idx = LayoutCache::idx(layout, persistent);
+    let cached = LAYOUT_CACHE.with(|cache| {
+        let c = cache.borrow();
+        let slot = &c.slots[idx];
+        if slot.layout == layout && slot.persistent == persistent {
+            out.extend_from_slice(&slot.entries);
+            Some(slot.count)
+        } else {
+            None
+        }
+    });
+    if let Some(count) = cached {
+        return Some(count);
+    }
     let byte = |at: u64| -> u32 {
         // SAFETY: a layout the title's fill or table object names, title
         // data that lives as long as the program or the object using it.
@@ -136,6 +188,7 @@ pub(crate) fn entries(described: Described, out: &mut Vec<u32>) -> Option<u32> {
     } else {
         [(SRV, byte(11)), (UAV, byte(13)), (CBV, byte(15))]
     };
+    let start_len = out.len();
     let mut at = layout + 24;
     out.reserve(runs.iter().map(|r| r.1 as usize).sum());
     for (class, n) in runs {
@@ -159,6 +212,15 @@ pub(crate) fn entries(described: Described, out: &mut Vec<u32>) -> Option<u32> {
             out.push(k | class << CLASS_SHIFT);
         }
     }
+    LAYOUT_CACHE.with(|cache| {
+        let mut c = cache.borrow_mut();
+        let slot = &mut c.slots[idx];
+        slot.layout = layout;
+        slot.persistent = persistent;
+        slot.count = count;
+        slot.entries.clear();
+        slot.entries.extend_from_slice(&out[start_len..]);
+    });
     Some(count)
 }
 

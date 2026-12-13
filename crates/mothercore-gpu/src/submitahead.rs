@@ -49,17 +49,17 @@ use std::time::Instant;
 /// Maximum queued calls before the title thread waits for room (counted).
 const MOST_QUEUED: usize = 64;
 
-/// Whether an opt-in switch value enables the feature (`1`, `on`, `true`).
-fn opted_value(v: &str) -> bool {
+/// Whether `MOTHERCORE_SUBMIT_AHEAD` is disabled (`0`, `off`, `false`).
+fn opted_off(v: &str) -> bool {
     let v = v.trim();
-    v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
+    v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false")
 }
 
-/// Whether `MOTHERCORE_SUBMIT_AHEAD=1` is active (opt-in, default off).
+/// Whether `MOTHERCORE_SUBMIT_AHEAD` is active (on by default; set `=0` or `=off` to disable).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        if !std::env::var("MOTHERCORE_SUBMIT_AHEAD").is_ok_and(|v| opted_value(&v)) {
+        if std::env::var("MOTHERCORE_SUBMIT_AHEAD").is_ok_and(|v| opted_off(&v)) {
             return false;
         }
         if !crate::host::late() {

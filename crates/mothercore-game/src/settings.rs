@@ -125,7 +125,7 @@ impl Target {
             Target::HdrPeakNits => Some("the display's own"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
-            Target::Reflex => Some("on"),
+            Target::Reflex => Some("off"),
             Target::ReflexWarp => Some("off"),
             Target::AntiLag2 => Some("off"),
             Target::FrameGeneration => Some("off"),

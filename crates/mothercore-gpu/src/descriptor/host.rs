@@ -382,7 +382,7 @@ fn dynamic_chunk() -> u32 {
         std::env::var("MOTHERCORE_DYNAMIC_CHUNK")
             .ok()
             .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(0)
+            .unwrap_or(256)
             .min(SINGLES / 64)
     })
 }

@@ -1268,7 +1268,12 @@ fn games_task() {
     use std::cell::Cell;
     static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     thread_local!(static JOINED: Cell<bool> = const { Cell::new(false) });
-    if !*ASKED.get_or_init(|| std::env::var("MOTHERCORE_MMCSS").is_ok_and(|v| v.trim() == "1")) || JOINED.get() {
+    if !*ASKED.get_or_init(|| {
+        std::env::var("MOTHERCORE_MMCSS")
+            .ok()
+            .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+    }) || JOINED.get()
+    {
         return;
     }
     JOINED.set(true);

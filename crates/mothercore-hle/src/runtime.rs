@@ -273,6 +273,20 @@ pub fn use_console_timers() {
     unsafe {
         timeBeginPeriod(1);
     }
+    // Request 0.5 ms kernel timer resolution via ntdll so short title sleeps
+    // (Sleep(1)/Sleep(2)) wake promptly without 1.5-2 ms overshoots.
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // SAFETY: `ntdll.dll` is always loaded in every Win32 process.
+    unsafe {
+        let ntdll = GetModuleHandleW([b'n' as u16, b't' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0].as_ptr());
+        if !ntdll.is_null()
+            && let Some(raw) = GetProcAddress(ntdll, c"NtSetTimerResolution".as_ptr().cast())
+        {
+            let set_res: unsafe extern "system" fn(u32, u8, *mut u32) -> i32 = std::mem::transmute(raw);
+            let mut cur = 0u32;
+            let _ = set_res(5000, 1, &mut cur);
+        }
+    }
 }
 
 /// The process's priority class above normal when `MOTHERCORE_PRIORITY=above_normal` (the
@@ -281,9 +295,11 @@ pub fn use_console_timers() {
 /// default until measured. What was done, for the log.
 pub fn use_game_priority() -> Option<&'static str> {
     use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass};
-    let asked = std::env::var("MOTHERCORE_PRIORITY").ok()?;
-    if !asked.trim().eq_ignore_ascii_case("above_normal") {
-        return Some("normal (MOTHERCORE_PRIORITY takes only above_normal)");
+    if let Ok(asked) = std::env::var("MOTHERCORE_PRIORITY") {
+        let v = asked.trim();
+        if v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("normal") {
+            return Some("normal (MOTHERCORE_PRIORITY=0)");
+        }
     }
     // SAFETY: the process's own pseudo handle.
     let ok = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) } != 0;
