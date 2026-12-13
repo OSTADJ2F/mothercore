@@ -27,9 +27,15 @@ use windows::core::Interface;
 /// Maximum per-vertex-VA alpha sources retained in `VERTEX_SOURCES`.
 const MAX_VERTEX_SOURCES: usize = 16384;
 
-/// Default maximum deferred BLAS rebuilds drained per frame.
+/// Default maximum deferred BLAS OMM rebuilds drained per frame (bounded by
+/// [`STREAMED_REBUILD_TRIANGLE_BUDGET`] triangles per frame).
 #[allow(dead_code)]
-const DEFAULT_REBUILD_BUDGET: usize = 4;
+const DEFAULT_REBUILD_BUDGET: usize = 128;
+
+/// Maximum streamed BLAS OMM rebuild triangles per frame so rebuilds stay
+/// bounded without stalling a frame.
+#[allow(dead_code)]
+pub(crate) const STREAMED_REBUILD_TRIANGLE_BUDGET: u64 = 120_000;
 
 /// Maximum entries retained in the diagnostic draw-buffer span tracker.
 const MAX_OBSERVED_DRAW_BUFFERS: usize = 4096;
@@ -589,6 +595,22 @@ pub(crate) fn vertex_source_counts() -> (usize, usize, usize, usize) {
         }
     }
     (reg.map.len(), ia, mesh, bindless)
+}
+
+#[allow(dead_code)]
+pub(crate) fn requeue_pending_vertex_rebuilds(vas: &[u64]) {
+    if vas.is_empty() {
+        return;
+    }
+    let mut guard = VERTEX_SOURCES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(reg) = guard.as_mut() else {
+        return;
+    };
+    for &va in vas.iter().rev() {
+        if reg.pending_set.insert(va) {
+            reg.pending_rebuilds.push_front(va);
+        }
+    }
 }
 
 #[allow(dead_code)]

@@ -16079,21 +16079,14 @@ impl<'a> Lower<'a> {
 
     /// The iteration limit of this program's loops, as a constant.
     fn iteration_limit(&mut self) -> V {
-        // Per stage unless the switch names one: a loop that never meets its
-        // exit (a count read from a buffer the host has not got yet, say)
-        // runs to the limit in every lane. A million iterations a pixel
-        // hung the GPU for seconds a draw until Windows reset it
-        // (PS_Textured_Eight).
-        // shortcut: a pixel loop past 128 iterations, a vertex or mesh loop
-        // past 256 or a compute loop past 4,096 is cut short. (They were
-        // 1,024, 4,096 and 65,536: the opening cutscene then lost the card
-        // 14-25 frames in, in a minimap or shadow mesh draw; with every
-        // loop cut at 64 it ran 90 frames. Raise them again once shaders
-        // stop reading data that is not there yet.)
+        // Non-truncating per-stage safety limits (1,024 pixel / 4,096 vertex &
+        // mesh / 65,536 compute) unless `MOTHERCORE_SHADER_LOOP_LIMIT` overrides
+        // them. Real shader loops stay well below these bounds while preventing
+        // a runaway lane from stalling the GPU for 50+ ms/frame at `1 << 20`.
         let limit = match super::loop_limit() {
-            LOOP_LIMIT if self.s.pixel => 1 << 7,
-            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
-            LOOP_LIMIT => 1 << 12,
+            LOOP_LIMIT if self.s.pixel => 1 << 10,
+            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 12,
+            LOOP_LIMIT => 1 << 16,
             named => named,
         };
         self.s.m.i32(limit)

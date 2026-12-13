@@ -608,18 +608,16 @@ fn dispatched_list() -> &'static HashSet<String> {
 ///   is made after the hold, beside the title, by fewer workers at a lower
 ///   priority ([`role`], `MOTHERCORE_PIPELINE_BACKGROUND_THREADS`). A draw with
 ///   one of them not made yet asks for it ahead of the rest and waits for
-///   it as with `all` ([`ready`]); with `MOTHERCORE_PIPELINE_WAIT_MS` it is
-///   dropped for a frame instead, never a draw or dispatch whose loss would
-///   last ([`Pending::lasting`]).
+///   it as with `all` ([`ready`]); draws are never dropped on a wait timeout.
 ///
 /// `drawn` stands as `all` when the drawn list has fewer than
 /// [`DRAWN_HOLD_MIN`] entries (a first run, `MOTHERCORE_KEEP_DRAWN_PIPELINES=0`,
 /// a preload run): the world would start with most of what it draws not
 /// made.
-/// Whether the title is never held waiting for the full 84,000-pipeline queue
-/// (`MOTHERCORE_PIPELINE_HOLD=none`, now the default; set `all` or `drawn` to
-/// restore the upfront hold). Pipelines are compiled on demand when drawn or
-/// dispatched while background workers warm the rest.
+/// Whether the title skips the upfront pipeline queue hold
+/// (`MOTHERCORE_PIPELINE_HOLD=none`, opt-in only; default is `drawn`, falling
+/// back to `all` when no drawn list exists yet). Even with `none`, draws still
+/// wait for their pipeline to finish compiling rather than dropping geometry.
 fn hold_none() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -685,16 +683,17 @@ fn parse_hold_drawn(value: Option<&str>) -> bool {
     }
 }
 
-/// `MOTHERCORE_PIPELINE_BACKGROUND_THREADS` (1 to 32, default 2): the workers
+/// `MOTHERCORE_PIPELINE_BACKGROUND_THREADS` (0 to 32, default 2): the workers
 /// that make the rest after a `drawn` hold ([`role`]). Beside them one
-/// worker makes only what the title waits for.
+/// worker makes only what the title waits for; `0` keeps only that foreground
+/// on-demand worker.
 fn background_workers() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();
     *COUNT.get_or_init(|| parse_background_workers(std::env::var("MOTHERCORE_PIPELINE_BACKGROUND_THREADS").ok().as_deref()))
 }
 
 fn parse_background_workers(value: Option<&str>) -> usize {
-    value.and_then(|v| v.trim().parse::<usize>().ok()).map_or(BACKGROUND_WORKERS, |n| n.clamp(1, 32))
+    value.and_then(|v| v.trim().parse::<usize>().ok()).map_or(BACKGROUND_WORKERS, |n| n.clamp(0, 32))
 }
 
 const BACKGROUND_WORKERS: usize = 2;
@@ -972,16 +971,12 @@ fn budgeted_wait(
 }
 
 /// Whether a draw waits for its quad mask variant (`Pending::quad_of`)
-/// being made, `MOTHERCORE_QUAD_VARIANT_WAIT=1` (the earlier behaviour). By
-/// default it does not: a variant not made yet is made on the thread that
-/// waits for it, the title's, a graphics compile of up to 2.7 s in one run
-/// at sea with the whole frame held. Drawn with its base pipeline meanwhile,
-/// the draw covers the pixels the mask would leave out, for the frames until
-/// the workers have made the variant.
+/// being made. On by default (`MOTHERCORE_QUAD_VARIANT_WAIT=0` disables) so
+/// quad-masked draws never temporarily fall back to the unmasked base pipeline.
 fn quad_variant_waits() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("MOTHERCORE_QUAD_VARIANT_WAIT").as_deref() == Ok("1");
+        let on = std::env::var("MOTHERCORE_QUAD_VARIANT_WAIT").as_deref() != Ok("0");
         if on {
             tracing::info!("pipelines: draws wait for their quad mask variant being made (MOTHERCORE_QUAD_VARIANT_WAIT)");
         }
@@ -989,25 +984,28 @@ fn quad_variant_waits() -> bool {
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn parse_wait_budget(raw: Option<&str>) -> Option<Duration> {
     let ms = raw?.trim().parse::<u64>().ok()?;
     (ms > 0).then(|| Duration::from_millis(ms))
 }
 
-/// Opt-in per-frame wait budget (`MOTHERCORE_PIPELINE_WAIT_MS=<ms>`) for
-/// non-lasting graphics pipelines. Unset or 0 keeps the default wait path.
+/// Per-frame wait budget is unconditionally disabled (`None`) so draws never
+/// time out and drop geometry while a pipeline is compiling.
 fn pipeline_wait_budget() -> Option<Duration> {
-    static BUDGET: OnceLock<Option<Duration>> = OnceLock::new();
-    *BUDGET.get_or_init(|| {
-        let budget = parse_wait_budget(std::env::var("MOTHERCORE_PIPELINE_WAIT_MS").ok().as_deref());
-        if let Some(d) = budget {
-            tracing::info!(
-                budget_ms = d.as_millis() as u64,
-                "pipelines: graphics pipelines use opt-in per-frame wait budget (MOTHERCORE_PIPELINE_WAIT_MS)"
+    static WARNED: OnceLock<()> = OnceLock::new();
+    WARNED.get_or_init(|| {
+        if let Ok(raw) = std::env::var("MOTHERCORE_PIPELINE_WAIT_MS")
+            && !raw.trim().is_empty()
+            && raw.trim() != "0"
+        {
+            tracing::warn!(
+                value = raw.trim(),
+                "pipelines: MOTHERCORE_PIPELINE_WAIT_MS is ignored; draws always wait for pipelines to compile"
             );
         }
-        budget
-    })
+    });
+    None
 }
 
 /// Whether a draw or dispatch whose pipeline is being made waits for it,
@@ -2813,15 +2811,15 @@ fn set_own_thread_priority(normal: bool) -> bool {
     set_own_thread_level(if normal { 2 } else { 1 })
 }
 
-/// Sets the calling worker's own priority by level: 0 lowest (the rest
-/// after a `drawn` hold), 1 below normal, 2 normal. Whether it was set.
+/// Sets the calling worker's own priority by level: 0 idle (the speculative
+/// rest after a `drawn` hold), 1 below normal, 2 normal. Whether it was set.
 fn set_own_thread_level(level: u8) -> bool {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST,
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_IDLE,
         THREAD_PRIORITY_NORMAL,
     };
     let priority = match level {
-        0 => THREAD_PRIORITY_LOWEST,
+        0 => THREAD_PRIORITY_IDLE,
         2 => THREAD_PRIORITY_NORMAL,
         _ => THREAD_PRIORITY_BELOW_NORMAL,
     };

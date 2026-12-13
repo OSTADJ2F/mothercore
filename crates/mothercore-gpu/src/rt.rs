@@ -3046,6 +3046,21 @@ fn forget_deferred_omm(dest: u64) {
     }
 }
 
+fn job_triangles(job: &Job) -> u64 {
+    job.geometries
+        .iter()
+        .map(|g| {
+            // SAFETY: every BLAS geometry in `job.geometries` is a triangle desc.
+            let t = unsafe { &g.Anonymous.Triangles };
+            if t.IndexCount > 0 {
+                u64::from(t.IndexCount / 3)
+            } else {
+                u64::from(t.VertexCount / 3)
+            }
+        })
+        .sum()
+}
+
 fn take_deferred_omm_jobs(ready: &Ready, l: &HostList, skip_dests: &[u64]) -> Vec<Job> {
     let budget = crate::rt_omm_bake::rebuild_budget();
     if budget == 0 {
@@ -3055,13 +3070,21 @@ fn take_deferred_omm_jobs(ready: &Ready, l: &HostList, skip_dests: &[u64]) -> Ve
     if pending_vas.is_empty() {
         return Vec::new();
     }
+    let mut overflow_vas: Vec<u64> = Vec::new();
     let candidate_dests: Vec<u64> = {
         let mut guard = DEFERRED_OMM.lock().unwrap_or_else(|e| e.into_inner());
         let Some(store) = guard.as_mut() else {
             return Vec::new();
         };
         let mut dests = Vec::new();
+        let mut tri_sum: u64 = 0;
+        let tri_budget = crate::rt_omm_bake::STREAMED_REBUILD_TRIANGLE_BUDGET;
+        let mut hit_budget = false;
         for va in pending_vas {
+            if hit_budget {
+                overflow_vas.push(va);
+                continue;
+            }
             let matching_keys: Vec<u64> = if let Some((span_end, _)) = crate::rt_omm_bake::vertex_span_for(va) {
                 store.by_vertex.range(va..span_end).map(|(&k, _)| k).collect()
             } else if store.by_vertex.contains_key(&va) {
@@ -3073,18 +3096,33 @@ fn take_deferred_omm_jobs(ready: &Ready, l: &HostList, skip_dests: &[u64]) -> Ve
                 if let Some(list) = store.by_vertex.get(&key) {
                     for &d in list {
                         if !skip_dests.contains(&d) && !dests.contains(&d) {
+                            let tris = store.builds.get(&d).map_or(0, |(j, _)| job_triangles(j));
+                            if !dests.is_empty() && tri_sum.saturating_add(tris) > tri_budget {
+                                hit_budget = true;
+                                break;
+                            }
+                            tri_sum = tri_sum.saturating_add(tris);
                             dests.push(d);
+                            if dests.len() >= budget {
+                                hit_budget = true;
+                                break;
+                            }
                         }
                     }
                 }
+                if hit_budget {
+                    break;
+                }
             }
-            if dests.len() >= budget {
-                dests.truncate(budget);
-                break;
+            if hit_budget {
+                overflow_vas.push(va);
             }
         }
         dests
     };
+    if !overflow_vas.is_empty() {
+        crate::rt_omm_bake::requeue_pending_vertex_rebuilds(&overflow_vas);
+    }
     if candidate_dests.is_empty() {
         return Vec::new();
     }
@@ -4488,8 +4526,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 /// The title's instance descriptions (64 bytes, the bottom level's title address at +56) with
 /// that address replaced by its host structure's, found in the table of (title, host) pairs
 /// sorted by title address, and with the flags byte (+55) cut to the four D3D12 instance flags
-/// (the title's `rt_instance_flags_to_d3d12` can set 0xC0 there, which is no D3D12 flag). An instance whose structure is not there gets mask 0 and no
-/// structure (it stays in its place, so instance indices do not move), and is counted.
+/// (the title's `rt_instance_flags_to_d3d12` can set 0xC0 there, which is no D3D12 flag). Every
+/// visible BLAS queued by the title is built synchronously before TLAS build; if an instance slot
+/// still names an unbuilt/freed address, D3D12 requires a null (`AccelerationStructure == 0`)
+/// inactive instance to carry `InstanceMask == 0` (kept in place so instance indices do not move,
+/// and counted in `misses`).
 ///
 /// Beside the table, a dword an entry (t2), the pool
 /// offset of the entry's copy or [`NONE`]; instance i's goes to dword i of the instance array
