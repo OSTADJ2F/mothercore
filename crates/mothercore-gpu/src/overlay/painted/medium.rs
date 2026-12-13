@@ -1,0 +1,284 @@
+//! The Mothercore System Performance HUD (F9 medium view): painted in Cyber-Glass style
+//! with the Mothercore emblem, live FPS & frametime sparkline, CPU/GPU telemetry bars,
+//! memory & VRAM breakdown, and active feature badges.
+
+use super::canvas::{Align, Canvas, Face};
+use super::paint::{O_CORAL, O_CYAN, O_LABEL, O_WHITE};
+
+const LOGO_64: &[u8] = include_bytes!("logo_64.rgba");
+
+const CARD_BG: [u8; 3] = [14, 21, 32];
+const CARD_BORDER: [u8; 3] = [44, 64, 88];
+const RULE_COL: [u8; 3] = [34, 50, 70];
+const BAR_TRACK: [u8; 3] = [28, 40, 56];
+const EMERALD: [u8; 3] = [52, 211, 153];
+const BLUE: [u8; 3] = [59, 130, 246];
+const PURPLE: [u8; 3] = [168, 85, 247];
+
+#[derive(Clone)]
+pub(crate) struct MediumSnapshot {
+    pub fps: f64,
+    pub frame_ms: f64,
+    pub stable: bool,
+    pub counted: bool,
+    pub times: Vec<f32>,
+    pub cpu_name: String,
+    pub cpu_pct: Option<f32>,
+    pub cpu_mhz: Option<f32>,
+    pub gpu_name: String,
+    pub gpu_pct: Option<f32>,
+    pub gpu_mhz: Option<f32>,
+    pub gpu_celsius: Option<f32>,
+    pub ram_used_gb: f64,
+    pub ram_total_gb: f64,
+    pub vram_used_gb: f64,
+    pub vram_budget_gb: f64,
+    pub vram_textures_gb: f64,
+    pub vram_geometry_gb: f64,
+    pub vram_other_gb: f64,
+    pub output_w: u32,
+    pub output_h: u32,
+    pub hdr: bool,
+    pub rt_on: bool,
+    pub dlss_on: bool,
+    pub antilag_on: bool,
+    pub height: u32,
+}
+
+fn fmt_mhz(mhz: f32) -> String {
+    if mhz >= 1000.0 {
+        format!("{:.2} GHz", mhz / 1000.0)
+    } else {
+        format!("{mhz:.0} MHz")
+    }
+}
+
+fn short_name(s: &str, max: usize) -> String {
+    let clean = s
+        .replace("NVIDIA GeForce ", "")
+        .replace("AMD Radeon ", "")
+        .replace("AMD ", "")
+        .replace("Intel(R) ", "")
+        .replace("(TM)", "")
+        .replace("(R)", "")
+        .replace("Processor", "")
+        .trim()
+        .to_owned();
+    if clean.chars().count() > max {
+        clean.chars().take(max).collect()
+    } else {
+        clean
+    }
+}
+
+pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
+    let scale = crate::overlay::panels::scale();
+    let k = (s.height as f32 / 1080.0).clamp(0.65, 2.2) * scale;
+    let cw = (456.0 * k).round() as u32;
+    let ch = (356.0 * k).round() as u32;
+    let mut c = Canvas::new(cw, ch);
+    c.face = Face::Plain;
+    c.k = k;
+
+    let pad = 20.0 * k;
+    let inner_w = cw as f32 - 2.0 * pad;
+    let right_x = cw as f32 - pad;
+    let op = (0.92 * crate::overlay::panels::opacity()).clamp(0.25, 0.98);
+
+    // 1. Cyber-Glass rounded card background + border
+    c.fill_round_rect(1.0, 1.0, cw as f32 - 2.0, ch as f32 - 2.0, 12.0 * k, CARD_BG, op);
+    c.stroke_round_rect(1.0, 1.0, cw as f32 - 2.0, ch as f32 - 2.0, 12.0 * k, (1.2 * k).max(1.0), CARD_BORDER, 0.90);
+
+    // 2. Header: Mothercore Logo + Title + Subtitle
+    let mut y = 16.0 * k;
+    let logo_sz = 32.0 * k;
+    c.blit_rgba(pad, y, logo_sz, LOGO_64, 64, 64);
+    let tx = pad + logo_sz + 11.0 * k;
+    c.text(tx, y + 1.0 * k, 15.0 * k, 700, O_CYAN, 1.0, Align::Left, concat!("MOTHERCORE ", env!("CARGO_PKG_VERSION")));
+    c.text(tx, y + 18.0 * k, 9.5 * k, 400, O_LABEL, 0.9, Align::Left, "SYSTEM PERFORMANCE HUD");
+
+    y += logo_sz + 10.0 * k;
+    c.fill_rect(pad, y, inner_w, (1.0 * k).max(1.0), RULE_COL, 0.85);
+    y += 12.0 * k;
+
+    // 3. FPS + Frametime + Live Sparkline Graph
+    let fps_str = if s.counted { format!("{:.0}", s.fps) } else { "--".to_owned() };
+    let ms_str = if s.counted { format!("{:.1} ms", s.frame_ms) } else { "-- ms".to_owned() };
+    let fps_w = c.text(pad, y - 4.0 * k, 42.0 * k, 700, O_CYAN, 1.0, Align::Left, &fps_str);
+    let unit_x = pad + fps_w + 8.0 * k;
+    let u_w = c.text(unit_x, y + 2.0 * k, 15.0 * k, 700, O_CYAN, 0.95, Align::Left, "FPS");
+
+    // STABLE / VARYING pill beside FPS
+    let pill_txt = if s.stable { "STABLE" } else { "ACTIVE" };
+    let pill_col = if s.stable { O_CYAN } else { O_CORAL };
+    let pill_x = unit_x + u_w + 8.0 * k;
+    let pill_w = c.measure(9.0 * k, 600, pill_txt) + 14.0 * k;
+    c.fill_round_rect(pill_x, y + 4.0 * k, pill_w, 16.0 * k, 4.0 * k, BAR_TRACK, 0.95);
+    c.stroke_round_rect(pill_x, y + 4.0 * k, pill_w, 16.0 * k, 4.0 * k, 1.0, CARD_BORDER, 0.8);
+    c.text(pill_x + 7.0 * k, y + 6.0 * k, 9.0 * k, 600, pill_col, 1.0, Align::Left, pill_txt);
+
+    c.text(unit_x, y + 23.0 * k, 15.0 * k, 700, O_CORAL, 1.0, Align::Left, &ms_str);
+
+    // Sparkline on right half
+    let gx = pad + inner_w * 0.50;
+    let gw = right_x - gx;
+    let gh = 42.0 * k;
+    let gy = y + 2.0 * k;
+    // Guide lines
+    for i in 0..3 {
+        let ly = gy + gh * (i as f32 / 2.0);
+        c.fill_rect(gx, ly, gw, 1.0, RULE_COL, 0.65);
+    }
+    if s.times.len() >= 2 {
+        let max_ms = s.times.iter().copied().fold(33.3f32, f32::max);
+        let n = s.times.len();
+        let cols = gw.round().max(2.0) as usize;
+        for col in 0..cols {
+            let idx = (col * (n - 1)) / (cols - 1).max(1);
+            let ms = s.times[idx];
+            let frac = (ms / max_ms).clamp(0.05, 0.95);
+            let py_top = gy + gh * (1.0 - frac);
+            let px = gx + col as f32;
+            // Soft area fill beneath curve
+            let fill_h = (gy + gh - py_top).max(1.0);
+            c.fill_rect(px, py_top, 1.0, fill_h, O_CYAN, 0.16);
+            // Bright cyan top stroke
+            c.fill_rect(px, py_top - 1.0, 1.5, (2.0 * k).max(1.5), O_CYAN, 0.95);
+        }
+    }
+
+    y += 54.0 * k;
+    c.fill_rect(pad, y, inner_w, (1.0 * k).max(1.0), RULE_COL, 0.65);
+    y += 12.0 * k;
+
+    // 4. CPU Row
+    let cpu_label = if s.cpu_name.is_empty() { "CPU".to_owned() } else { short_name(&s.cpu_name, 22) };
+    c.text(pad, y, 12.5 * k, 600, O_WHITE, 1.0, Align::Left, &cpu_label);
+    let mut cpu_stats = Vec::new();
+    if let Some(p) = s.cpu_pct {
+        cpu_stats.push(format!("{p:.0}%"));
+    }
+    if let Some(m) = s.cpu_mhz {
+        cpu_stats.push(fmt_mhz(m));
+    }
+    if !cpu_stats.is_empty() {
+        c.text_right(right_x, y, 11.5 * k, 600, O_WHITE, 0.95, &cpu_stats.join("  |  "));
+    }
+    y += 19.0 * k;
+    let bar_h = (5.0 * k).max(3.0);
+    c.fill_round_rect(pad, y, inner_w, bar_h, bar_h * 0.5, BAR_TRACK, 0.95);
+    let cpu_frac = s.cpu_pct.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0;
+    if cpu_frac > 0.01 {
+        c.fill_round_rect(pad, y, inner_w * cpu_frac, bar_h, bar_h * 0.5, O_CYAN, 0.90);
+    }
+    y += 16.0 * k;
+
+    // 5. GPU Row
+    let gpu_label = if s.gpu_name.is_empty() { "GPU".to_owned() } else { short_name(&s.gpu_name, 16) };
+    let gw_name = c.text(pad, y, 12.5 * k, 600, O_WHITE, 1.0, Align::Left, &gpu_label);
+    let mut bx = pad + gw_name + 8.0 * k;
+    if s.rt_on {
+        let bw = c.measure(8.5 * k, 600, "RT: ON") + 10.0 * k;
+        c.fill_round_rect(bx, y + 1.0 * k, bw, 14.0 * k, 3.0 * k, EMERALD, 0.20);
+        c.stroke_round_rect(bx, y + 1.0 * k, bw, 14.0 * k, 3.0 * k, 1.0, EMERALD, 0.60);
+        c.text(bx + 5.0 * k, y + 2.5 * k, 8.5 * k, 600, EMERALD, 1.0, Align::Left, "RT: ON");
+        bx += bw + 5.0 * k;
+    }
+    if s.dlss_on {
+        let bw = c.measure(8.5 * k, 600, "DLSS ON") + 10.0 * k;
+        c.fill_round_rect(bx, y + 1.0 * k, bw, 14.0 * k, 3.0 * k, O_CYAN, 0.20);
+        c.stroke_round_rect(bx, y + 1.0 * k, bw, 14.0 * k, 3.0 * k, 1.0, O_CYAN, 0.60);
+        c.text(bx + 5.0 * k, y + 2.5 * k, 8.5 * k, 600, O_CYAN, 1.0, Align::Left, "DLSS ON");
+    }
+    let mut gpu_stats = Vec::new();
+    if let Some(p) = s.gpu_pct {
+        gpu_stats.push(format!("{p:.0}%"));
+    }
+    if let Some(m) = s.gpu_mhz {
+        gpu_stats.push(fmt_mhz(m));
+    }
+    if let Some(t) = s.gpu_celsius {
+        gpu_stats.push(format!("{t:.0}\u{b0}C"));
+    }
+    if !gpu_stats.is_empty() {
+        c.text_right(right_x, y, 11.5 * k, 600, O_WHITE, 0.95, &gpu_stats.join("  |  "));
+    }
+    y += 19.0 * k;
+    c.fill_round_rect(pad, y, inner_w, bar_h, bar_h * 0.5, BAR_TRACK, 0.95);
+    let gpu_frac = s.gpu_pct.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0;
+    if gpu_frac > 0.01 {
+        c.fill_round_rect(pad, y, inner_w * gpu_frac, bar_h, bar_h * 0.5, O_CYAN, 0.90);
+    }
+    y += 18.0 * k;
+
+    // 6. System Memory & Video Memory (2 columns)
+    let col2 = pad + inner_w * 0.50;
+    let ram_str = if s.ram_total_gb > 0.1 {
+        format!("{:.1} GB / {:.0} GB", s.ram_used_gb, s.ram_total_gb)
+    } else {
+        format!("{:.1} GB", s.ram_used_gb)
+    };
+    let vram_str = if s.vram_budget_gb > 0.1 {
+        format!("{:.1} GB / {:.1} GB", s.vram_used_gb, s.vram_budget_gb)
+    } else {
+        format!("{:.1} GB", s.vram_used_gb)
+    };
+    c.text(pad, y, 12.5 * k, 600, O_WHITE, 1.0, Align::Left, &ram_str);
+    c.text(pad, y + 16.0 * k, 9.5 * k, 400, O_LABEL, 0.9, Align::Left, "System Memory");
+    c.text(col2, y, 12.5 * k, 600, O_WHITE, 1.0, Align::Left, &vram_str);
+    c.text(col2, y + 16.0 * k, 9.5 * k, 400, O_LABEL, 0.9, Align::Left, "Video Memory");
+    y += 38.0 * k;
+
+    // 7. Segmented VRAM Breakdown Bar + Legend
+    let seg_h = (7.0 * k).max(4.0);
+    c.fill_round_rect(pad, y, inner_w, seg_h, seg_h * 0.5, BAR_TRACK, 0.95);
+    let total_v = (s.vram_textures_gb + s.vram_geometry_gb + s.vram_other_gb).max(0.01);
+    let w_tex = inner_w * (s.vram_textures_gb / total_v) as f32;
+    let w_geo = inner_w * (s.vram_geometry_gb / total_v) as f32;
+    let w_oth = (inner_w - w_tex - w_geo).max(0.0);
+    let mut sx = pad;
+    if w_tex > 1.0 {
+        c.fill_round_rect(sx, y, w_tex - 1.0, seg_h, 2.0 * k, O_CORAL, 0.95);
+        sx += w_tex;
+    }
+    if w_geo > 1.0 {
+        c.fill_rect(sx, y, (w_geo * 0.55).max(1.0), seg_h, BLUE, 0.95);
+        c.fill_rect(sx + w_geo * 0.55, y, (w_geo * 0.45 - 1.0).max(1.0), seg_h, PURPLE, 0.95);
+        sx += w_geo;
+    }
+    if w_oth > 1.0 {
+        c.fill_round_rect(sx, y, w_oth, seg_h, 2.0 * k, EMERALD, 0.95);
+    }
+    y += seg_h + 10.0 * k;
+
+    let leg = [
+        (pad, O_CORAL, "Textures", format!("{:.1} GB", s.vram_textures_gb)),
+        (pad + inner_w * 0.34, BLUE, "Geometry & Models", format!("{:.1} GB", s.vram_geometry_gb)),
+        (pad + inner_w * 0.72, EMERALD, "Other", format!("{:.1} GB", s.vram_other_gb)),
+    ];
+    for (lx, col, name, val) in leg {
+        c.fill_round_rect(lx, y + 3.0 * k, 6.0 * k, 6.0 * k, 3.0 * k, col, 1.0);
+        c.text(lx + 10.0 * k, y, 9.5 * k, 400, O_LABEL, 0.95, Align::Left, name);
+        c.text(lx + 10.0 * k, y + 13.0 * k, 11.5 * k, 600, O_WHITE, 1.0, Align::Left, &val);
+    }
+
+    // 8. Bottom Status Strip
+    let foot_y = ch as f32 - 24.0 * k;
+    c.fill_rect(pad, foot_y - 8.0 * k, inner_w, (1.0 * k).max(1.0), RULE_COL, 0.65);
+    let range = if s.hdr { "HDR10" } else { "SDR" };
+    let mut parts = Vec::new();
+    if s.output_w > 0 {
+        parts.push(format!("{}x{} {range}", s.output_w, s.output_h));
+    }
+    parts.push(if s.rt_on { "RT: ON".to_owned() } else { "RT: OFF".to_owned() });
+    if s.dlss_on {
+        parts.push("DLSS: ON".to_owned());
+    }
+    if s.antilag_on {
+        parts.push("ANTI-LAG 2: ON".to_owned());
+    }
+    parts.push("STATUS: OPTIMAL".to_owned());
+    c.text(pad, foot_y, 9.5 * k, 600, O_CYAN, 0.90, Align::Left, &parts.join("  ·  "));
+
+    c
+}

@@ -1,0 +1,120 @@
+# Mothercore
+
+**A native x86-64 Windows compatibility layer and D3D12.X → D3D12 runtime.**
+
+Mothercore maps and executes x86-64 console binaries directly on your host CPU with zero CPU emulation, translates system and DirectStorage calls natively through its HLE layer, and compiles RDNA2 (GFX10) shaders to **100% native PC DXIL** (with automatic DXR 1.1 `RayQuery` hardware ray-tracing lifting) on DirectX 12.
+
+> [!NOTE]
+> **This repository contains source code only — no third-party binaries, assets, or copyrighted content are included.** You must supply your own legally obtained files.
+
+---
+
+## Highlights
+
+| Subsystem | What Mothercore Provides |
+|---|---|
+| **All-in-One Binary** | Single `mothercore.exe` with an embedded animated **Cyber-Glass Launcher** (double-click to open the UI, or pass CLI arguments for direct/headless use). |
+| **100% Native DXIL** | Full GFX10 → SSA IR → PC DXIL translation with automatic BVH-walk → DXR 1.1 `RayQuery` lifting and zero HLSL replacement overrides. |
+| **Fast Warm Caching** | Content-addressed BLAKE3 shader cache, D3D12 driver blob cache, stable translator-keyed `warm-manifest-v1.bin`, and smart drawn-first menu hold. |
+| **Memory & Streaming** | D3D12MA 128 MiB persistent VRAM texture heaps, alias-pool VRAM sharing, AVX2 SIMD BCPack decompression, and optional ReBAR GPU upload heaps. |
+| **Upscaling & Frame Gen** | NVIDIA DLSS / DLAA / Streamline DLSS Frame Generation, AMD FSR 3 / 3.1, Intel XeSS Frame Generation, NVIDIA Reflex, and AMD Anti-Lag 2. |
+| **Cyber-Glass Overlays** | **F9** painted System Performance HUD (live FPS, frametime sparkline, CPU/GPU telemetry, VRAM pool breakdown) and **F10** painted Settings Menu. |
+| **Input & Haptics** | 1:1 mouse & keyboard camera/controls, Xbox controllers, and DualSense / DualShock 4 support with adaptive triggers and audio haptics. |
+
+---
+
+## System Requirements
+
+| Component | Minimum | Recommended |
+|---|---|---|
+| **OS** | Windows 10 (22H2+) or Windows 11, 64-bit | Windows 11 24H2+ (WDDM 3.2 for ReBAR GPU upload heaps) |
+| **CPU** | 6-core / 12-thread x86-64 with AVX2 | 8-core / 16-thread+ modern x86-64 (Ryzen 5000/7000/9000 or Intel 12th–14th Gen+) |
+| **GPU** | DirectX 12 Ultimate (Mesh Shaders + DXR 1.1 + Enhanced Barriers):<br>NVIDIA RTX 20 series+, AMD RX 6000 series+, or Intel Arc | NVIDIA RTX 40 / 50 series or AMD RX 7000 / 9000 series |
+| **VRAM** | 8 GB (1080p / balanced settings) | 12–16 GB+ (1440p / 4K with hardware ray tracing) |
+| **RAM** | 16 GB RAM (with 40 GB+ total RAM + page file commit limit) | 32 GB+ RAM |
+| **Storage** | SSD with 5+ GB free for shader & pipeline caches | NVMe SSD |
+
+> [!IMPORTANT]
+> **NVIDIA GPUs:** Set the NVIDIA driver shader heap size to **1024–2048 MiB** once via `mothercore.exe nv-profile --mb 1024` (or `launcher/nvidia-shader-heap.cmd` as Administrator) to prevent `0x887A0005` Device Lost errors under heavy shader workloads.
+
+---
+
+## Quick Start
+
+1. **Place `mothercore.exe`** in a writable folder (avoid `Program Files`).
+2. **Double-click `mothercore.exe`** to open the animated **Mothercore Launcher**.
+3. On first open, let the launcher fetch the required runtime DLLs directly from their official sources (or place them manually beside `mothercore.exe`):
+   - **DirectX 12 Agility SDK** (`D3D12\D3D12Core.dll`) — *Required*
+   - **AMD FidelityFX SDK** (`fsr\`) — *Optional (FSR upscaling & frame gen)*
+   - **NVIDIA DLSS / Streamline** (`dlss\`) — *Optional (RTX cards only)*
+4. Select your target directory on the **Home** tab, configure **Display**, **Quality**, and **Controls**, and click **PLAY**.
+
+### In-Session Hotkeys
+
+| Key | Action |
+|---|---|
+| **F9** | Cycle the Cyber-Glass Performance HUD (`Small` → `Medium` → `Off`) |
+| **F10** | Open / close the Cyber-Glass Settings Menu |
+| **Alt + Enter** | Toggle borderless fullscreen / windowed |
+
+---
+
+## Building from Source
+
+Requires **Rust 1.88+** (toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml)), MSVC build tools, and the Windows 10/11 SDK (`rc.exe` for icon embedding).
+
+```powershell
+# Standard release build (all-in-one mothercore.exe)
+cargo build --release --locked -p mothercore
+
+# Diagnostics build (verbose logging & developer switches)
+cargo build --locked --profile diag -p mothercore --features diagnostics
+
+# Run workspace tests (no external files or GPU required)
+cargo test --workspace --locked
+```
+
+The output binary is produced at `target\release\mothercore.exe`.
+
+---
+
+## Architecture Overview
+
+```
+Target x86-64 Binary ─► mothercore-loader ──► Native x86-64 execution
+                        prepare / map / bind        │ imports
+                                                    ▼
+                                             mothercore-hle ──► Host Windows APIs
+                                                    │ D3D12.X
+                                                    ▼
+                                             mothercore-gpu ──► Host D3D12 + DLSS / FSR / XeSS
+                                                    │ shader containers
+                                                    ▼
+                                            mothercore-shader ◄─► Disk Shader & Pipeline Cache
+```
+
+| Crate / App | Responsibility |
+|---|---|
+| `apps/mothercore` | Main executable: CLI subcommands, runtime startup, and embedded launcher entrypoint |
+| `apps/mothercore-launcher` | Native `egui`/`eframe` Cyber-Glass launcher UI, settings manager, and dependency fetcher |
+| `crates/mothercore-loader` | PE preparation, image mapping, import binding, thread/TLS hooks, and crash reporting |
+| `crates/mothercore-hle` | Console API & DirectStorage HLE, input/DualSense, audio, and F10 settings menu |
+| `crates/mothercore-gpu` | D3D12.X translation, VRAM pools/heaps, async submission, upscalers, and F9 HUD |
+| `crates/mothercore-shader` | GFX10 decoder, SSA IR, Auto-RayQuery lifter, and native PC DXIL emitter |
+| `crates/mothercore-formats` | Texture layouts, AVX2 SIMD BCPack, and audio decoders (zero external dependencies) |
+| `crates/mothercore-pipeline` | Content-addressed disk cache and converter traits |
+
+---
+
+## Documentation
+
+- [Environment Variables](docs/environment-variables.md)
+- [Controls & Input](docs/controls-and-input.md)
+- [Frame Generation](docs/frame-generation.md)
+- [Shader Cache](docs/shader-cache.md)
+- [Troubleshooting & Crashes](docs/troubleshooting-and-crashes.md)
+- [Linux / Proton Guide](docs/linux.md)
+
+## License
+
+Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for details.

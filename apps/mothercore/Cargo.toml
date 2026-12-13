@@ -1,0 +1,58 @@
+[package]
+name = "mothercore"
+description = "Command-line front end: inspect, census, convert, run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mothercore-core.workspace = true
+mothercore-pe.workspace = true
+mothercore-loader.workspace = true
+mothercore-hle.workspace = true
+mothercore-shader = { workspace = true, features = ["host"] }
+mothercore-game.workspace = true
+# Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
+mothercore-gpu.workspace = true
+mimalloc.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+mothercore-net.workspace = true
+iced-x86.workspace = true
+memchr.workspace = true
+clap.workspace = true
+walkdir.workspace = true
+mothercore-tracy.workspace = true
+tracing.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_SystemInformation"] }
+
+[target.'cfg(windows)'.dependencies]
+mothercore-launcher = { path = "../mothercore-launcher" }
+
+[dev-dependencies]
+# The synthetic shader containers of `shader_manifest`'s tests (`mothercore-shader`'s page-boundary
+# fixture packs their code).
+zlib-rs.workspace = true
+
+[features]
+# Debug-level logs and the debugging switches (frame capture, stack dumps,
+# the host debug layer, scripted keys). Off in a plain release build.
+diagnostics = [
+    "mothercore-core/diagnostics",
+    "mothercore-gpu/diagnostics",
+    "mothercore-hle/diagnostics",
+    "mothercore-loader/diagnostics",
+    "mothercore-shader/diagnostics",
+]
+# A Tracy profiler client (`mothercore-tracy`): zones, frame marks, plots and
+# thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
+# release and diag builds.
+tracy = ["mothercore-tracy/tracy"]
+# NVIDIA's Aftermath on Windows (`mothercore-gpu` `aftermath.rs`, `MOTHERCORE_AFTERMATH`): built only
+# when asked for (`--features aftermath`).
+aftermath = ["mothercore-hle/aftermath"]
+
+[lints]
+workspace = true
