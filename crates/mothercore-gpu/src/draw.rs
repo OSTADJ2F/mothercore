@@ -1662,6 +1662,41 @@ fn program_of(pipeline: usize, t: &crate::pipeline::Translated) -> String {
 /// Draws recorded on the host GPU since the last frame line.
 static DRAWN: AtomicU64 = AtomicU64::new(0);
 
+/// Batch size for thread-local draw/dispatch counter accumulation to avoid
+/// cross-core cacheline bouncing across the 8 recording threads.
+const COUNT_BATCH: u32 = 64;
+
+thread_local! {
+    static LOCAL_DRAWN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static LOCAL_DISPATCHED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn count_drawn() {
+    LOCAL_DRAWN.with(|c| {
+        let next = c.get() + 1;
+        if next >= COUNT_BATCH {
+            c.set(0);
+            DRAWN.fetch_add(u64::from(next), Ordering::Relaxed);
+        } else {
+            c.set(next);
+        }
+    });
+}
+
+#[inline]
+fn count_dispatched() {
+    LOCAL_DISPATCHED.with(|c| {
+        let next = c.get() + 1;
+        if next >= COUNT_BATCH {
+            c.set(0);
+            DISPATCHED.fetch_add(u64::from(next), Ordering::Relaxed);
+        } else {
+            c.set(next);
+        }
+    });
+}
+
 /// Draws run on the host so far.
 pub(crate) fn drawn() -> u64 {
     DRAWN.load(Ordering::Relaxed)
@@ -4531,7 +4566,7 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
-        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        count_dispatched();
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
@@ -5329,32 +5364,30 @@ impl State {
         };
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
-        let ran = self.prepare_for(list, false, true)
-            && match list.list.cast::<ID3D12GraphicsCommandList6>() {
-                Ok(l6) => {
-                    #[cfg(feature = "diagnostics")]
-                    list.note_op(|| self.op_text(format!("mesh {x}"), false));
-                    #[cfg(not(feature = "diagnostics"))]
-                    list.note_program(|| self.program_text("mesh"));
-                    #[cfg(feature = "diagnostics")]
-                    self.draw_bytes(list, None);
-                    #[cfg(feature = "diagnostics")]
-                    let cells = self.cells_before(list);
-                    #[cfg(feature = "diagnostics")]
-                    let recorded = self.record_before(list, false, || format!("mesh {x}"));
-                    // SAFETY: an open list with everything set.
-                    unsafe { l6.DispatchMesh(x, 1, 1) };
-                    #[cfg(feature = "diagnostics")]
-                    crate::passrec::after(list, recorded);
-                    #[cfg(feature = "diagnostics")]
-                    self.cells_after(list, cells);
-                    #[cfg(feature = "diagnostics")]
-                    self.note_views(list, false, None);
-                    DRAWN.fetch_add(1, Ordering::Relaxed);
-                    true
-                }
-                Err(_) => false,
-            };
+        let ran = if self.prepare_for(list, false, true) {
+            #[cfg(feature = "diagnostics")]
+            list.note_op(|| self.op_text(format!("mesh {x}"), false));
+            #[cfg(not(feature = "diagnostics"))]
+            list.note_program(|| self.program_text("mesh"));
+            #[cfg(feature = "diagnostics")]
+            self.draw_bytes(list, None);
+            #[cfg(feature = "diagnostics")]
+            let cells = self.cells_before(list);
+            #[cfg(feature = "diagnostics")]
+            let recorded = self.record_before(list, false, || format!("mesh {x}"));
+            // SAFETY: an open list with everything set; `ID3D12GraphicsCommandList7` inherits `DispatchMesh`.
+            unsafe { list.list7.DispatchMesh(x, 1, 1) };
+            #[cfg(feature = "diagnostics")]
+            crate::passrec::after(list, recorded);
+            #[cfg(feature = "diagnostics")]
+            self.cells_after(list, cells);
+            #[cfg(feature = "diagnostics")]
+            self.note_views(list, false, None);
+            count_drawn();
+            true
+        } else {
+            false
+        };
         if ran {
             self.capture_omm_for_draw(0);
         }
@@ -6835,7 +6868,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            count_drawn();
             if !rects {
                 self.capture_omm_for_draw(first);
             }
@@ -7138,7 +7171,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            count_drawn();
             self.capture_omm_for_draw(base.max(0) as u32);
         }
         self.queried(list, ran);
@@ -7384,9 +7417,9 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, kind == DISPATCH, Some(if parts.is_some() { None } else { Some((arguments, len)) }));
         if kind == DISPATCH {
-            DISPATCHED.fetch_add(1, Ordering::Relaxed);
+            count_dispatched();
         } else {
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            count_drawn();
         }
         true
     }

@@ -3202,8 +3202,9 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
         })
 }
 
-/// Places of a list's `held_lately`.
-const HELD_LATELY: usize = 8;
+/// Places of a list's `held_lately` and `kept_lately`.
+const HELD_LATELY: usize = 64;
+const KEPT_LATELY: usize = 32;
 
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
@@ -3219,6 +3220,8 @@ pub(crate) struct HostList {
     /// them returns with no lock. Written with `deferred` locked, and
     /// emptied with it ([`HostList::clear`]), so a copy found here is held.
     held_lately: [std::sync::atomic::AtomicUsize; HELD_LATELY],
+    /// Direct-mapped lock-free cache of recently kept COM object addresses (`HostList::keep`).
+    kept_lately: [std::sync::atomic::AtomicUsize; KEPT_LATELY],
     /// Upload memory for data the list's draws make (expanded vertices),
     /// reused after a reset.
     scratch: Mutex<Scratch>,
@@ -7785,7 +7788,8 @@ impl Host {
                 list,
                 list7,
                 deferred: Mutex::default(),
-                held_lately: Default::default(),
+                held_lately: [const { std::sync::atomic::AtomicUsize::new(0) }; HELD_LATELY],
+                kept_lately: [const { std::sync::atomic::AtomicUsize::new(0) }; KEPT_LATELY],
                 scratch: Mutex::default(),
                 named: Mutex::default(),
                 entries: Mutex::default(),
@@ -11970,6 +11974,9 @@ impl HostList {
             for held in &self.held_lately {
                 held.store(0, Ordering::Relaxed);
             }
+            for kept in &self.kept_lately {
+                kept.store(0, Ordering::Relaxed);
+            }
         }
         #[cfg(feature = "diagnostics")]
         crate::texlevels::reset(std::ptr::from_ref(self) as usize);
@@ -13073,9 +13080,7 @@ impl HostList {
     /// copy of the budget: common, written as a copy, then left for
     /// unordered access until the list closes ([`HostList::card_budget_out`]).
     fn zero_card_budget(&self, card: &ID3D12Resource) {
-        let Ok(list2) = self.list.cast::<ID3D12GraphicsCommandList2>() else {
-            return;
-        };
+        let list2 = &self.list7;
         // SAFETY: a live buffer.
         let at = unsafe { card.GetGPUVirtualAddress() };
         let zeros = [0u64, 4, 8, 12, 16, 20, 24, 28, 32, 36].map(|offset| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
@@ -13236,7 +13241,7 @@ impl HostList {
     pub(crate) fn hold_copy(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> bool {
         let copy = std::sync::Arc::as_ptr(shadow) as usize;
         // (A copy is its own line of memory at least: the bits above 6.)
-        let lately = &self.held_lately[(copy >> 6) % HELD_LATELY];
+        let lately = &self.held_lately[(copy >> 6) & (HELD_LATELY - 1)];
         let first = if lately.load(Ordering::Relaxed) == copy {
             false
         } else {
@@ -13267,14 +13272,20 @@ impl HostList {
 
     /// Keeps `object` alive until the list is reset.
     pub(crate) fn keep(&self, object: &impl Interface) {
+        let id = object.as_raw() as usize;
+        let lately = &self.kept_lately[(id >> 5) & (KEPT_LATELY - 1)];
+        if lately.load(Ordering::Relaxed) == id {
+            return;
+        }
         let mut deferred = self.deferred();
         // Once per list: a pipeline and its root signature are named at
         // every change of pipeline, and one hold keeps them.
-        if deferred.kept_ids.insert(object.as_raw() as usize)
+        if deferred.kept_ids.insert(id)
             && let Ok(object) = object.cast::<windows::core::IUnknown>()
         {
             deferred.kept.push(object);
         }
+        lately.store(id, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -19459,7 +19470,8 @@ pub(crate) mod pix_test_support {
             list,
             list7,
             deferred: Mutex::default(),
-            held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
+            held_lately: [const { std::sync::atomic::AtomicUsize::new(0) }; HELD_LATELY],
+            kept_lately: [const { std::sync::atomic::AtomicUsize::new(0) }; KEPT_LATELY],
             scratch: Mutex::default(),
             named: Mutex::default(),
             entries: Mutex::default(),
