@@ -35,6 +35,7 @@ use mothercore_formats::bcpack::{self, Tables};
 use mothercore_gpu::mips::Destination;
 
 mod destinations;
+mod inflate_cache;
 mod stats;
 mod store;
 
@@ -291,8 +292,13 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 // Files.
 
+static NEXT_FILE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct File {
     file: std::fs::File,
+    /// Monotonic generation assigned on open so the inflate cache never
+    /// conflates two different file handles reused at the same address.
+    generation: u64,
     /// Handles the workers read through, reopened from `file` and given
     /// back after each read. A synchronous handle runs one read at a time,
     /// so workers sharing `file` would wait for each other's reads.
@@ -319,7 +325,8 @@ impl File {
     /// host can't tell). Reads go side by side only where it's known not to.
     fn new(file: std::fs::File, seeks: Option<bool>, id: Option<store::FileId>) -> Self {
         let side_by_side = seeks == Some(false) && side_by_side_reads();
-        File { file, readers: Mutex::new(Vec::new()), no_readers: AtomicBool::new(!side_by_side), id }
+        let generation = NEXT_FILE_GEN.fetch_add(1, Ordering::Relaxed);
+        File { file, generation, readers: Mutex::new(Vec::new()), no_readers: AtomicBool::new(!side_by_side), id }
     }
 
     /// A handle of its own for one read: a returned one, else `file`
@@ -1335,6 +1342,13 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         .map(|()| Served::Plain)
         .map_err(|hr| fail(hr, "copying"));
     }
+    if let Some(result) = inflate_cache::serve(request) {
+        let entry = result?;
+        stats::timed(Phase::Write, || {
+            into_destination(request, into, size, |out| entry.fill(request, out))
+        })?;
+        return Ok(Served::Decoded);
+    }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
     // The store: a BCPack request from a file it holds is written from
     // there, through the same destination path as a decode.
@@ -1414,13 +1428,58 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
         Some(tables) => stats::timed(Phase::Unpack, || bcpack::decode(bc, source, out, tables))
             .map(|()| out.len())
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
-        None => inflate(source, out).map_err(|hr| fail(request, hr, "zlib")),
+        None => inflate(source, out).or_else(|hr| {
+            // A failed recovery must not replace the original decoder HRESULT.
+            inflate_cache::recover(request, source, out)
+                .map_err(|why| fail(request, hr, &format!("zlib ({why})")))
+        }),
     }
 }
 
 /// Inflates a zlib stream into `out`, returning the bytes written. A stream
 /// that ends short of `out` passes: the title's chunks fill it exactly, and
 /// nothing says that is required.
+fn inflate_zlib(source: &[u8], out: &mut [u8]) -> Result<usize, &'static str> {
+    let mut state = zlib_rs::Inflate::new(true, 15);
+    let out_len = out.len();
+    let mut scratch = [0u8; 1];
+    let dest = if out_len == 0 { &mut scratch[..] } else { out };
+    let (mut in_pos, mut out_pos) = (0usize, 0usize);
+    let status = loop {
+        match state.decompress(&source[in_pos..], &mut dest[out_pos..], zlib_rs::InflateFlush::NoFlush) {
+            Ok(zlib_rs::Status::StreamEnd) => break Ok(zlib_rs::Status::StreamEnd),
+            Ok(zlib_rs::Status::Ok) => {
+                let next_in = state.total_in() as usize;
+                let next_out = state.total_out() as usize;
+                if next_in == in_pos && next_out == out_pos {
+                    break Ok(zlib_rs::Status::BufError);
+                }
+                in_pos = next_in;
+                out_pos = next_out;
+            }
+            other => break other,
+        }
+    };
+    let written = state.total_out() as usize;
+    match status {
+        Ok(zlib_rs::Status::StreamEnd) if written <= out_len => Ok(written),
+        _ => Err(state.error_message().unwrap_or("zlib inflate failed")),
+    }
+}
+
+fn read_exact_at(file: &std::fs::File, out: &mut [u8], offset: u64) -> Result<(), (usize, HRESULT)> {
+    use std::os::windows::fs::FileExt;
+    let mut done = 0usize;
+    while done < out.len() {
+        match file.seek_read(&mut out[done..], offset + done as u64) {
+            Ok(0) => return Err((done, END_OF_FILE)),
+            Ok(n) => done += n,
+            Err(_) => return Err((done, 0x8000_4005_u32 as HRESULT)),
+        }
+    }
+    Ok(())
+}
+
 fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     let _zone = mothercore_tracy::zone!("dstorage: inflate");
     stats::timed(Phase::Inflate, || inflate_into(source, out))
@@ -1643,6 +1702,8 @@ fn into_destination(
     // drain that began meanwhile took the destination half written, with
     // nothing to tell it again. (After a failure too: part may be written.)
     mothercore_gpu::kernel_wrote(request.destination as usize, len);
+    #[cfg(test)]
+    inflate_cache::tests::NOTIFIED.set(Some((request.destination as usize, len)));
     done.map(drop)
 }
 
@@ -1751,6 +1812,7 @@ mod queue_tests {
         std::fs::write(&path, &bytes).unwrap();
         let state = File {
             file: std::fs::File::open(&path).unwrap(),
+            generation: NEXT_FILE_GEN.fetch_add(1, Ordering::Relaxed),
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id: None,
@@ -1831,6 +1893,7 @@ mod queue_tests {
         std::fs::write(&path, &bytes).unwrap();
         let state = File {
             file: std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap(),
+            generation: NEXT_FILE_GEN.fetch_add(1, Ordering::Relaxed),
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id: None,

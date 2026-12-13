@@ -587,6 +587,10 @@ impl FileId {
             time: meta.last_write_time(),
         })
     }
+
+    pub(crate) fn basename(&self) -> Option<&str> {
+        self.path.rsplit(['/', '\\']).next().filter(|s| !s.is_empty())
+    }
 }
 
 fn fnv(bytes: &[u8]) -> u64 {

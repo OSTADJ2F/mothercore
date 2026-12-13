@@ -16,6 +16,9 @@
 //! `present` (swap chain).
 
 mod ab;
+mod cache_space;
+mod cullfirst;
+mod detile_gpu;
 mod metrics;
 mod drivercache;
 mod submitahead;
