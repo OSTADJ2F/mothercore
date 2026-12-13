@@ -2424,8 +2424,10 @@ mod state {
         let _zone = mothercore_tracy::zone_fine!("list: mesh dispatch");
         super::count_draw();
         if indirect != 0 {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!("mesh dispatches: an indirect one dropped (said once)"));
+            const INDIRECT_MESH: u32 = 10;
+            with_state(this, |list, s| {
+                s.execute_indirect(list, (INDIRECT_MESH, 12, 1), indirect, None);
+            });
             return;
         }
         with_state(this, |list, s| s.dispatch_mesh(list, x));

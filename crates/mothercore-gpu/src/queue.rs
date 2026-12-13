@@ -654,10 +654,13 @@ fn release_held_at_present(late: bool) {
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Release);
     let guard = releasing(Releaser::Present);
     RECHECK.store(false, Ordering::SeqCst);
-    if late {
+    drain_held(false);
+    if late && !lock(&WAITING).is_empty() {
+        // Wait for in-flight GPU work to finish and satisfy any pending
+        // fence/memory waits rather than forcing unmet waits through Present.
+        crate::host::settle_now(crate::host::WHY_SYNC);
         drain_held(false);
     }
-    drain_held(true);
     drop(guard);
     if crate::perf_flags::opt_release_held() && RECHECK.load(Ordering::SeqCst) {
         release_held(false, Releaser::Present);
