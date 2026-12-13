@@ -1,6 +1,6 @@
-# Pre-Benchmark Build Verification — Mothercore `v0.2.4`
+# Pre-Benchmark Build Verification — Mothercore `v0.2.5`
 
-**Build**: `Mothercore v0.2.4` (`x86-64-v3`, Fat-LTO, Matched-IR PGO)  
+**Build**: `Mothercore v0.2.5` (`x86-64-v3`, Fat-LTO, Matched-IR PGO)  
 **Shader Pipeline**: 100% pure native DXIL translation (zero HLSL replacement shaders)  
 **Default Frame Generation**: Off (`ngx` backend; native benchmarks run with Frame Generation disabled)
 
@@ -47,7 +47,7 @@
 
 ## Reference Verification Run — This Build (Downtown City Walk + Camera Spin, 45s)
 
-*Binary: `mothercore.exe` (`v0.2.4`, SHA-256 `d7b88010272c9ad2e798f6529f29c74a29b36b106fea201755713ed7e0afdf8a`)*  
+*Binary: `mothercore.exe` (`v0.2.5`, SHA-256 `d7b88010272c9ad2e798f6529f29c74a29b36b106fea201755713ed7e0afdf8a`)*  
 *Hardware: AMD Ryzen 7 5800X3D · NVIDIA GeForce RTX 5080 (16 GB) · 2560×1440 Windowed · DLSS Quality · Frame Generation OFF*
 
 | Metric | Measured Result |

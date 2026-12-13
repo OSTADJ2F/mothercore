@@ -94,13 +94,13 @@ The output binary is produced at `target\release\mothercore.exe`.
 
 ---
 
-## Security & Binary Verification (`v0.2.4`)
+## Security & Binary Verification (`v0.2.5`)
 
 Every release binary is built directly from this open-source repository with stripped debug symbols and zero embedded local paths.
 
 | Check | Result |
 |---|---|
-| **Release Binary** | `mothercore.exe` (`v0.2.4`, 32.12 MB) |
+| **Release Binary** | `mothercore.exe` (`v0.2.5`, 32.12 MB) |
 | **SHA-256** | `d7b88010272c9ad2e798f6529f29c74a29b36b106fea201755713ed7e0afdf8a` |
 | **Windows Defender (`MpCmdRun`)** | Clean — **0 threats detected** |
 | **VirusTotal** | [View VirusTotal Report](https://www.virustotal.com/gui/file/d7b88010272c9ad2e798f6529f29c74a29b36b106fea201755713ed7e0afdf8a) |
