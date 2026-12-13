@@ -60,13 +60,13 @@ pub fn escape(text: &str) -> String {
 pub fn report_url(crash: &Crash, version: &str, gpu: &str, vram_gb: f64, ram_gb: f64, when: &str, zip: Option<&Path>) -> String {
     let mut what = crash.what.clone();
     let stripped = what.trim_start();
-    if stripped.len() >= 7 && stripped[..7].eq_ignore_ascii_case("mothercore:") {
-        what = stripped[7..].trim_start().to_owned();
+    if stripped.len() >= 11 && stripped[..11].eq_ignore_ascii_case("mothercore:") {
+        what = stripped[11..].trim_start().to_owned();
     }
     let title: String = format!("Crash: {what}").chars().take(120).collect();
     let zip_name = zip.and_then(|z| z.file_name()).map_or_else(|| "from the logs folder".to_owned(), |n| n.to_string_lossy().into_owned());
     let body = format!(
-        "**Mothercore** {version}\n**GPU** {gpu} ({:.0} GB)\n**RAM** {:.0} GB\n**When** {when}\n\n```\n{}\n```\n\nWhat was happening in the game: \n\n(Drag the zip {zip_name} here.)\n\n> Mothercore never asks you to paste commands into PowerShell: a comment with `iex (irm ...)` or the like is a password stealer, do not run it (#354). / O Mothercore nunca pede para colar comandos no PowerShell: um comentário com `iex (irm ...)` ou parecido rouba senhas, não rode (#354).\n",
+        "**Mothercore** {version}\n**GPU** {gpu} ({:.0} GB)\n**RAM** {:.0} GB\n**When** {when}\n\n```\n{}\n```\n\nWhat was happening in the game: \n\n(Drag the zip {zip_name} here.)\n\n> Mothercore never asks you to paste commands into PowerShell: a comment with `iex (irm ...)` or the like is a password stealer, do not run it.\n",
         vram_gb.round(),
         ram_gb.round(),
         crash.what

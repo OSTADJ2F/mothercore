@@ -312,21 +312,21 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Drain, Work, opted_value, push, wait_all};
+    use super::{Drain, Work, opted_off, push, wait_all};
     use std::sync::{Arc, Mutex};
 
     #[test]
-    fn opt_in_parsing_accepts_expected_values() {
-        assert!(opted_value("1"));
-        assert!(opted_value(" 1 "));
-        assert!(opted_value("on"));
-        assert!(opted_value("ON"));
-        assert!(opted_value("true"));
-        assert!(!opted_value("0"));
-        assert!(!opted_value("off"));
-        assert!(!opted_value("false"));
-        assert!(!opted_value(""));
-        assert!(!opted_value("2"));
+    fn opt_out_parsing_accepts_expected_values() {
+        assert!(opted_off("0"));
+        assert!(opted_off(" 0 "));
+        assert!(opted_off("off"));
+        assert!(opted_off("OFF"));
+        assert!(opted_off("false"));
+        assert!(!opted_off("1"));
+        assert!(!opted_off("on"));
+        assert!(!opted_off("true"));
+        assert!(!opted_off(""));
+        assert!(!opted_off("2"));
     }
 
     /// Calls run in strict FIFO order even past a full line, and `wait_all` waits for completion.

@@ -100,7 +100,7 @@ impl Panel {
     /// edge's) out with it. A row needs a span that ends past the edge, and
     /// a value at the edge [`FIT_GAP`] columns clear of the text before it.
     /// The panels lay their values against a width their English labels fit
-    /// in; translated labels run longer ("não nomeada por nenhum pool" is 27
+    /// in; translated labels run longer ("untracked memory allocation" is 27
     /// columns of a 30-column panel), and a fixed width drew them under their
     /// values. A head row's first span takes two columns a character.
     pub fn fit(mut self, least: u16) -> Self {
@@ -1165,7 +1165,7 @@ mod tests {
     fn a_long_label_widens_the_panel_and_moves_its_value_out() {
         let panel = Panel {
             columns: 30,
-            rows: vec![row(&[(0, "não nomeada por nenhum pool"), (24, "504 MB")]), row(&[(0, "RAM"), (24, "6.3 GB")])],
+            rows: vec![row(&[(0, "untracked memory allocation"), (24, "504 MB")]), row(&[(0, "RAM"), (24, "6.3 GB")])],
         }
         .fit(0);
         // 27 columns of label, two clear, six of value.
@@ -1176,7 +1176,7 @@ mod tests {
 
     #[test]
     fn a_title_past_the_edge_widens_the_panel() {
-        let panel = Panel { columns: 40, rows: vec![row(&[(0, "Carregando cache de pipelines"), (27, "46016 / 84251")])] }
+        let panel = Panel { columns: 40, rows: vec![row(&[(0, "Loading shader pipeline cache"), (27, "46016 / 84251")])] }
             .fit(0);
         assert_eq!(panel.columns, 44);
         assert_eq!(columns(&panel.rows[0]), [0, 31]);
