@@ -27,16 +27,6 @@ use windows::core::Interface;
 /// Maximum per-vertex-VA alpha sources retained in `VERTEX_SOURCES`.
 const MAX_VERTEX_SOURCES: usize = 16384;
 
-/// Default maximum deferred BLAS OMM rebuilds drained per frame (bounded by
-/// [`STREAMED_REBUILD_TRIANGLE_BUDGET`] triangles per frame).
-#[allow(dead_code)]
-const DEFAULT_REBUILD_BUDGET: usize = 128;
-
-/// Maximum streamed BLAS OMM rebuild triangles per frame so rebuilds stay
-/// bounded without stalling a frame.
-#[allow(dead_code)]
-pub(crate) const STREAMED_REBUILD_TRIANGLE_BUDGET: u64 = 120_000;
-
 /// Maximum entries retained in the diagnostic draw-buffer span tracker.
 const MAX_OBSERVED_DRAW_BUFFERS: usize = 4096;
 
@@ -342,18 +332,6 @@ static BAKE_COUNTS: BakeCounts = BakeCounts {
     deferred_rebuilds: AtomicU64::new(0),
 };
 
-/// Maximum deferred BLAS rebuilds to drain per frame (`MOTHERCORE_RT_OMM_REBUILD_BUDGET`).
-#[allow(dead_code)]
-pub(crate) fn rebuild_budget() -> usize {
-    static BUDGET: OnceLock<usize> = OnceLock::new();
-    *BUDGET.get_or_init(|| {
-        std::env::var("MOTHERCORE_RT_OMM_REBUILD_BUDGET")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(DEFAULT_REBUILD_BUDGET)
-    })
-}
-
 /// Registers (or updates) the alpha source for geometry `geometry` of BLAS `dest`.
 #[allow(dead_code)]
 pub(crate) fn register_alpha_source(dest: u64, geometry: u32, source: AlphaSource) {
@@ -597,40 +575,16 @@ pub(crate) fn vertex_source_counts() -> (usize, usize, usize, usize) {
     (reg.map.len(), ia, mesh, bindless)
 }
 
+/// Drains every pending vertex-buffer OMM rebuild so all pending BLAS rebuilds
+/// execute in the same frame with no job or triangle deferral cap.
 #[allow(dead_code)]
-pub(crate) fn requeue_pending_vertex_rebuilds(vas: &[u64]) {
-    if vas.is_empty() {
-        return;
-    }
-    let mut guard = VERTEX_SOURCES.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(reg) = guard.as_mut() else {
-        return;
-    };
-    for &va in vas.iter().rev() {
-        if reg.pending_set.insert(va) {
-            reg.pending_rebuilds.push_front(va);
-        }
-    }
-}
-
-#[allow(dead_code)]
-pub(crate) fn take_pending_vertex_rebuilds(max: usize) -> Vec<u64> {
-    if max == 0 {
-        return Vec::new();
-    }
+pub(crate) fn take_pending_vertex_rebuilds() -> Vec<u64> {
     let mut guard = VERTEX_SOURCES.lock().unwrap_or_else(|e| e.into_inner());
     let Some(reg) = guard.as_mut() else {
         return Vec::new();
     };
-    let mut out = Vec::with_capacity(max.min(reg.pending_rebuilds.len()));
-    while out.len() < max {
-        let Some(va) = reg.pending_rebuilds.pop_front() else {
-            break;
-        };
-        reg.pending_set.remove(&va);
-        out.push(va);
-    }
-    out
+    reg.pending_set.clear();
+    reg.pending_rebuilds.drain(..).collect()
 }
 
 #[allow(dead_code)]

@@ -16077,19 +16077,11 @@ impl<'a> Lower<'a> {
         (over, next)
     }
 
-    /// The iteration limit of this program's loops, as a constant.
+    /// The iteration limit of this program's loops, as a constant: the single
+    /// [`LOOP_LIMIT`] sentinel (`1 << 20`, or an explicit
+    /// `MOTHERCORE_SHADER_LOOP_LIMIT` override) with no per-stage caps.
     fn iteration_limit(&mut self) -> V {
-        // Non-truncating per-stage safety limits (1,024 pixel / 4,096 vertex &
-        // mesh / 65,536 compute) unless `MOTHERCORE_SHADER_LOOP_LIMIT` overrides
-        // them. Real shader loops stay well below these bounds while preventing
-        // a runaway lane from stalling the GPU for 50+ ms/frame at `1 << 20`.
-        let limit = match super::loop_limit() {
-            LOOP_LIMIT if self.s.pixel => 1 << 10,
-            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 12,
-            LOOP_LIMIT => 1 << 16,
-            named => named,
-        };
-        self.s.m.i32(limit)
+        self.s.m.i32(super::loop_limit())
     }
 
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.
