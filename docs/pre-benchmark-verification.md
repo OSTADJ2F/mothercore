@@ -1,6 +1,6 @@
-# Pre-Benchmark Build Verification — Mothercore `v0.2.5`
+# Pre-Benchmark Build Verification — Mothercore `v0.2.6`
 
-**Build**: `Mothercore v0.2.5` (`x86-64-v3`, Fat-LTO, Matched-IR PGO)  
+**Build**: `Mothercore v0.2.6` (`x86-64-v3`, Fat-LTO, Matched-IR PGO, `mimalloc` v3 default)  
 **Shader Pipeline**: 100% pure native DXIL translation (zero HLSL replacement shaders)  
 **Default Frame Generation**: Off (`ngx` backend; native benchmarks run with Frame Generation disabled)
 
@@ -45,19 +45,21 @@
 
 ---
 
-## Reference Verification Run — This Build (Downtown City Walk + Camera Spin, 45s)
+## Reference Verification Runs — This Build (Downtown City Walk + Camera Spin, 2 × 45s)
 
-*Binary: `mothercore.exe` (`v0.2.5`, SHA-256 `ea22e6a1e6dac6d0bbefcd0bec734b9b535f0fd472d67f45a0234babc607d57c`)*  
-*Hardware: AMD Ryzen 7 5800X3D · NVIDIA GeForce RTX 5080 (16 GB) · 2560×1440 Windowed · DLSS Quality · Frame Generation OFF*
+*Binary: `mothercore.exe` (`v0.2.6`, SHA-256 `8c0f1af757fc7429f6da09b665c6a2b76ca311127b925bc5d954f673ba17f702`)*  
+*Hardware: AMD Ryzen 7 5800X3D · NVIDIA GeForce RTX 5080 (16 GB) · 2560×1440 Windowed · DLSS Quality · Frame Generation OFF · Out-of-the-box defaults*
 
-| Metric | Measured Result |
-|---|---|
-| **Samples / Window** | `1,449` frames (`45.0 s` after `12 s` settle) |
-| **Average FPS** | **32.19 FPS** (`31.06 ms`) |
-| **Median FPS** | **32.68 FPS** (`30.60 ms`) |
-| **P95 FPS** | **26.08 FPS** (`38.34 ms`) |
-| **P99 FPS** | **24.41 FPS** (`40.96 ms`) |
-| **1% Low FPS** | **19.85 FPS** (`50.39 ms`) |
-| **Average Draws / Frame** | `6,913` (peaking at `12,480` draws/frame) |
-| **Dropped Draws (Pipeline / Indirect)** | `0` / `0` |
-| **GPU Wait / Fence Wait at Present** | `0.000 ms` fence wait · `0.000 ms` queue-release wait |
+| Metric | Run 1 | Run 2 |
+|---|---|---|
+| **Samples / Window** | `1,788` frames (`45.0 s` after `12 s` settle) | `1,780` frames (`45.0 s` after `12 s` settle) |
+| **Median FPS** | **40.13 FPS** (`24.92 ms`) | **40.01 FPS** (`24.99 ms`) |
+| **Average FPS** | **39.74 FPS** (`25.16 ms`) | **39.56 FPS** (`25.28 ms`) |
+| **P95 FPS** | **33.59 FPS** (`29.77 ms`) | **33.49 FPS** (`29.86 ms`) |
+| **P99 FPS** | **31.49 FPS** (`31.76 ms`) | **31.16 FPS** (`32.09 ms`) |
+| **1% Low FPS** | **30.45 FPS** (`32.84 ms`) | **29.94 FPS** (`33.40 ms`) |
+| **Longest Frame** | **35.26 ms** (`>40ms: 0`, `>50ms: 0`) | **36.30 ms** (`>40ms: 0`, `>50ms: 0`) |
+| **Average Draws / Frame** | `6,520` (peaking at `12,224`) | `6,227` (peaking at `12,160`) |
+| **GPU Utilization** | `94–98%` | `94–98%` |
+| **Dropped Draws (Pipeline / Indirect)** | `0` / `0` | `0` / `0` |
+| **GPU Wait / Fence Wait at Present** | `0.000 ms` fence wait · `0.000 ms` queue-release wait | `0.000 ms` fence wait · `0.000 ms` queue-release wait |

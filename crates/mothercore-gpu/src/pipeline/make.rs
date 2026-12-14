@@ -683,10 +683,11 @@ fn parse_hold_drawn(value: Option<&str>) -> bool {
     }
 }
 
-/// `MOTHERCORE_PIPELINE_BACKGROUND_THREADS` (0 to 32, default 2): the workers
-/// that make the rest after a `drawn` hold ([`role`]). Beside them one
-/// worker makes only what the title waits for; `0` keeps only that foreground
-/// on-demand worker.
+/// `MOTHERCORE_PIPELINE_BACKGROUND_THREADS` (0 to 32, default 0): the workers
+/// that make the speculative rest after a `drawn` hold ([`role`]). Beside them
+/// one foreground worker makes what the title waits for; `0` avoids speculative
+/// background compilation contending with gameplay recording threads while
+/// keeping every drawn pipeline compiled synchronously with zero dropped draws.
 fn background_workers() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();
     *COUNT.get_or_init(|| parse_background_workers(std::env::var("MOTHERCORE_PIPELINE_BACKGROUND_THREADS").ok().as_deref()))
@@ -696,7 +697,7 @@ fn parse_background_workers(value: Option<&str>) -> usize {
     value.and_then(|v| v.trim().parse::<usize>().ok()).map_or(BACKGROUND_WORKERS, |n| n.clamp(0, 32))
 }
 
-const BACKGROUND_WORKERS: usize = 2;
+const BACKGROUND_WORKERS: usize = 0;
 
 /// What a pipeline worker makes ([`role`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

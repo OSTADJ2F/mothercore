@@ -426,6 +426,10 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
 pub(crate) struct State {
     hud_radar_group: u8,
     pipeline: usize,
+    /// Non-zero host pipeline pointer when `prepare_for` resolved a pipeline
+    /// carrying an OMM alpha-slice hook, avoiding a second `host_pipeline()` +
+    /// `quad_pipeline()` lookup in `capture_omm_for_draw`.
+    omm_pipeline: usize,
     /// View heap, sampler heap.
     heaps: [usize; 2],
     graphics: Vec<Root>,
@@ -2581,6 +2585,7 @@ impl State {
         let State {
             hud_radar_group,
             pipeline,
+            omm_pipeline,
             heaps,
             graphics,
             compute,
@@ -2641,6 +2646,7 @@ impl State {
         }
         *hud_radar_group = 0;
         *pipeline = 0;
+        *omm_pipeline = 0;
         *heaps = [0; 2];
         graphics.reuse();
         compute.reuse();
@@ -3377,6 +3383,7 @@ impl State {
 
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
     fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
+        self.omm_pipeline = 0;
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return false;
         }
@@ -3392,6 +3399,9 @@ impl State {
             once!("rectangle pipeline: drawn with another topology");
         }
         let p = self.quad_pipeline(p);
+        if p.omm_hook.is_some() {
+            self.omm_pipeline = std::ptr::from_ref(p) as usize;
+        }
         if !self.bind(list, p, false) {
             return false;
         }
@@ -3703,9 +3713,17 @@ impl State {
                 None
             };
             if let Some((param, dwords)) = stage.user_data {
-                let mut values = std::mem::take(&mut self.scratch.values);
-                values.clear();
-                values.resize(dwords as usize, 0);
+                let n = dwords as usize;
+                let mut stack_buf = [0u32; 64];
+                let mut heap_buf = Vec::new();
+                let values: &mut [u32] = if n <= stack_buf.len() {
+                    &mut stack_buf[..n]
+                } else {
+                    heap_buf = std::mem::take(&mut self.scratch.values);
+                    heap_buf.clear();
+                    heap_buf.resize(n, 0);
+                    &mut heap_buf[..n]
+                };
                 for u in &t.host.user_data {
                     if u.root == RootType::Other(mothercore_shader::emit::USER_VIEW_BIAS) {
                         let roots = if compute { &self.compute } else { &self.graphics };
@@ -3719,17 +3737,21 @@ impl State {
                             self.host_word(compute, kind, u.slot, u.dword, memory.as_ref());
                         continue;
                     }
-                    let listed = made
-                        .iter()
-                        .find(|m| m.0 == u.slot && u.root == RootType::Table);
+                    let listed = if u.root == RootType::Table {
+                        made.iter().find(|m| m.0 == u.slot)
+                    } else {
+                        None
+                    };
                     values[u.index as usize] = match listed {
                         Some(&(_, offset)) => offset,
                         None => self.user_value(compute, u.slot, u.root, u.dword),
                     };
                 }
                 // SAFETY: an open list; `values` covers the parameter.
-                unsafe { self.sent.constants(list, compute, param, &values) };
-                self.scratch.values = values;
+                unsafe { self.sent.constants(list, compute, param, values) };
+                if n > stack_buf.len() {
+                    self.scratch.values = heap_buf;
+                }
             }
             self.scratch.made = made;
             // The instance arrays of the top levels bound to the structure views (`crate::rt`).
@@ -6035,7 +6057,7 @@ impl State {
                     built.found[k as usize / 64] |= 1 << (k % 64);
                 }
                 let title_k = title(k);
-                let staged = title_k.and_then(|_| crate::descriptor::staged_record(handle(k)));
+                let staged = record.and_then(crate::descriptor::staged_record_from_raw);
                 let entry = match staged.and_then(|r| bytes_word_of(list, host, &r)) {
                     Some(word) => {
                         built.bytes.push(slot);
@@ -6210,7 +6232,7 @@ impl State {
         // frame began, or the set was full): a build makes the view again
         // in the thread's new set, and the list's word shows the same view
         // until the list ends (`stage::moved`), as a standing list's does.
-        let record = pre_record.unwrap_or_else(|| crate::descriptor::staged_record(handle));
+        let record = crate::descriptor::staged_record(handle);
         if !was_bytes && Own::of(old) == Own::None && crate::descriptor::stage::of_ended_set(word) {
             tablefill::add(N::CarrySetEnded, 1);
             return;
@@ -8906,8 +8928,10 @@ struct OmmGeomBuf {
 }
 
 impl State {
+    #[inline]
     fn capture_omm_for_draw(&mut self, base_vertex: u32) {
-        if !crate::rt_omm_bake::active() {
+        let ptr = self.omm_pipeline;
+        if ptr == 0 || !crate::rt_omm_bake::active() {
             return;
         }
         static HOOK_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -8915,13 +8939,12 @@ impl State {
             std::env::var_os("MOTHERCORE_RT_OMM_HOOK")
                 .is_none_or(|v| v != "0")
         });
-        if !enabled || self.pipeline == 0 {
+        if !enabled {
             return;
         }
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
-            return;
-        };
-        let p = self.quad_pipeline(p);
+        // SAFETY: `self.omm_pipeline` was set in `prepare_for` for this exact draw
+        // from a live `&HostPipeline` whose owning title pipeline is still bound.
+        let p = unsafe { &*(ptr as *const HostPipeline) };
         self.capture_omm_source(p, base_vertex);
     }
 

@@ -75,8 +75,9 @@ struct Heap;
 /// 0 not read yet, 1 mimalloc, 2 the system heap.
 static HEAP_CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Whether the system heap is the allocator: unless `MOTHERCORE_ALLOCATOR` is
-/// `mimalloc` (any case).
+/// Whether the system heap is the allocator: only when `MOTHERCORE_ALLOCATOR`
+/// is `system` (any case). Defaults to `mimalloc` v3 so recording threads do
+/// not contend on the Windows system heap lock.
 #[inline]
 pub(crate) fn system_heap() -> bool {
     use std::sync::atomic::Ordering;
@@ -114,16 +115,16 @@ fn allocator_asked_is_system() -> bool {
             value.len() as u32,
         )
     } as usize;
-    !is_mimalloc_word(value.get(..len).unwrap_or(&[]))
+    is_system_word(value.get(..len).unwrap_or(&[]))
 }
 
-/// Whether a UTF-16 value is `mimalloc` (any case, spaces around ignored).
-fn is_mimalloc_word(value: &[u16]) -> bool {
+/// Whether a UTF-16 value is `system` (any case, spaces around ignored).
+fn is_system_word(value: &[u16]) -> bool {
     let space = |c: &u16| *c == u16::from(b' ') || *c == u16::from(b'\t');
     let start = value.iter().position(|c| !space(c)).unwrap_or(value.len());
     let end = value.iter().rposition(|c| !space(c)).map_or(start, |e| e + 1);
     let word = &value[start..end.max(start)];
-    word.len() == 8 && word.iter().zip(b"mimalloc").all(|(&c, &w)| c < 128 && (c as u8).to_ascii_lowercase() == w)
+    word.len() == 6 && word.iter().zip(b"system").all(|(&c, &w)| c < 128 && (c as u8).to_ascii_lowercase() == w)
 }
 
 // SAFETY: each call goes whole to one allocator, the same for the process's
@@ -174,32 +175,32 @@ unsafe impl std::alloc::GlobalAlloc for Heap {
 
 #[cfg(test)]
 mod heap_tests {
-    use super::is_mimalloc_word;
+    use super::is_system_word;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
     }
 
     #[test]
-    fn purge_delay_reads_default_numbers_and_falls_back_to_zero() {
+    fn purge_delay_reads_default_numbers_and_falls_back_to_5000() {
         use super::purge_delay_asked;
-        assert_eq!(purge_delay_asked(None), Some(0));
-        assert_eq!(purge_delay_asked(Some(" ")), Some(0));
+        assert_eq!(purge_delay_asked(None), Some(5000));
+        assert_eq!(purge_delay_asked(Some(" ")), Some(5000));
         assert_eq!(purge_delay_asked(Some("Default")), None);
         assert_eq!(purge_delay_asked(Some("250")), Some(250));
         assert_eq!(purge_delay_asked(Some("-1")), Some(-1));
-        assert_eq!(purge_delay_asked(Some("-2")), Some(0));
-        assert_eq!(purge_delay_asked(Some("99999")), Some(0));
-        assert_eq!(purge_delay_asked(Some("soon")), Some(0));
+        assert_eq!(purge_delay_asked(Some("-2")), Some(5000));
+        assert_eq!(purge_delay_asked(Some("99999")), Some(5000));
+        assert_eq!(purge_delay_asked(Some("soon")), Some(5000));
     }
 
     #[test]
-    fn only_the_word_mimalloc_picks_mimalloc() {
-        for v in ["mimalloc", "MiMalloc", " MIMALLOC ", "\tmimalloc"] {
-            assert!(is_mimalloc_word(&wide(v)), "{v:?}");
+    fn only_the_word_system_picks_system_heap() {
+        for v in ["system", "System", " SYSTEM ", "\tsystem"] {
+            assert!(is_system_word(&wide(v)), "{v:?}");
         }
-        for v in ["", "system", "mimallocs", "mi", "1", "  "] {
-            assert!(!is_mimalloc_word(&wide(v)), "{v:?}");
+        for v in ["", "mimalloc", "systems", "sys", "1", "  "] {
+            assert!(!is_system_word(&wide(v)), "{v:?}");
         }
     }
 }
@@ -458,13 +459,14 @@ fn tune_mimalloc() -> Option<i64> {
     Some(ms)
 }
 
-/// `MOTHERCORE_MIMALLOC_PURGE_DELAY`: unset or empty 0; `default` mimalloc's own
-/// (`None`); a number of ms from -1 (never purge) to 10000; else 0.
+/// `MOTHERCORE_MIMALLOC_PURGE_DELAY`: unset or empty 5000 ms (avoids per-frame
+/// decommit/recommit page faults); `default` mimalloc's own (`None`); a number
+/// of ms from -1 (never purge) to 10000; else 5000.
 fn purge_delay_asked(value: Option<&str>) -> Option<i64> {
     match value.map(str::trim) {
-        None | Some("") => Some(0),
+        None | Some("") => Some(5000),
         Some(v) if v.eq_ignore_ascii_case("default") => None,
-        Some(v) => Some(v.parse::<i64>().ok().filter(|ms| (-1..=10_000).contains(ms)).unwrap_or(0)),
+        Some(v) => Some(v.parse::<i64>().ok().filter(|ms| (-1..=10_000).contains(ms)).unwrap_or(5000)),
     }
 }
 
