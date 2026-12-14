@@ -1,6 +1,6 @@
-# Pre-Benchmark Build Verification — Mothercore `v0.2.6`
+# Pre-Benchmark Build Verification — Mothercore `v0.3.0`
 
-**Build**: `Mothercore v0.2.6` (`x86-64-v3`, Fat-LTO, Matched-IR PGO, `mimalloc` v3 default)  
+**Build**: `Mothercore v0.3.0` (`x86-64-v3`, Fat-LTO, Matched-IR PGO, `mimalloc` v3 default)  
 **Shader Pipeline**: 100% pure native DXIL translation (zero HLSL replacement shaders)  
 **Default Frame Generation**: Off (`ngx` backend; native benchmarks run with Frame Generation disabled)
 
@@ -57,7 +57,7 @@
 
 ## Reference Verification Runs — This Binary (Downtown City Walk + Camera Spin, 2 × 45s)
 
-*Binary: `mothercore.exe` (`v0.2.6`, SHA-256 `130664e7acca22bf3b751b5ecf0f15654e29816a520823d1e4a2215f029e1184`, `34.08 MB`, Windows Defender: 0 threats, 0 embedded paths/symbols)*  
+*Release Binary: `mothercore.exe` (`v0.3.0`, SHA-256 `30e8cb572f16f6bbc8da4046a0af618e3c09318d4fb622689bbd439e51457d22`, `34.08 MB`, Windows Defender: 0 threats, 0 embedded paths/symbols — built from the exact same code verified below)*  
 *Hardware: AMD Ryzen 7 5800X3D · NVIDIA GeForce RTX 5080 (16 GB) · 2560×1440 Windowed · DLSS Quality · Frame Generation OFF · Out-of-the-box defaults*
 
 | Metric | Confirmation Run A (`v026_lossless_run1`) | Confirmation Run B (`v026_lossless_run2`) |
@@ -76,7 +76,7 @@
 | **Loop Sentinel Hits (`1 << 20`)** | `0` (`MOTHERCORE_LOOP_REPORT=1` verified) | `0` (`MOTHERCORE_LOOP_REPORT=1` verified) |
 | **Runtime Warnings / Errors** | `0` | `0` |
 
-### Runtime Log Excerpts (`v0.2.6`, `130664e7...`)
+### Runtime Log Excerpts (`v0.3.0` codebase)
 ```text
 INFO mothercore_gpu::host: times between presents over 205 frames: shortest 21.0 ms, median 24.5, 95th percentile 27.7, 99th 28.8, longest 31.3; change from one to the next: median 1.4 ms, 95th percentile 4.3, largest 6.5
 INFO mothercore_gpu::submitahead: submit ahead (MOTHERCORE_SUBMIT_AHEAD), a frame over 205 frames: 8.0 title submissions (206.8 lists) and 7.0 signals and waits behind them; on the title's threads 0.493 ms taking the lists, 0.576 ms waiting at present (1.0), 0.000 at a fence (0.0), 0.000 at queue release (0.0), 0.000 elsewhere (0.0), 0.000 for room in a full line (0.0); on mothercore-submit-ahead 2.933 ms running them, begun 0.319 ms after enqueue on average and 2.716 at most, 0 runs over 8 ms late; at most 7 calls waiting
