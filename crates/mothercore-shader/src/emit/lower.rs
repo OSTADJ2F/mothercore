@@ -68,6 +68,9 @@ pub(crate) struct Lowered {
     /// (constant row, the value added to it if any; see `bitcode::Module::cbuffer_rows`).
     #[cfg(test)]
     pub(super) user_rows: Vec<(i64, Option<V>)>,
+    /// For tests: whether [`Lower::abort_block`] was emitted during lowering.
+    #[cfg(all(test, not(feature = "diagnostics")))]
+    pub(super) abort_emitted: bool,
     /// Bit n: immediate sampler n is used for comparisons.
     pub cmp_samplers: u64,
     pub root_cbvs: Vec<u8>,
@@ -958,13 +961,11 @@ struct Span {
 }
 
 /// Iterations after which a loop is left (per entry into it), unless
-/// [`super::loop_limit`] says otherwise. The console runs a loop as long as
-/// its data says; data the host has not mirrored yet (a null view reads
-/// zeros) can make that four billion iterations, which hangs the host GPU
-/// until the driver resets it. A lane that reaches the limit leaves the
-/// program as killed (a pixel discards).
-// shortcut: a genuine loop of more iterations than this is cut short too.
-pub(super) const LOOP_LIMIT: u32 = 1 << 20;
+/// [`super::loop_limit`] says otherwise. `0` disables artificial loop limits
+/// entirely (no counter, no comparison, and no abort block): every loop exits
+/// solely by its own condition. Diagnostics builds may opt into a positive
+/// limit via `MOTHERCORE_SHADER_LOOP_LIMIT`.
+pub(super) const LOOP_LIMIT: u32 = 0;
 
 /// Lane masks read as numbers (`s_bcnt1`, `s_ff1`, `v_mbcnt`, scalar
 /// compares, bit tests) are ballots of the lanes' booleans, taken where the
@@ -4419,21 +4420,23 @@ impl<'a> Lower<'a> {
                 self.s.m.new_block()
             });
         }
-        // Loop headers count iterations (`LOOP_LIMIT`), but those of loops
-        // that count to a literal (`super::counted`): they end by what
-        // the code states.
-        let mut counted = None;
-        for &b in &order {
-            if self.rq.by_header.contains_key(&b) || self.rq.skipped_blocks.contains(&b) {
-                continue;
-            }
-            let back = |q: usize| self.block[q].is_some() && self.rpo[b] <= self.rpo[q];
-            let header = p.blocks[b].preds.iter().any(|&q| back(q))
-                && counted.get_or_insert_with(|| super::counted::Counted::new(p)).passes(b, back).is_none();
-            if header {
-                let blk = self.block[b].expect("reachable");
-                let phi = self.s.m.phi(blk, self.s.t.i32);
-                self.counters.insert(b, (phi, Vec::new()));
+        // Loop headers count iterations only when a non-zero `super::loop_limit()` is
+        // active, and never for loops that count to a literal (`super::counted`): when
+        // the limit is 0, no counter phi, comparison, or abort block is emitted.
+        if super::loop_limit() > 0 {
+            let mut counted = None;
+            for &b in &order {
+                if self.rq.by_header.contains_key(&b) || self.rq.skipped_blocks.contains(&b) {
+                    continue;
+                }
+                let back = |q: usize| self.block[q].is_some() && self.rpo[b] <= self.rpo[q];
+                let header = p.blocks[b].preds.iter().any(|&q| back(q))
+                    && counted.get_or_insert_with(|| super::counted::Counted::new(p)).passes(b, back).is_none();
+                if header {
+                    let blk = self.block[b].expect("reachable");
+                    let phi = self.s.m.phi(blk, self.s.t.i32);
+                    self.counters.insert(b, (phi, Vec::new()));
+                }
             }
         }
         if !self.left.is_empty() {
@@ -4588,6 +4591,8 @@ impl<'a> Lower<'a> {
             typed_buffer_accesses,
             #[cfg(test)]
             user_rows,
+            #[cfg(all(test, not(feature = "diagnostics")))]
+            abort_emitted: self.abort.is_some(),
             wave_size,
             cmp_samplers,
             root_cbvs,
@@ -15822,9 +15827,12 @@ impl<'a> Lower<'a> {
                 Term::Br(self.block[t].expect("reachable"))
             }
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
-                let ok = self.count_iteration(t, pred::IULT);
-                let abort = self.abort_block();
-                Term::CondBr(ok, self.block[t].expect("reachable"), abort)
+                if let Some(ok) = self.count_iteration(t, pred::IULT) {
+                    let abort = self.abort_block();
+                    Term::CondBr(ok, self.block[t].expect("reachable"), abort)
+                } else {
+                    Term::Br(self.block[t].expect("reachable"))
+                }
             }
             LaneExit::Jump(t) => {
                 self.enter_loop(b, t, self.cur);
@@ -15924,30 +15932,43 @@ impl<'a> Lower<'a> {
                 // (`MOTHERCORE_LOOP_EXIT`: a latch of its own behind this branch is counted here,
                 // and the limit leaves through the branch's other side, the loop's exit)
                 let cond = if let Some(h) = self.folded_latch(b, taken, not_taken) {
-                    let (ok, next) = self.count_ahead(h, pred::IULT);
-                    if super::loop_report() {
-                        let over = self.over_limit(next);
-                        let no = self.s.m.bool(false);
-                        let stop = self.s.m.select(self.cur, cond, over, no);
-                        self.report_limit(h, stop);
+                    if let Some((ok, next)) = self.count_ahead(h, pred::IULT) {
+                        if super::loop_report()
+                            && let Some(over) = self.over_limit(next)
+                        {
+                            let no = self.s.m.bool(false);
+                            let stop = self.s.m.select(self.cur, cond, over, no);
+                            self.report_limit(h, stop);
+                        }
+                        self.latch_next.insert(taken, next);
+                        self.s.m.bin(self.cur, Bin::And, cond, ok)
+                    } else {
+                        cond
                     }
-                    self.latch_next.insert(taken, next);
-                    self.s.m.bin(self.cur, Bin::And, cond, ok)
                 } else if let Some(h) = self.folded_latch(b, not_taken, taken) {
-                    let (stop, next) = self.count_ahead(h, pred::IUGE);
-                    if super::loop_report() {
-                        let no = self.s.m.bool(false);
-                        let stopped = self.s.m.select(self.cur, cond, no, stop);
-                        self.report_limit(h, stopped);
+                    if let Some((stop, next)) = self.count_ahead(h, pred::IUGE) {
+                        if super::loop_report() {
+                            let no = self.s.m.bool(false);
+                            let stopped = self.s.m.select(self.cur, cond, no, stop);
+                            self.report_limit(h, stopped);
+                        }
+                        self.latch_next.insert(not_taken, next);
+                        self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                    } else {
+                        cond
                     }
-                    self.latch_next.insert(not_taken, next);
-                    self.s.m.bin(self.cur, Bin::Or, cond, stop)
                 } else if back(self, taken) {
-                    let ok = self.count_iteration(taken, pred::IULT);
-                    self.s.m.bin(self.cur, Bin::And, cond, ok)
+                    if let Some(ok) = self.count_iteration(taken, pred::IULT) {
+                        self.s.m.bin(self.cur, Bin::And, cond, ok)
+                    } else {
+                        cond
+                    }
                 } else if back(self, not_taken) {
-                    let stop = self.count_iteration(not_taken, pred::IUGE);
-                    self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                    if let Some(stop) = self.count_iteration(not_taken, pred::IUGE) {
+                        self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                    } else {
+                        cond
+                    }
                 } else {
                     cond
                 };
@@ -15997,12 +16018,17 @@ impl<'a> Lower<'a> {
     }
 
     /// A back edge to header `to` (a back edge keeps its block, no
-    /// critical-edge block): the count goes up; the result compares it with
-    /// [`LOOP_LIMIT`] by `p` (below: go on; at or above: stop).
-    fn count_iteration(&mut self, to: usize, p: u8) -> V {
-        let (over, next) = self.count_ahead(to, p);
+    /// critical-edge block): when a non-zero loop limit is active, the count goes up
+    /// and the result compares it with [`super::loop_limit`] by `p` (below: go on; at
+    /// or above: stop). Returns `None` when the limit is `0`.
+    fn count_iteration(&mut self, to: usize, p: u8) -> Option<V> {
+        let (over, next) = self.count_ahead(to, p)?;
         if super::loop_report() {
-            let stop = if p == pred::IUGE { over } else { self.over_limit(next) };
+            let stop = if p == pred::IUGE {
+                over
+            } else {
+                self.over_limit(next).expect("non-zero loop limit")
+            };
             self.report_limit(to, stop);
         }
         self.counters
@@ -16010,7 +16036,7 @@ impl<'a> Lower<'a> {
             .expect("header")
             .1
             .push((next, self.cur));
-        over
+        Some(over)
     }
 
     /// `MOTHERCORE_LOOP_EXIT` ([`super::loop_exit`]): the loop header `latch` jumps back to, when IR
@@ -16059,29 +16085,32 @@ impl<'a> Lower<'a> {
         self.end_guarded(at, &[]);
     }
 
-    /// Whether count `next` is at or above the iteration limit, in the current block.
-    fn over_limit(&mut self, next: V) -> V {
-        let limit = self.iteration_limit();
-        self.s.m.cmp(self.cur, pred::IUGE, next, limit)
+    /// Whether count `next` is at or above the iteration limit, in the current block,
+    /// or `None` when [`super::loop_limit`] is `0`.
+    fn over_limit(&mut self, next: V) -> Option<V> {
+        let limit = self.iteration_limit()?;
+        Some(self.s.m.cmp(self.cur, pred::IUGE, next, limit))
     }
 
     /// The count of loop `to`'s next iteration and its comparison with the limit by `p`, made
-    /// in the current block; the caller hands the count to the header's phi.
-    fn count_ahead(&mut self, to: usize, p: u8) -> (V, V) {
+    /// in the current block; returns `None` when [`Self::iteration_limit`] is `None` (`0`),
+    /// emitting no counter increment, limit check, or abort edge so each loop exits solely by
+    /// its own condition.
+    fn count_ahead(&mut self, to: usize, p: u8) -> Option<(V, V)> {
+        let limit = self.iteration_limit()?;
         let c = self.cur;
         let (phi, _) = self.counters[&to];
         let one = self.s.m.i32(1);
         let next = self.s.m.bin(c, Bin::Add, phi, one);
-        let limit = self.iteration_limit();
         let over = self.s.m.cmp(c, p, next, limit);
-        (over, next)
+        Some((over, next))
     }
 
-    /// The iteration limit of this program's loops, as a constant: the single
-    /// [`LOOP_LIMIT`] sentinel (`1 << 20`, or an explicit
-    /// `MOTHERCORE_SHADER_LOOP_LIMIT` override) with no per-stage caps.
-    fn iteration_limit(&mut self) -> V {
-        self.s.m.i32(super::loop_limit())
+    /// The iteration limit of this program's loops as a constant, or `None` when
+    /// [`super::loop_limit`] is `0` (unlimited: no cap or abort block is emitted).
+    fn iteration_limit(&mut self) -> Option<V> {
+        let limit = super::loop_limit();
+        (limit > 0).then(|| self.s.m.i32(limit))
     }
 
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.
@@ -17615,6 +17644,137 @@ mod int_image_load_tests {
         assert!(
             !uniform.contains(&fmac_val),
             "v_fmac_f32 reading per-lane accumulator v0 must not be marked uniform"
+        );
+    }
+
+    /// Counts `INST_RET` (`Term::Ret`, record code 10) instructions in `FUNCTION_BLOCK` (block 12).
+    #[cfg(not(feature = "diagnostics"))]
+    fn dxil_returns(dxil: &[u8]) -> usize {
+        let mut n = 0;
+        dxil_records(dxil, |blk, code, _| n += usize::from(blk == Some(12) && code == 10));
+        n
+    }
+
+    #[cfg(not(feature = "diagnostics"))]
+    #[test]
+    fn release_loop_limit_is_zero_and_emits_no_abort_block() {
+        // Gate 4 release contract: LOOP_LIMIT and loop_limit() are 0 in release
+        // builds, and uncounted loops emit no iteration cap and no abort block.
+        assert_eq!(super::LOOP_LIMIT, 0);
+        assert_eq!(super::super::DEFAULT_LOOP_LIMIT, 0);
+        assert_eq!(super::super::loop_limit(), 0);
+
+        // Build an uncounted pixel-shader loop whose trip count depends on runtime
+        // interpolated inputs (v0, v1) and whose back-edge is an unconditional
+        // `s_branch` to the header. If a non-zero loop limit were active, lowering
+        // would insert a counter phi, compare against the limit, and emit an
+        // `abort_block` (`dx.op.discard` + extra `Term::Ret`).
+        const EXEC_LO: u32 = 126;
+        const VCC_LO: u32 = 106;
+        let words: Vec<u32> = vec![
+            // Save original EXEC_LO in s24: s_mov_b32 s24, exec_lo
+            0xBE80_0000 | (24 << 16) | (0x03 << 8) | EXEC_LO,
+            // header (word 1):
+            //   v_add_nc_u32 v0, v0, v1
+            vop2(0x25, 0, 1, 256),
+            //   v_cmp_ne_u32 vcc_lo, v0, v1
+            0x7C00_0000 | (0xC5 << 17) | (1 << 9) | 256,
+            //   s_and_b32 exec_lo, exec_lo, vcc_lo
+            0x8000_0000 | (0x0E << 23) | (EXEC_LO << 16) | (VCC_LO << 8) | EXEC_LO,
+            //   s_cbranch_execz +1 (skip the unconditional back-edge to exit at word 6)
+            0xBF88_0001,
+            // latch (word 5): unconditional `s_branch` back to header (word 1: rel = 1 - 6 = -5)
+            0xBF82_0000 | u32::from((-5i16) as u16),
+            // exit (word 6): restore EXEC_LO, export MRT0, endpgm
+            0xBE80_0000 | (EXEC_LO << 16) | (0x03 << 8) | 24,
+            0xF800_180F,
+            0x0000_0000,
+            S_ENDPGM,
+        ];
+        let native = NativeProgram {
+            stage: HwStage::Ps,
+            wave64: false,
+            vgprs: 8,
+            layout: Vec::new(),
+            used: Vec::new(),
+            io: StageIo::Ps {
+                inputs: Vec::new(),
+                // PERSP_CENTER_ENA: i and j arrive in v0 and v1.
+                input_addr: 1 << 1,
+                db_shader_control: 0,
+                cb_shader_mask: 0xf,
+                patches: Vec::new(),
+            },
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st))
+            .expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+
+        // Confirm the loop genuinely has a back-edge and is NOT statically counted,
+        // so only `loop_limit() == 0` suppresses counter/abort emission.
+        let rpo_order = crate::ir::reverse_postorder(&p.blocks);
+        let mut rpo = vec![usize::MAX; p.blocks.len()];
+        for (i, &b) in rpo_order.iter().enumerate() {
+            rpo[b] = i;
+        }
+        let counted = super::super::counted::Counted::new(&p);
+        let uncounted_headers: Vec<usize> = rpo_order
+            .iter()
+            .copied()
+            .filter(|&b| {
+                let back = |q: usize| rpo[q] != usize::MAX && rpo[b] <= rpo[q];
+                p.blocks[b].preds.iter().any(|&q| back(q)) && counted.passes(b, back).is_none()
+            })
+            .collect();
+        assert!(
+            !uncounted_headers.is_empty(),
+            "test fixture must contain an uncounted loop header"
+        );
+
+        let target = super::SigElement {
+            name: "SV_Target".into(),
+            index: 0,
+            kind: 16,
+            comp: 9,
+            interp: 0,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 15,
+            half: false,
+        };
+        let lowered = super::lower(&super::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: vec![target],
+            prims: Vec::new(),
+            mesh_stride: 0,
+        })
+        .expect("lower uncounted loop");
+
+        assert!(
+            !lowered.abort_emitted,
+            "abort_block must never be emitted when loop_limit() == 0"
+        );
+        assert_eq!(
+            dxil_returns(&lowered.dxil),
+            1,
+            "emitted DXIL must have only the shader's own return (no abort block)"
+        );
+        assert!(
+            !dxil_names(&lowered.dxil).iter().any(|n| n == "dx.op.discard"),
+            "no discard abort block may be emitted when loop_limit() == 0"
+        );
+        assert!(
+            !dxil_int_constants(&lowered.dxil).contains(&(1 << 20)),
+            "2^20 loop cap constant must not appear in release DXIL"
         );
     }
 }

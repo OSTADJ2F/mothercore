@@ -147,25 +147,24 @@ pub use shader::{
 };
 pub use shader::{LOOP_REPORT_ENTRIES, loop_report_read, loop_report_slot};
 
-/// The loop limit without an override: 2^20.
+/// The loop limit without an override: `0` (unlimited — loops exit only by
+/// their own condition, with no counter, limit comparison, or abort block).
 pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
 
 /// The iteration count after which a translated loop is left, per lane and
-/// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
+/// per entry into the loop: [`DEFAULT_LOOP_LIMIT`] (`0` in release builds,
+/// meaning no artificial iteration limit or abort block is emitted).
 ///
 /// With the `diagnostics` feature, `MOTHERCORE_SHADER_LOOP_LIMIT` (decimal or
-/// `0x` hex, at least 1) sets it instead. A loop that hits the limit in
-/// every lane of a full-screen pass still runs for seconds (2^20 times a
-/// 4K screen is about 10^13 iterations); a much lower limit shows whether
-/// such loops are what makes a frame slow. The value is part of the
-/// translation, so the shader cache must key on it (`mothercore-gpu`'s does).
+/// `0x` hex, at least 1) sets an explicit diagnostic limit instead. The value
+/// is part of the translation, so the shader cache keys on it (`mothercore-gpu`'s does).
 pub fn loop_limit() -> u32 {
     static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
         if cfg!(feature = "diagnostics") {
             parse_loop_limit(std::env::var("MOTHERCORE_SHADER_LOOP_LIMIT").ok().as_deref())
         } else {
-            lower::LOOP_LIMIT
+            0
         }
     })
 }
@@ -2394,6 +2393,19 @@ mod tests {
 
     fn enabled(value: &str) -> bool {
         loop_report_enabled(Some(OsStr::new(value)))
+    }
+
+    #[test]
+    fn parse_loop_limit_defaults_to_zero_and_accepts_positive_overrides() {
+        assert_eq!(super::DEFAULT_LOOP_LIMIT, 0);
+        assert_eq!(super::parse_loop_limit(None), 0);
+        assert_eq!(super::parse_loop_limit(Some("")), 0);
+        assert_eq!(super::parse_loop_limit(Some("0")), 0);
+        assert_eq!(super::parse_loop_limit(Some("invalid")), 0);
+        assert_eq!(super::parse_loop_limit(Some("4096")), 4096);
+        assert_eq!(super::parse_loop_limit(Some("0x100")), 0x100);
+        #[cfg(not(feature = "diagnostics"))]
+        assert_eq!(super::loop_limit(), 0);
     }
 
     #[test]
