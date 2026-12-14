@@ -18,6 +18,9 @@ const PURPLE: [u8; 3] = [168, 85, 247];
 #[derive(Clone)]
 pub(crate) struct MediumSnapshot {
     pub fps: f64,
+    /// Separate presented rate while frame generation actually outputs >1 frame
+    /// per game frame (`None` when FG is off or SDK reports <= 1 frame).
+    pub shown_fps: Option<f64>,
     pub frame_ms: f64,
     pub stable: bool,
     pub counted: bool,
@@ -108,14 +111,18 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     let unit_x = pad + fps_w + 8.0 * k;
     let u_w = c.text(unit_x, y + 2.0 * k, 15.0 * k, 700, O_CYAN, 0.95, Align::Left, "FPS");
 
-    // STABLE / VARYING pill beside FPS
-    let pill_txt = if s.stable { "STABLE" } else { "ACTIVE" };
-    let pill_col = if s.stable { O_CYAN } else { O_CORAL };
+    // Separate FG presented-rate badge when FG outputs >1 frame per game frame,
+    // otherwise the STABLE / ACTIVE pacing pill.
+    let (pill_txt, pill_col) = match (s.counted, s.shown_fps) {
+        (true, Some(shown)) => (format!("({shown:.0} FG)"), EMERALD),
+        _ if s.stable => ("STABLE".to_owned(), O_CYAN),
+        _ => ("ACTIVE".to_owned(), O_CORAL),
+    };
     let pill_x = unit_x + u_w + 8.0 * k;
-    let pill_w = c.measure(9.0 * k, 600, pill_txt) + 14.0 * k;
+    let pill_w = c.measure(9.0 * k, 600, &pill_txt) + 14.0 * k;
     c.fill_round_rect(pill_x, y + 4.0 * k, pill_w, 16.0 * k, 4.0 * k, BAR_TRACK, 0.95);
     c.stroke_round_rect(pill_x, y + 4.0 * k, pill_w, 16.0 * k, 4.0 * k, 1.0, CARD_BORDER, 0.8);
-    c.text(pill_x + 7.0 * k, y + 6.0 * k, 9.0 * k, 600, pill_col, 1.0, Align::Left, pill_txt);
+    c.text(pill_x + 7.0 * k, y + 6.0 * k, 9.0 * k, 600, pill_col, 1.0, Align::Left, &pill_txt);
 
     c.text(unit_x, y + 23.0 * k, 15.0 * k, 700, O_CORAL, 1.0, Align::Left, &ms_str);
 
@@ -273,6 +280,9 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     parts.push(if s.rt_on { "RT: ON".to_owned() } else { "RT: OFF".to_owned() });
     if s.dlss_on {
         parts.push("DLSS: ON".to_owned());
+    }
+    if s.shown_fps.is_some() {
+        parts.push("FG: ON".to_owned());
     }
     if s.antilag_on {
         parts.push("ANTI-LAG 2: ON".to_owned());

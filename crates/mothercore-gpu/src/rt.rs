@@ -1227,14 +1227,14 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
     }
     #[cfg(not(feature = "diagnostics"))]
     let _ = view;
-    let ready = made();
+    let ready = ready();
     let Some(ready) = ready else {
         count(hash, P_DROPPED);
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             tracing::warn!(
-                "host ray tracing: a program translated with ray queries is dispatched before the host side is ready \
-                 (no builder call yet, the builder not hooked, or the tier refused): its dispatches are dropped until it is"
+                "host ray tracing: a program translated with ray queries is dispatched without host ray tracing \
+                 (the builder not hooked, or the tier refused): its dispatches are dropped"
             );
         });
         return None;
@@ -1871,7 +1871,7 @@ impl Drop for Remake {
 /// (an in-place rebuild changes what a top level holds). False before [`Ready`] is made: the
 /// dispatch is dropped (counted for `hash`).
 pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
-    if made().is_none() {
+    if ready().is_none() {
         count(hash, P_DROPPED);
         return false;
     }
@@ -2974,29 +2974,40 @@ const T_CHANGED: usize = 1;
 #[cfg(feature = "diagnostics")]
 const T_UNREADABLE: usize = 2;
 
-/// Records `jobs` on the host list of the title's list `list`: the decodes and instance
-/// passes, then the builds and the compacted sizes.
+/// Records `jobs` on the host list of the title's list `list`: every pending
+/// same-frame OMM BLAS rebuild runs first, followed by any bottom-level builds
+/// in `jobs`, and finally any top-level builds so every TLAS build observes
+/// freshly built BLASes on the same frame with zero deferral.
 fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     let copies = COPIES.with(|c| std::mem::take(&mut *c.borrow_mut()));
     if jobs.is_empty() {
         return;
     }
-    let Some(ready) = made() else { return };
+    let Some(ready) = ready() else { return };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         for (copy, at, len) in &copies {
             copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
         }
-        let built_dests: Vec<u64> = jobs.iter().map(|j| j.dest).collect();
-        let mut passes = record_jobs(ready, l, state, jobs, rehydrate);
+        let mut passes = false;
         if !rehydrate
             && mothercore_shader::emit::rt_omm_bake_enabled()
             && crate::rt_hw::tier_1_2_supported(&ready.device)
         {
-            let deferred = take_deferred_omm_jobs(ready, l, &built_dests);
-            if !deferred.is_empty() {
+            let blas_dests: Vec<u64> = jobs.iter().filter(|j| !j.top).map(|j| j.dest).collect();
+            let pending_omm = take_deferred_omm_jobs(ready, l, &blas_dests);
+            if !pending_omm.is_empty() {
                 crate::rt_omm_bake::note_deferred_rebuild();
-                passes |= record_jobs(ready, l, state, deferred, true);
+                passes |= record_jobs(ready, l, state, pending_omm, true);
             }
+        }
+        let has_blas = jobs.iter().any(|j| !j.top);
+        let has_tlas = jobs.iter().any(|j| j.top);
+        if has_blas && has_tlas {
+            let (blases, tlases): (Vec<Job>, Vec<Job>) = jobs.into_iter().partition(|j| !j.top);
+            passes |= record_jobs(ready, l, state, blases, rehydrate);
+            passes |= record_jobs(ready, l, state, tlases, rehydrate);
+        } else {
+            passes |= record_jobs(ready, l, state, jobs, rehydrate);
         }
         if passes {
             // Our passes set the compute root signature and pipeline.

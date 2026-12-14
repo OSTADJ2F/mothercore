@@ -151,12 +151,12 @@
     // Using `Rule::LanePairs` runs the full 64-lane console wave inside a single
     // Wave32 host wave (two console lanes per thread) with exact console control
     // flow, fixing the `0x9e0` and `0x1598` waterfall loops that otherwise spin to
-    // the 65,536 iteration limit on Wave32 hosts.
+    // the `1 << 20` iteration sentinel on Wave32 hosts.
     (0xe4a9f58e3acfcf7b, Rule::LanePairs),
     // CS_ProjDecalReduceClassification_Scalarized (64 x 1 x 1): runs the full
     // 64-lane console wave in a single Wave32 host wave without stripping
     // `s_cbranch_execz` skips, fixing the `0x1198` loop that otherwise spins to
-    // the 65,536 iteration limit on inactive lanes.
+    // the `1 << 20` iteration sentinel on inactive lanes.
     (0x1f1fbd86759b3da2, Rule::LanePairs),
     // CS_GatherDensityAreaForReadBack (4 x 4 x 4). Each step of the march (0x5e8-0x13e4, left
     // when no lane is still marching: SCC of `s_andn2_b64 s[78:79]`) ORs the two words of
@@ -195,7 +195,7 @@
     // 0x38a0, 0x3960, 0x3980, 0x3ab0-0x3b00, 0x401c, 0x414c, 0x4168).
     // Using `Rule::LanePairs` keeps the full 64-lane console wave together in a
     // single Wave32 host wave, fixing the `0x3978` loop that otherwise hits the
-    // 65,536 iteration limit.
+    // `1 << 20` iteration sentinel.
     (0x2561_af95_77c4_7289, Rule::LanePairs),
     // CS_DeferredFallbacksAlpha_SkyProbe (8 x 8 x 1). Wave-wide values: the OR over the wave of
     // the lanes' probe-mask words (0x1ff0 and 0x2d38: `WaveActiveBitOr` expanded, over the word

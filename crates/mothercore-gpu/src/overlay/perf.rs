@@ -509,6 +509,21 @@ mod sampler {
             }
             let fps = if n > 0 { f64::from(n) * 1000.0 / f64::from(sum.max(0.001)) } else { 0.0 };
             let frame_ms = if n > 0 { f64::from(sum) / f64::from(n) } else { 0.0 };
+            let (each, _, _, streamline) = super::generation();
+            let shown_fps = if each <= 1 || n == 0 {
+                None
+            } else if streamline {
+                Some(fps * f64::from(each))
+            } else {
+                match (self.presents.front(), self.presents.back()) {
+                    (Some(&(t0, c0)), Some(&(t1, c1))) if t1 > t0 => {
+                        let rate = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
+                        let amd = crate::fsrfg::proxy() && crate::dlssfg::running() == Some(crate::dlssfg::Generator::Fsr);
+                        Some(if amd { rate * f64::from(each) } else { rate })
+                    }
+                    _ => None,
+                }
+            };
             let mut sorted: Vec<f32> = self.times.iter().copied().collect();
             sorted.sort_by(f32::total_cmp);
             let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
@@ -546,6 +561,7 @@ mod sampler {
             let antilag_on = crate::antilag::panel_status().is_some_and(|(on, _)| on);
             super::super::painted::medium::MediumSnapshot {
                 fps,
+                shown_fps,
                 frame_ms,
                 stable,
                 counted: n > 0,
