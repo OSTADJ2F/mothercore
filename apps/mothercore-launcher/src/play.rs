@@ -713,9 +713,6 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if s.on("mmcss") {
         set(&mut e, "MOTHERCORE_MMCSS", "1".into());
     }
-    if s.get("pipeline_wait") != "off" {
-        set(&mut e, "MOTHERCORE_PIPELINE_WAIT_MS", s.get("pipeline_wait").into());
-    }
     // The Mods page's switch: no mod of the mods folders loaded (`mothercore.exe`'s `load_mods`).
     if !s.on("mods") {
         set(&mut e, "MOTHERCORE_NO_MODS", "1".into());
@@ -723,9 +720,9 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     for piece in s.get("extra").split(';') {
         let Some((name, value)) = piece.split_once('=') else { continue };
         let name = name.trim();
-        let ok = name.len() > 7
-            && name[..7].eq_ignore_ascii_case("MOTHERCORE_")
-            && name[7..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let ok = name.len() > 11
+            && name[..11].eq_ignore_ascii_case("MOTHERCORE_")
+            && name[11..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         if ok {
             set(&mut e, &name.to_ascii_uppercase(), value.trim().to_owned());
         }

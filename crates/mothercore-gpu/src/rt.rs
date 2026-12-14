@@ -16,9 +16,11 @@
 //!   buffers from their host copies, each geometry's 3x4 transform as the title's bytes at the
 //!   call ([`Job::transforms`]); the console's packed index format 53, as 16-bit indices, and
 //!   its quantised vertex format 16 decoded by passes of ours first), a top level from its
-//!   instance descriptions with every prebuilt bottom level's title address replaced by its
-//!   host structure's (a pass of ours; an instance naming no host structure gets mask 0 and no
-//!   structure, and is counted). An update needs the structure it updates; without one it is
+//!   instance descriptions with every prebuilt bottom level's title address replaced synchronously
+//!   by its host structure's (every requested BLAS build/rehydrate completes on the command list
+//!   before the TLAS build reads it; only an unmapped/freed non-zero address absent from [`live`]
+//!   receives mask 0 and null AS as a DXR null-pointer safety guard against invalid device
+//!   addresses, and is counted). An update needs the structure it updates; without one it is
 //!   a full build, counted. Its scratch is the range of the title's scratch buffer the call
 //!   names ([`title_scratch`]);
 //! - **rehydrate**: a full build from the call's geometry descriptions (the build does not
@@ -3309,6 +3311,9 @@ fn record_jobs(
     // level's instance array. Entries stay in job-index order for the cursor below.
     type InstanceTable = (ID3D12Resource, Arc<Holds>, Arc<Vec<Arc<Range>>>);
     let mut tables: Vec<(usize, InstanceTable)> = Vec::new();
+    let mut table_upload: Option<(usize, usize, u64, u64)> = None;
+    let mut instances_bound = false;
+    let mut instance_arrays: Vec<u64> = Vec::new();
     for (k, job) in jobs.iter_mut().enumerate() {
         // (an empty top level has its array too: a list recorded while it was empty binds it, and
         // may run after a build with instances)
@@ -3327,21 +3332,43 @@ fn record_jobs(
         let live = live();
         let (table, offsets, holds) = (&live.table, &live.offsets, live.holds.clone());
         let ranges = live.ranges.clone();
-        let bytes = (table.len() as u64 * 8).max(16);
-        let Some((table_gpu, data)) = l.scratch(bytes) else { continue };
-        // SAFETY: `bytes` of upload memory the list holds; the table fits.
-        unsafe { std::ptr::copy_nonoverlapping(table.as_ptr().cast::<u8>(), data, table.len() * 8) };
-        let bytes = (offsets.len() as u64 * 4).max(16);
-        let Some((offsets_gpu, data)) = l.scratch(bytes) else { continue };
-        // SAFETY: `bytes` of upload memory the list holds; the offsets fit.
-        unsafe { std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), data, offsets.len() * 4) };
-        ready.copies.instances.bind(l);
+        let (table_gpu, offsets_gpu) = match table_upload {
+            Some((tp, op, tg, og)) if tp == table.as_ptr() as usize && op == offsets.as_ptr() as usize => (tg, og),
+            _ => {
+                let bytes = (table.len() as u64 * 8).max(16);
+                let Some((tg, data)) = l.scratch(bytes) else { continue };
+                // SAFETY: `bytes` of upload memory the list holds; the table fits.
+                unsafe { std::ptr::copy_nonoverlapping(table.as_ptr().cast::<u8>(), data, table.len() * 8) };
+                let bytes = (offsets.len() as u64 * 4).max(16);
+                let Some((og, data)) = l.scratch(bytes) else { continue };
+                // SAFETY: `bytes` of upload memory the list holds; the offsets fit.
+                unsafe { std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), data, offsets.len() * 4) };
+                table_upload = Some((table.as_ptr() as usize, offsets.as_ptr() as usize, tg, og));
+                (tg, og)
+            }
+        };
+        let first_instance = !instances_bound;
+        if first_instance {
+            ready.copies.instances.bind(l);
+            l.keep(&ready.counts);
+            instances_bound = true;
+        }
+        let repeated_array = instance_arrays.contains(&array.at);
+        if repeated_array {
+            instance_arrays.clear();
+        }
+        instance_arrays.push(array.at);
         l.hold(Box::new(array.clone()));
         #[cfg(feature = "diagnostics")]
         count_instances(&job.described, table, offsets);
         let array_gpu = ready.copies.gpu + array.at;
         // SAFETY: an open list, live buffers.
         unsafe {
+            if first_instance || repeated_array {
+                // Order before any prior dispatch on this list that read the array, or
+                // when two TLAS builds in the same batch target the same array offset.
+                l.list.ResourceBarrier(&[uav_barrier_for(&ready.copies._pool)]);
+            }
             let constants = [job.count, (table.len() / 2) as u32, bias, 0];
             l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
             l.list.SetComputeRootShaderResourceView(1, source - u64::from(bias));
@@ -3353,12 +3380,8 @@ fn record_jobs(
                 ready.counts_gpu + u64::from(mothercore_shader::emit::sites::RT_COUNTS) * 4,
             );
             l.list.SetComputeRootUnorderedAccessView(6, array_gpu);
-            // The array may be written again in place: after any dispatch on this list that
-            // read it.
-            l.list.ResourceBarrier(&[uav_barrier_for(&ready.copies._pool)]);
             l.list.Dispatch(job.count.div_ceil(64), 1, 1);
         }
-        l.keep(&ready.counts);
         POS[X_ARRAYS].fetch_add(1, Ordering::Relaxed);
         passes = true;
         tables.push((k, (out.clone(), holds, ranges)));
@@ -3379,6 +3402,7 @@ fn record_jobs(
     }
     // The builds.
     let mut descs = Vec::new();
+    let mut build_resources: Vec<ID3D12Resource> = Vec::new();
     // Each build's scratch: the title's (a host address) or a range of the layer's buffer (an
     // offset in it, for a rehydrate).
     // Each built structure's scratch position (Ok(title_gpu) or Err(layer_offset)),
@@ -3622,6 +3646,9 @@ fn record_jobs(
             };
             scratch_at.push((scratch_pos, need.max(1), size.max(1)));
             l.keep(&resource);
+            if build_resources.iter().all(|r| r.as_raw() != resource.as_raw()) {
+                build_resources.push(resource.clone());
+            }
             let span = job.span.as_ref().map(|s| s.0.clone());
             keep_span(l, &span);
             // (a prebuilt structure's range: not handed out again before this list has run,
@@ -3825,7 +3852,18 @@ fn record_jobs(
             });
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
-        l4.ResourceBarrier(&[uav_barrier()]);
+        let mut after: Vec<D3D12_RESOURCE_BARRIER> = build_resources
+            .iter()
+            .chain(scratch.iter())
+            .map(uav_barrier_for)
+            .collect();
+        if after.is_empty() {
+            after.push(uav_barrier());
+        }
+        if let Some(p) = &post {
+            after.push(transition(&p.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
+        }
+        l4.ResourceBarrier(&after);
     }
     for (dest, resource, gpu, span, holds) in &tops {
         shown_built(l, *dest, resource, *gpu, span, holds);
@@ -3870,13 +3908,6 @@ fn give_sizes(
     descs: &[(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<u32>)],
 ) {
     if let Some(post) = post {
-        // SAFETY: an open list; the buffer was written by this list's builds.
-        unsafe {
-            l.list.ResourceBarrier(&[
-                transition(&post.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
-                uav_barrier(),
-            ]);
-        }
         l.keep(&post.resource);
     }
     for (_, k, slot) in descs {

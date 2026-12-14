@@ -930,7 +930,6 @@ impl App {
                 .map(|v| ((*v).to_owned(), if *v == "1.0" { format!("{} ({})", self.num(v), t("v_sens_default")) } else { self.num(v) }))
                 .collect(),
             "audio_lock" => vec![("auto".into(), t("v_auto")), ("on".into(), t("v_on")), ("off".into(), t("v_off"))],
-            "pipeline_wait" => vec![("off".into(), t("v_off_f")), ("4".into(), "4 ms".into()), ("8".into(), "8 ms".into()), ("16".into(), "16 ms".into())],
             _ => Vec::new(),
         };
         pairs.into_iter().unzip()
@@ -2151,7 +2150,6 @@ impl App {
         self.toggle_card(ui, "rt_omm", "rt_omm", "rt_omm_note", true);
         head(ui, self.t("grp_pipelines"), false);
         self.toggle_card(ui, "pipelines_all", "all_pipes", "all_pipes_note", true);
-        self.picker_card(ui, "pipeline_wait", "wait", "wait_note", true);
         head(ui, self.t("grp_cpu"), false);
         self.toggle_card(ui, "priority", "prio", "prio_note", true);
         self.toggle_card(ui, "mmcss", "mmcss", "mmcss_note", true);

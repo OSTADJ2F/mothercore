@@ -100,10 +100,10 @@ Every release binary is built directly from this open-source repository with str
 
 | Check | Result |
 |---|---|
-| **Release Binary** | `mothercore.exe` (`v0.2.6`, 34.09 MB) |
-| **SHA-256** | `b0a510447f9384fb1d7c34b95bb8f8d740bd29e9edf5127cf96aaafcf3b6b328` |
+| **Release Binary** | `mothercore.exe` (`v0.2.6`, 34.08 MB) |
+| **SHA-256** | `130664e7acca22bf3b751b5ecf0f15654e29816a520823d1e4a2215f029e1184` |
 | **Windows Defender (`MpCmdRun`)** | Clean — **0 threats detected** |
-| **VirusTotal** | [View VirusTotal Report](https://www.virustotal.com/gui/file/b0a510447f9384fb1d7c34b95bb8f8d740bd29e9edf5127cf96aaafcf3b6b328) |
+| **VirusTotal** | [View VirusTotal Report](https://www.virustotal.com/gui/file/130664e7acca22bf3b751b5ecf0f15654e29816a520823d1e4a2215f029e1184) |
 
 Verify locally in PowerShell:
 ```powershell

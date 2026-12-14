@@ -3202,9 +3202,15 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
         })
 }
 
-/// Places of a list's `held_lately` and `kept_lately`.
+/// Places of a list's `held_lately`, `kept_lately`, and `used_lately`.
 const HELD_LATELY: usize = 64;
 const KEPT_LATELY: usize = 32;
+const USED_LATELY: usize = 16;
+
+#[inline(always)]
+fn used_lately_slot(copy: usize) -> usize {
+    ((copy as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 60) as usize
+}
 
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
@@ -3222,6 +3228,10 @@ pub(crate) struct HostList {
     held_lately: [std::sync::atomic::AtomicUsize; HELD_LATELY],
     /// Direct-mapped lock-free cache of recently kept COM object addresses (`HostList::keep`).
     kept_lately: [std::sync::atomic::AtomicUsize; KEPT_LATELY],
+    /// Direct-mapped lock-free cache of recent read-only `HostList::uses` hits so
+    /// repeated shader resource binds skip locking `named` and hashing into its map.
+    used_lately_copy: [std::sync::atomic::AtomicUsize; USED_LATELY],
+    used_lately_wanted: [std::sync::atomic::AtomicU32; USED_LATELY],
     /// Upload memory for data the list's draws make (expanded vertices),
     /// reused after a reset.
     scratch: Mutex<Scratch>,
@@ -7790,6 +7800,8 @@ impl Host {
                 deferred: Mutex::default(),
                 held_lately: [const { std::sync::atomic::AtomicUsize::new(0) }; HELD_LATELY],
                 kept_lately: [const { std::sync::atomic::AtomicUsize::new(0) }; KEPT_LATELY],
+                used_lately_copy: [const { std::sync::atomic::AtomicUsize::new(0) }; USED_LATELY],
+                used_lately_wanted: [const { std::sync::atomic::AtomicU32::new(0) }; USED_LATELY],
                 scratch: Mutex::default(),
                 named: Mutex::default(),
                 entries: Mutex::default(),
@@ -11057,14 +11069,13 @@ impl Host {
             crate::submitzones::to(crate::submitzones::Place::Preludes);
             firsts.push(lists.len());
             let repeat = list.repeat();
-            if repeat.again
-                && repeat.syncs
+            let repeat_sync = repeat.again && repeat.syncs;
+            if let Some(prelude) = list.prelude(repeat_sync, &mut noted) {
+                lists.push(Some(prelude));
+            } else if repeat_sync
                 && let Some(sync) = self.sync_list(this_submission)
             {
                 lists.push(Some(sync));
-            }
-            if let Some(prelude) = list.prelude(&mut noted) {
-                lists.push(Some(prelude));
             }
             crate::cardzones::layers_before(i, queue);
             // A list given back with nothing recorded since (that of a
@@ -12008,6 +12019,9 @@ impl HostList {
             for kept in &self.kept_lately {
                 kept.store(0, Ordering::Relaxed);
             }
+            for used in &self.used_lately_copy {
+                used.store(0, Ordering::Relaxed);
+            }
         }
         #[cfg(feature = "diagnostics")]
         crate::texlevels::reset(std::ptr::from_ref(self) as usize);
@@ -12075,6 +12089,16 @@ impl HostList {
     #[cfg_attr(feature = "diagnostics", track_caller)]
     pub(crate) fn uses(&self, resource: crate::object::This, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) -> bool {
         let legal = legal_for(copy.flags(), wanted);
+        let write = wanted & WRITE_STATES != 0;
+        let copy_ptr = std::sync::Arc::as_ptr(copy) as usize;
+        let cacheable = !cfg!(feature = "diagnostics") && copy.rest().is_none() && !write && !crate::copyback::writes(legal);
+        let slot = used_lately_slot(copy_ptr);
+        if cacheable
+            && self.used_lately_copy[slot].load(Ordering::Relaxed) == copy_ptr
+            && self.used_lately_wanted[slot].load(Ordering::Relaxed) == wanted
+        {
+            return false;
+        }
         if copy.rest().is_some() {
             self.own_use(copy, wanted);
         }
@@ -12087,11 +12111,10 @@ impl HostList {
         }
         // (By what the title asks: unordered access to a depth texture,
         // which its host copy's flags do not allow, writes its twin.)
-        let write = wanted & WRITE_STATES != 0;
         let class = use_class(wanted);
         let (before, _new) = {
             let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
-            let n = named.entry(std::sync::Arc::as_ptr(copy) as usize).or_insert_with(|| Named::of(copy));
+            let n = named.entry(copy_ptr).or_insert_with(|| Named::of(copy));
             let before = std::mem::replace(&mut n.last, class);
             if before != class {
                 n.seen = 0;
@@ -12099,6 +12122,12 @@ impl HostList {
             let new = n.seen & wanted != wanted || wanted == 0 && before != class;
             n.seen |= wanted;
             n.write |= write;
+            if cacheable {
+                self.used_lately_wanted[slot].store(wanted, Ordering::Relaxed);
+                self.used_lately_copy[slot].store(copy_ptr, Ordering::Relaxed);
+            } else {
+                self.used_lately_copy[slot].store(0, Ordering::Relaxed);
+            }
             (before, new)
         };
         // Diagnostics: what the title's barriers say of the texture where
@@ -12353,9 +12382,11 @@ impl HostList {
     }
 
     /// At submission: the list that runs just before this one with the
-    /// fills done on the card ([`fill_late`]), if it has any. What it
-    /// reads goes into `noted`.
-    fn prelude(&self, noted: &mut PreludeNotes) -> Option<ID3D12CommandList> {
+    /// fills done on the card ([`fill_late`]) and, when `fills` exist and
+    /// `repeat_sync` is set, the repeated list's prior-work wait, avoiding a
+    /// separate command list and redundant second barrier. What it reads goes
+    /// into `noted`.
+    fn prelude(&self, repeat_sync: bool, noted: &mut PreludeNotes) -> Option<ID3D12CommandList> {
         let _zone = mothercore_tracy::zone!("list prelude");
         let fills = std::mem::take(&mut *self.card_fills.lock().unwrap_or_else(|e| e.into_inner()));
         noted.read.extend(fills.iter().map(|(_, _, shadow, _, _)| std::sync::Arc::as_ptr(shadow) as usize));
@@ -12376,10 +12407,14 @@ impl HostList {
                 // common state, taken to the copy state by the copy),
                 // which the list's draws then read.
                 FILL_LATE[5].fetch_add(1, Ordering::Relaxed);
-                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                    ..Default::default()
-                }]);
+                if repeat_sync {
+                    crate::barriers::sync_on(list)?;
+                } else {
+                    list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                        ..Default::default()
+                    }]);
+                }
                 let mut chunks: Vec<&ID3D12Resource> = Vec::new();
                 for (chunk, at, shadow, from, len) in &fills {
                     list.CopyBufferRegion(chunk, *at, &shadow.buffer, *from, *len);
@@ -19503,6 +19538,8 @@ pub(crate) mod pix_test_support {
             deferred: Mutex::default(),
             held_lately: [const { std::sync::atomic::AtomicUsize::new(0) }; HELD_LATELY],
             kept_lately: [const { std::sync::atomic::AtomicUsize::new(0) }; KEPT_LATELY],
+            used_lately_copy: [const { std::sync::atomic::AtomicUsize::new(0) }; USED_LATELY],
+            used_lately_wanted: [const { std::sync::atomic::AtomicU32::new(0) }; USED_LATELY],
             scratch: Mutex::default(),
             named: Mutex::default(),
             entries: Mutex::default(),

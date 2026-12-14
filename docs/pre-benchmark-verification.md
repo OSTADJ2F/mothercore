@@ -10,12 +10,13 @@
 
 ### 1. Skip Geometry While Pipelines Compile — **PASS**
 - **Behavior**: No depth-tested geometry, shadow draws, quad-mask variants, or culling dispatches are ever skipped, timed out, or downgraded while pipelines compile.
-- **Implementation (`crates/mothercore-gpu/src/pipeline/make.rs`)**:
+- **Implementation (`crates/mothercore-gpu/src/pipeline/make.rs`, `crates/mothercore-gpu/src/pipeline.rs`, `apps/mothercore-launcher/src/play.rs`)**:
   - All budgeted drop paths (`BudgetedWait`, `budgeted_wait`, `wait_budgeted`, `wait`, `wait_lasting`, `WAIT_BUDGET`, `Pending::dropped_once`) are deleted.
   - `ready()` unconditionally waits via `wait_for(p, frame)` until every pipeline — including quad-mask variants — is compiled.
   - `hold_none()` unconditionally returns `false` (`MOTHERCORE_PIPELINE_HOLD=none`/`0`/`off` is ignored with a warning; startup holds for `drawn`, falling back to `all` when the drawn list is short).
-  - `pipeline_wait_budget()` unconditionally returns `None` (`MOTHERCORE_PIPELINE_WAIT_MS` is ignored with a warning).
+  - `pipeline_wait_budget()` unconditionally returns `None` (`MOTHERCORE_PIPELINE_WAIT_MS` is ignored with a warning, and the launcher UI picker / env export has been removed).
   - `quad_variant_waits()` unconditionally returns `true` (`MOTHERCORE_QUAD_VARIANT_WAIT=0` is ignored with a warning) so quad-masked draws never temporarily fall back to the unmasked base pipeline.
+  - `MOTHERCORE_SKIP_PIPELINES` is gated behind `#[cfg(feature = "diagnostics")]`; in release builds `is_skipped()` compiles directly to `false` and `skipped_shader()` returns `None`.
   - Cull-first prioritization (`crates/mothercore-gpu/src/cullfirst.rs`) builds GPU meshlet-culling and depth-pyramid pipelines first.
 - **Runtime Proof**: `dropped per frame: 0 without a host pipeline, 0 indirect executions` across every 5-second window of both verification runs.
 
@@ -56,28 +57,29 @@
 
 ## Reference Verification Runs — This Binary (Downtown City Walk + Camera Spin, 2 × 45s)
 
-*Binary: `mothercore.exe` (`v0.2.6`, SHA-256 `b0a510447f9384fb1d7c34b95bb8f8d740bd29e9edf5127cf96aaafcf3b6b328`, Windows Defender: 0 threats, 0 embedded paths/symbols)*  
+*Binary: `mothercore.exe` (`v0.2.6`, SHA-256 `130664e7acca22bf3b751b5ecf0f15654e29816a520823d1e4a2215f029e1184`, `34.08 MB`, Windows Defender: 0 threats, 0 embedded paths/symbols)*  
 *Hardware: AMD Ryzen 7 5800X3D · NVIDIA GeForce RTX 5080 (16 GB) · 2560×1440 Windowed · DLSS Quality · Frame Generation OFF · Out-of-the-box defaults*
 
-| Metric | Confirmation Run A (`v026_all5pass_run2`) | Confirmation Run B (`v026_all5pass_run3`) |
+| Metric | Confirmation Run A (`v026_lossless_run1`) | Confirmation Run B (`v026_lossless_run2`) |
 |---|---|---|
-| **Samples / Window** | `1,613` frames (`44.5 s` after `12 s` settle) | `1,528` frames (`45.0 s` after `12 s` settle) |
-| **Median FPS** | **36.70 FPS** (`27.25 ms`) | **34.58 FPS** (`28.92 ms`) |
-| **Average FPS** | **36.20 FPS** (`27.63 ms`) | **33.96 FPS** (`29.45 ms`) |
-| **P95 FPS** | **30.32 FPS** (`32.99 ms`) | **27.25 FPS** (`36.70 ms`) |
-| **P99 FPS** | **28.24 FPS** (`35.42 ms`) | **25.07 FPS** (`39.89 ms`) |
-| **1% Low FPS** | **27.16 FPS** (`36.82 ms`) | **23.50 FPS** (`42.55 ms`) |
-| **Longest Frame** | **39.61 ms** (`>40ms: 0`, `>50ms: 0`) | **53.52 ms** (`>40ms: 15`, `>50ms: 1`) |
-| **Average Draws / Frame** | `7,009` (peaking at `12,224`) | `7,109` (peaking at `12,416`) |
-| **GPU Utilization** | `88–96%` | `86–91%` |
+| **Samples / Window** | `1,577` frames (`45.0 s` after `12 s` settle) | `1,552` frames (`45.0 s` after `12 s` settle) |
+| **Median FPS** | **35.30 FPS** (`28.33 ms`) | **35.62 FPS** (`28.07 ms`) |
+| **Average FPS** | **35.04 FPS** (`28.54 ms`) | **34.48 FPS** (`29.00 ms`) |
+| **P95 FPS** | **29.79 FPS** (`33.57 ms`) | **26.73 FPS** (`37.41 ms`) |
+| **P99 FPS** | **27.59 FPS** (`36.25 ms`) | **24.96 FPS** (`40.06 ms`) |
+| **1% Low FPS** | **26.66 FPS** (`37.51 ms`) | **24.19 FPS** (`41.34 ms`) |
+| **Longest Frame** | **38.52 ms** (`>40ms: 0`, `>50ms: 0`) | **42.67 ms** (`>40ms: 16`, `>50ms: 0`) |
+| **Average Draws / Frame** | `6,522` (peaking at `11,008`) | `7,068` (peaking at `13,184`) |
+| **GPU Utilization** | `85–96%` | `81–95%` |
 | **Dropped Draws (Pipeline / Indirect)** | `0` / `0` | `0` / `0` |
 | **Fence / Queue-Release Waits** | `0.000 ms` / `0.000 ms` | `0.000 ms` / `0.000 ms` |
 | **Loop Sentinel Hits (`1 << 20`)** | `0` (`MOTHERCORE_LOOP_REPORT=1` verified) | `0` (`MOTHERCORE_LOOP_REPORT=1` verified) |
+| **Runtime Warnings / Errors** | `0` | `0` |
 
-### Runtime Log Excerpts (`v0.2.6`, `b0a51044...`)
+### Runtime Log Excerpts (`v0.2.6`, `130664e7...`)
 ```text
-INFO mothercore_gpu::host: times between presents over 199 frames: shortest 21.7 ms, median 25.4, 95th percentile 28.2, 99th 29.6, longest 30.4; change from one to the next: median 1.2 ms, 95th percentile 4.8, largest 6.8
-INFO mothercore_gpu::submitahead: submit ahead (MOTHERCORE_SUBMIT_AHEAD), a frame over 199 frames: 8.0 title submissions (207.0 lists) and 7.0 signals and waits behind them; on the title's threads 0.476 ms taking the lists, 0.619 ms waiting at present (1.0), 0.000 at a fence (0.0), 0.000 at queue release (0.0), 0.000 elsewhere (0.0), 0.000 for room in a full line (0.0); on mothercore-submit-ahead 3.065 ms running them, begun 0.364 ms after enqueue on average and 4.695 at most, 0 runs over 8 ms late; at most 7 calls waiting
-INFO mothercore_gpu::host: 39.2 fps, 25.5 ms/frame (1.8 ms preparing: copies 0.1 ms 0.3 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 4928 draws/frame; dropped per frame: 0 without a host pipeline (82092 being made), 0 indirect executions; the card about 93% busy
+INFO mothercore_gpu::host: times between presents over 205 frames: shortest 21.0 ms, median 24.5, 95th percentile 27.7, 99th 28.8, longest 31.3; change from one to the next: median 1.4 ms, 95th percentile 4.3, largest 6.5
+INFO mothercore_gpu::submitahead: submit ahead (MOTHERCORE_SUBMIT_AHEAD), a frame over 205 frames: 8.0 title submissions (206.8 lists) and 7.0 signals and waits behind them; on the title's threads 0.493 ms taking the lists, 0.576 ms waiting at present (1.0), 0.000 at a fence (0.0), 0.000 at queue release (0.0), 0.000 elsewhere (0.0), 0.000 for room in a full line (0.0); on mothercore-submit-ahead 2.933 ms running them, begun 0.319 ms after enqueue on average and 2.716 at most, 0 runs over 8 ms late; at most 7 calls waiting
+INFO mothercore_gpu::host: 40.5 fps, 24.7 ms/frame (1.8 ms preparing: copies 0.1 ms 0.3 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 4817 draws/frame; dropped per frame: 0 without a host pipeline (81596 being made), 0 indirect executions; the card about 94% busy
 DEBUG mothercore_gpu::loopreport:   loop report: loops stopped by the iteration limit since the start, their programs, those found again since the last report, entries read in the middle of a store loops=0 programs=0 stopped_again=0 torn_entries=0
 ```

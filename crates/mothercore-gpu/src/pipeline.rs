@@ -636,7 +636,8 @@ pub(crate) fn host_counts() -> [u64; 4] {
 #[cfg(feature = "diagnostics")]
 static DROPS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
-/// Shader hashes as printed in the pipeline diagnostics.
+/// Shader hashes as printed in the pipeline diagnostics (diagnostics builds only).
+#[cfg(feature = "diagnostics")]
 fn parse_skip_hashes(value: &str) -> Vec<String> {
     value
         .split(',')
@@ -656,6 +657,7 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "diagnostics")]
 fn skip_hashes() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
@@ -664,20 +666,37 @@ fn skip_hashes() -> &'static [String] {
     })
 }
 
+#[inline]
 fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
-    let hashes = skip_hashes();
-    if hashes.is_empty() {
-        return None;
+    #[cfg(feature = "diagnostics")]
+    {
+        let hashes = skip_hashes();
+        if hashes.is_empty() {
+            return None;
+        }
+        shaders
+            .iter()
+            .find(|shader| hashes.contains(&shader.hash))
+            .map(|shader| shader.hash.as_str())
     }
-    shaders
-        .iter()
-        .find(|shader| hashes.contains(&shader.hash))
-        .map(|shader| shader.hash.as_str())
+    #[cfg(not(feature = "diagnostics"))]
+    {
+        let _ = shaders;
+        None
+    }
 }
 
 #[inline]
 pub(crate) fn is_skipped(this: This) -> bool {
-    !skip_hashes().is_empty() && !this.is_null() && skipped_shader(&pipeline(this).shaders).is_some()
+    #[cfg(feature = "diagnostics")]
+    {
+        !skip_hashes().is_empty() && !this.is_null() && skipped_shader(&pipeline(this).shaders).is_some()
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    {
+        let _ = this;
+        false
+    }
 }
 
 /// Counts a draw or dispatch of `this` intentionally skipped or dropped
