@@ -170,7 +170,6 @@ struct Ready {
     /// instance misses: written by shaders, read here, plus its cached GPU address.
     counts: ID3D12Resource,
     counts_gpu: u64,
-    #[cfg(feature = "diagnostics")]
     counts_data: usize,
     copies: Copies,
 }
@@ -261,7 +260,6 @@ fn make_ready() -> Option<Ready> {
         empty_gpu,
         counts,
         counts_gpu,
-        #[cfg(feature = "diagnostics")]
         counts_data: data as usize,
         copies,
     })
@@ -779,7 +777,6 @@ impl Refusal {
         Refusal::Header,
     ];
 
-    #[cfg(feature = "diagnostics")]
     fn name(self) -> &'static str {
         match self {
             Refusal::VertexFormat => "vertex format",
@@ -1396,7 +1393,6 @@ impl Drop for Lease {
 }
 
 /// The slabs now: (leases, their bytes, slabs, their bytes, slabs of one structure each).
-#[cfg(feature = "diagnostics")]
 fn slab_counts() -> (u64, u64, usize, u64, usize) {
     let s = slabs();
     let own = s.by_id.values().filter(|b| b.len != SLAB).count();
@@ -1687,7 +1683,6 @@ pub(crate) fn window_opened(base: u64, len: u64) {
 }
 
 /// The blocks alive: (the arena's: blocks, bytes; the others': blocks, bytes).
-#[cfg(feature = "diagnostics")]
 fn block_counts() -> (u64, u64, u64, u64) {
     let b = blocks();
     let (arena, other): (Vec<&Block>, Vec<&Block>) = b.by_gpu.values().partition(|b| b.arena);
@@ -5376,6 +5371,111 @@ fn positions_report(frames: f64, delta: &[u32]) {
     );
 }
 
+/// What the report has taken from [`C`] (and, last, from [`P`]'s dropped dispatches), which
+/// the ten-second line's totals add back.
+#[cfg(feature = "diagnostics")]
+static TAKEN: [AtomicU64; TAKEN_DROPPED + 1] = [const { AtomicU64::new(0) }; TAKEN_DROPPED + 1];
+const TAKEN_DROPPED: usize = C_PREBUILD_ZERO + Refusal::ALL.len();
+
+#[cfg(feature = "diagnostics")]
+fn taken(i: usize) -> u64 {
+    TAKEN[i].load(Ordering::Relaxed)
+}
+
+#[cfg(not(feature = "diagnostics"))]
+fn taken(_: usize) -> u64 {
+    0
+}
+
+/// The counts of [`C`] the ten-second line gives, with their names.
+const TEN_COUNTS: [(usize, &str); 10] = [
+    (C_BUILDS, "builds"),
+    (C_UPDATES, "updates"),
+    (C_TOPS, "tlas"),
+    (C_REHYDRATES, "rehydrates"),
+    (C_COPIES, "copies"),
+    (C_UPDATE_WITHOUT, "updates_without_source"),
+    (C_COPY_WITHOUT, "copies_without_source"),
+    (C_FREED, "freed"),
+    (C_NO_MEMORY, "no_buffer"),
+    (C_NO_LIST, "not_our_list"),
+];
+
+/// The ten-second line's totals since the start: [`TEN_COUNTS`], each [`Refusal`], then the
+/// dispatches dropped before the host side was ready.
+const TEN_TOTALS: usize = TEN_COUNTS.len() + Refusal::ALL.len() + 1;
+
+fn ten_totals() -> [u64; TEN_TOTALS] {
+    let total = |i: usize| C[i].load(Ordering::Relaxed) + taken(i);
+    let dropped: u64 = P.iter().map(|p| p[P_DROPPED].load(Ordering::Relaxed)).sum::<u64>() + taken(TAKEN_DROPPED);
+    std::array::from_fn(|k| match k {
+        k if k < TEN_COUNTS.len() => total(TEN_COUNTS[k].0),
+        k if k < TEN_TOTALS - 1 => total(C_REFUSED + k - TEN_COUNTS.len()),
+        _ => dropped,
+    })
+}
+
+/// The structure work of the last ten seconds and the structure memory now, logged in every
+/// build ([`crate::telemetry`]); the diagnostics report says far more. `instance_misses`: the
+/// top levels' instances that named no host structure (counted by the instance pass).
+pub(crate) fn log_ten_seconds() {
+    let tier = TIER.load(Ordering::Relaxed);
+    let Some(ready) = made() else {
+        tracing::info!(
+            "RT: 10 s: host ray tracing not running (builder hooked {}, tier {}.{})",
+            crate::bvh::hooked(),
+            tier / 10,
+            tier % 10
+        );
+        tracing::info!("RT: memory: none, host ray tracing not running");
+        return;
+    };
+    // SAFETY: a word inside the counts buffer's mapping; shaders add to it while it is read.
+    let misses = unsafe {
+        (ready.counts_data as *const u32).add(mothercore_shader::emit::sites::RT_COUNTS as usize).read_volatile()
+    };
+    static LAST: Mutex<([u64; TEN_TOTALS], u32)> = Mutex::new(([0; TEN_TOTALS], 0));
+    let now = ten_totals();
+    let (delta, missed) = {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let delta: [u64; TEN_TOTALS] = std::array::from_fn(|k| now[k].saturating_sub(last.0[k]));
+        let missed = misses.wrapping_sub(last.1);
+        *last = (now, misses);
+        (delta, missed)
+    };
+    let counts: Vec<String> = TEN_COUNTS.iter().zip(delta).map(|((_, name), n)| format!("{name}={n}")).collect();
+    let refused: Vec<String> = Refusal::ALL
+        .iter()
+        .zip(&delta[TEN_COUNTS.len()..TEN_TOTALS - 1])
+        .filter(|&(_, &n)| n > 0)
+        .map(|(r, n)| format!("{} {n}", r.name()))
+        .collect();
+    tracing::info!(
+        "RT: 10 s: {}, refused={}{}, instance_misses={missed}, dispatches_dropped_not_ready={}",
+        counts.join(", "),
+        delta[TEN_COUNTS.len()..TEN_TOTALS - 1].iter().sum::<u64>(),
+        if refused.is_empty() { String::new() } else { format!(" ({})", refused.join(", ")) },
+        delta[TEN_TOTALS - 1],
+    );
+    let (alive, bytes, tops) = map_read()
+        .as_ref()
+        .map_or((0, 0, 0), |m| (m.len(), m.values().map(|s| s.size).sum::<u64>(), m.values().filter(|s| s.top).count()));
+    let (_, leased, slabs, slab_bytes, _) = slab_counts();
+    let (arena, arena_bytes, other, other_bytes) = block_counts();
+    let mb = |b: u64| b as f64 / f64::from(1u32 << 20);
+    tracing::info!(
+        "RT: memory: structures={alive} (top_levels={tops}) structures_mb={:.1}, slabs={slabs} slab_mb={:.1} leased_mb={:.1}, \
+         blocks arena={arena} ({:.1} MB) other={other} ({:.1} MB), scratch_peak_mb={:.1}, title_failed_allocations={}",
+        mb(bytes),
+        mb(slab_bytes),
+        mb(leased),
+        mb(arena_bytes),
+        mb(other_bytes),
+        mb(SCRATCH_MOST.load(Ordering::Relaxed)),
+        crate::bvh::alloc_failures().map_or_else(|| "unknown".to_owned(), |n| n.to_string()),
+    );
+}
+
 /// Counter values at the last report: the sites' cells, instance misses.
 #[cfg(feature = "diagnostics")]
 static LAST: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -5390,6 +5490,9 @@ static FAILURES_SEEN: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn report(frames: f64) {
     let c: Vec<u64> = C.iter().map(|v| v.swap(0, Ordering::Relaxed)).collect();
     let pc: Vec<Vec<u64>> = P.iter().map(|p| p.iter().map(|v| v.swap(0, Ordering::Relaxed)).collect()).collect();
+    for (taken, n) in TAKEN.iter().zip(c.iter().copied().chain([pc.iter().map(|p| p[P_DROPPED]).sum()])) {
+        taken.fetch_add(n, Ordering::Relaxed);
+    }
     let declared = std::mem::take(&mut *DECLARED.lock().unwrap_or_else(|e| e.into_inner()));
     let per = |i: usize| c[i] as f64 / frames;
     let tier = TIER.load(Ordering::Relaxed);

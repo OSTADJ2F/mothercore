@@ -918,6 +918,20 @@ fn emit_forms(
             return local.map(|(shader, _)| shader);
         }
     }
+    // A program named in [`by_hash`]: on a host of 32-lane waves, as the console runs it,
+    // two console lanes to a host thread ([`lane_pairs`]), before any other form. Its
+    // half-wave form translates too, but its waterfall loops over the console's 64 lanes can
+    // then never end (CS_ProjDecalResolve_Scalarized hung the device, a GPU timeout).
+    if by_hash::rule(c) == Some(by_hash::Rule::LanePairs)
+        && native.stage == HwStage::Cs
+        && native.wave64
+        && host_uses_wave32()
+    {
+        let paired = lane_pairs(c, native, p);
+        if matches!(&paired, Ok((_, wave)) if *wave != Some(64)) {
+            return paired.map(|(shader, _)| shader);
+        }
+    }
     let original = emit_program(c, native, p, st, io, res);
     // A console wave64 compute program on a host that runs the console's waves (64 lanes,
     // AMD) refused where not every lane runs: once more without its early-outs, then
@@ -958,14 +972,6 @@ fn emit_forms(
     let exact_only = matches!(&original, Err(ShaderError::Unsupported { what, .. }) if *what == lower::MASK_ELSEWHERE);
     if stuck && native.stage == HwStage::Cs && native.wave64 && host_uses_wave32() {
         let done = |r: &Result<(HostShader, Option<u32>), ShaderError>| matches!(r, Ok((_, wave)) if *wave != Some(64));
-        // A program named in [`by_hash`]: as the console runs it, two console lanes to a
-        // host thread ([`lane_pairs`]).
-        if by_hash::rule(c) == Some(by_hash::Rule::LanePairs) {
-            let paired = lane_pairs(c, native, p);
-            if done(&paired) {
-                return paired.map(|(shader, _)| shader);
-            }
-        }
         // Each host wave as a wave of its own (`lower::with_local_waves`),
         // for programs still stopped where not every lane runs. Where the
         // wave operations are the allocation idiom ([`lower::wave_local`])
@@ -1433,7 +1439,13 @@ fn lane_pairs(c: &Container, native: &NativeProgram, p: &ir::Program) -> Result<
         (0..p.blocks.len()).filter(|&b| per_lane.wave_any.get(b).copied().flatten().is_some()).collect();
     let st = structure::structure_wide(p, &wide)?;
     let io = io::raise(p, native)?;
-    let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
+    // A waterfall loop's proof can fail inside a widened branch, where a lane knows nothing
+    // of its own EXEC bit: the resources are then tracked on the per-lane form, the same
+    // console code (as [`widen`]'s `per_lane_resources`).
+    let res = match resource::track(p, &native.layout, native.stage, Some(&st)) {
+        Ok(res) => res,
+        Err(_) => resource::track(p, &native.layout, native.stage, Some(&per_lane))?,
+    };
     lower::take_needs();
     let r = lower::with_lane_pairs(|| emit_program(c, native, p, &st, &io, &res));
     lower::take_needs();

@@ -100,7 +100,7 @@ impl Opt {
             Some(i) => self.def.choices[i].text.to_owned(),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
             None => match self.title {
-                Some(v) => format!("title ({})", self.number(v)),
+                Some(v) => format!("title ({})", self.label(v)),
                 None => "title".to_owned(),
             },
         }
@@ -123,7 +123,7 @@ impl Opt {
             None => {
                 let title_word = mothercore_core::i18n::text("menu.value.title");
                 match self.title {
-                    Some(v) => format!("{title_word} ({})", self.number(v)),
+                    Some(v) => format!("{title_word} ({})", self.label(v)),
                     None => title_word.to_owned(),
                 }
             }
@@ -131,7 +131,18 @@ impl Opt {
     }
 
     /// A number as its choice's text if one has it.
+    /// The number as the log lines write it: [`Self::label`], but the gamma as the title's own
+    /// step (15 by default, `gamma = 15` reads back), the form the console profiles and the
+    /// other builds' lines give; its choices' texts stay the gamma they show as (2.40).
     fn number(&self, v: f64) -> String {
+        if self.def.key == "gamma" {
+            return format!("{v}");
+        }
+        self.label(v)
+    }
+
+    /// The choice's text for `v`, else the number itself.
+    fn label(&self, v: f64) -> String {
         if let Some(c) = self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4) {
             return c.text.to_owned();
         }
@@ -1253,6 +1264,29 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
 /// `block` must be the title's settings block, [`BLOCK_SIZE`] bytes,
 /// writable, and not read by another thread meanwhile.
 pub unsafe fn applying(block: *mut u8) {
+    // actiVIty fair test: read-back of every option after each apply, printed when this returns (the state's
+    // lock is free by then: the guard is made before it is taken, so it is dropped after it).
+    struct FairReadback(*mut u8);
+    impl Drop for FairReadback {
+        fn drop(&mut self) {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n > 64 {
+                return;
+            }
+            let guard = state();
+            let Some(s) = guard.as_ref() else { return };
+            let mut line = String::new();
+            for o in &s.opts {
+                // SAFETY: the block the caller gave applying(), still the caller's while it returns.
+                if let Some(v) = unsafe { get(self.0, o.def.target) } {
+                    line.push_str(&format!(" {}={}", o.def.key, o.number(v)));
+                }
+            }
+            println!("readback #{n}:{line}");
+        }
+    }
+    let _fair_readback = FairReadback(block);
     let mut guard = state();
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;
@@ -1521,6 +1555,18 @@ mod tests {
     fn legacy_ui_size_only_uses_active_virtual_hud() {
         assert_eq!(legacy_ui_size(None), (3840, 2160));
         assert_eq!(legacy_ui_size(Some((5160, 2160))), (5160, 2160));
+    }
+
+    /// The gamma's log lines carry the title's step, which `settings.ini`
+    /// and the console profiles give and take back; the menu keeps the gamma.
+    #[test]
+    fn gamma_is_written_as_the_title_s_step_and_reads_back() {
+        let def = SETTINGS.iter().find(|s| s.key == "gamma").expect("gamma setting exists");
+        let opt = super::Opt { def, wanted: None, running: None, queued: None, title: Some(15.0), env: None };
+        assert_eq!(opt.number(15.0), "15");
+        assert_eq!(opt.text(None), "title (2.40)");
+        assert_eq!(parse(def, &opt.number(15.0)), parse(def, "2.40"));
+        assert_eq!(parse(def, "15"), Some(Some(15)));
     }
 
     /// The line of the title's own values: `key=value`, in order, split on

@@ -14932,6 +14932,8 @@ struct Meter {
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
+    /// The ten-second lines' counts ([`crate::telemetry`]).
+    ten: crate::telemetry::TenSeconds,
 }
 
 impl Meter {
@@ -14939,6 +14941,7 @@ impl Meter {
         let now = std::time::Instant::now();
         Meter {
             since: now,
+            ten: crate::telemetry::TenSeconds::default(),
             frames: 0,
             line_frames: 0,
             headline: Headline::default(),
@@ -15015,6 +15018,11 @@ impl Meter {
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
+        let skipped = crate::draw::take_dropped();
+        if let Some(line) = self.ten.second(elapsed, self.frames, drawn - self.drawn, skipped, crate::pipeline::making()) {
+            tracing::info!("{line}");
+            crate::rt::log_ten_seconds();
+        }
         (self.since, self.frames, self.drawn) = (now, 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
         let [cpu, gpu] = [0, 1].map(|i| {
@@ -15024,7 +15032,7 @@ impl Meter {
         let [back_ms, back_mb] = [0, 1].map(|i| {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });
-        let dropped = crate::draw::take_dropped() as f64 / frames;
+        let dropped = skipped as f64 / frames;
         self.plots.taken(&TAKEN_EACH_SECOND);
         let indirect = crate::list::take_indirect() as f64 / frames;
         let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
