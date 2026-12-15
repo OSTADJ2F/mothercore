@@ -445,6 +445,9 @@ pub struct EvalInputs<'a> {
     pub specular_mvec: Option<&'a ID3D12Resource>,
     /// Optional reactive / bias-current-color mask (`DLSS.Input.Bias.Current.Color.Mask`).
     pub reactive_mask: Option<&'a ID3D12Resource>,
+    /// Optional transparency mask (`DLSS.Input.Bias.Current.Color.Transparency`):
+    /// where the picture is see-through, history is not carried over.
+    pub transparency_mask: Option<&'a ID3D12Resource>,
     /// Optional row-major 4x4 world-to-view matrix (`WorldToViewMatrix`).
     pub world_to_view: Option<[[f32; 4]; 4]>,
     /// Optional row-major 4x4 view-to-clip projection matrix (`ViewToClipMatrix`).
@@ -623,6 +626,13 @@ impl Feature {
         map.set_resource(
             c"DLSS.Input.Bias.Current.Color.Mask",
             inputs.reactive_mask.map_or(std::ptr::null_mut(), Interface::as_raw),
+        );
+        // The transparency mask, set every evaluation like the reactive one:
+        // null when the title gave none. See the super-resolution evaluation
+        // for the key's standing.
+        map.set_resource(
+            c"DLSS.Input.Bias.Current.Color.Transparency",
+            inputs.transparency_mask.map_or(std::ptr::null_mut(), Interface::as_raw),
         );
 
         // Matrices are copied synchronously during `EvaluateFeature`; keep local
@@ -1287,6 +1297,7 @@ mod tests {
                     diffuse_hit_distance: None,
                     specular_mvec: None,
                     reactive_mask: None,
+                    transparency_mask: None,
                     world_to_view: Some(view),
                     view_to_clip: Some(proj),
                     render: [rw, rh],

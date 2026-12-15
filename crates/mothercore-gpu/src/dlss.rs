@@ -1347,6 +1347,16 @@ fn parse_negate_jitter(value: Option<&str>) -> bool {
 /// The title's mode pick went through the detour: `picked` is what the
 /// title's function gave, `answered` what the title is told.
 pub fn mode_picked(picked: u32, answered: u32) {
+    // Said once at info level, picked and answered alike: a release log then
+    // shows whether the title's own temporal pass was replaced by the PC
+    // upscaler's dispatch (picked 6, answered 7) or ran as picked. Whether
+    // the title additionally accumulates its own pass into the colour the
+    // upscaler reads cannot be seen from here; this line is the evidence a
+    // log carries for that question.
+    static SAID_FIRST: AtomicBool = AtomicBool::new(false);
+    if !SAID_FIRST.swap(true, Relaxed) {
+        tracing::info!(picked, answered, "upscaler: the title's mode pick, and what it was answered (7 is FidelityFX, answered here)");
+    }
     static SAID: AtomicBool = AtomicBool::new(false);
     if picked != answered && !SAID.swap(true, Relaxed) {
         tracing::debug!(picked, answered, "upscaler: the title's mode pick answered with FidelityFX in place of its own, run by DLSS or FSR");
@@ -1891,6 +1901,7 @@ fn try_eval_rr(
     vectors: &ID3D12Resource,
     exposure: Option<&ID3D12Resource>,
     title_reactive: Option<&ID3D12Resource>,
+    title_transparency: Option<&ID3D12Resource>,
     out: &ID3D12Resource,
     render: [u32; 2],
     upscale: [u32; 2],
@@ -2012,6 +2023,7 @@ fn try_eval_rr(
         diffuse_hit_distance: None,
         specular_mvec: None,
         reactive_mask: title_reactive.or(unpacked.reactive_mask.as_ref()),
+        transparency_mask: title_transparency,
         world_to_view: camera.map(|(v, _, _)| v),
         view_to_clip: camera.map(|(_, p, _)| p),
         render,
@@ -2095,12 +2107,13 @@ pub unsafe extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u
     let title_list = read::<usize>(desc, 0x10) as This;
     // `FfxApiResource`: the resource first, 0x30 bytes each.
     let resource = |offset: usize| read::<usize>(desc, offset) as This;
-    let (color, depth, vectors, exposure, reactive, out) = (
+    let (color, depth, vectors, exposure, reactive, transparency, out) = (
         resource(0x18),
         resource(0x48),
         resource(0x78),
         resource(0xA8),
         resource(0xD8),
+        resource(0x108),
         resource(0x138),
     );
     let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
@@ -2206,11 +2219,17 @@ pub unsafe extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u
         // instead of smeared from the last frame. None when the title
         // gives no mask.
         let reactive_res = input_resource(list, reactive);
+        // The title's transparency mask (the slot after the reactive one):
+        // where the picture is see-through (foliage, glass, particles)
+        // history must be rejected too, or transparent texels smear across
+        // frames. None when the title gives none.
+        let transparency_res = input_resource(list, transparency);
         let planes = [read(desc, 0x19C), read(desc, 0x1A0)];
         let fov = read(desc, 0x1A4);
 
         if crate::dlssd::active() {
             let title_reactive_res = input_resource(list, reactive);
+            let title_transparency_res = input_resource(list, transparency);
             if let Some(rr_reset) = try_eval_rr(
                 ctx,
                 list,
@@ -2221,6 +2240,7 @@ pub unsafe extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u
                 vectors_res,
                 exposure_res,
                 title_reactive_res,
+                title_transparency_res,
                 out_res,
                 render,
                 upscale,
@@ -2343,6 +2363,15 @@ pub unsafe extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u
             map.set_resource(
                 c"DLSS.Input.Bias.Current.Color.Mask",
                 reactive_res.map_or(std::ptr::null_mut(), |r| r.as_raw()),
+            );
+            // The transparency mask, set every evaluation like the reactive
+            // one: null when the title gave none, so none of an earlier
+            // frame's mask stays. The key follows the mask's naming; nothing
+            // else in this tree sets it, and NGX ignores a parameter it does
+            // not know, so an unrecognised key costs nothing.
+            map.set_resource(
+                c"DLSS.Input.Bias.Current.Color.Transparency",
+                transparency_res.map_or(std::ptr::null_mut(), |r| r.as_raw()),
             );
             map.set_f32(c"Jitter.Offset.X", jitter[0]);
             map.set_f32(c"Jitter.Offset.Y", jitter[1]);
