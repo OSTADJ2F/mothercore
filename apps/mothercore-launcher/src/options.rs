@@ -232,17 +232,23 @@ pub fn read_text(path: &Path) -> String {
     std::fs::read(path).map(|b| decode(&b)).unwrap_or_default()
 }
 
+/// A file's text as [`decode`] reads it: `None` where there is no file, an error where there is
+/// one that cannot be read (a file written over from nothing would lose every line it had).
+pub fn read_existing(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(Some(decode(&b))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// `values` set in the ini at `path` ([`with_value`]), its other lines kept; read as F10 reads it
 /// (UTF-16 too). A file that is there but cannot be read is left as it is.
 pub fn set_values(path: &Path, values: &[(&str, String)]) -> std::io::Result<()> {
     if values.is_empty() {
         return Ok(());
     }
-    let old = match std::fs::read(path) {
-        Ok(b) => Some(decode(&b)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
+    let old = read_existing(path)?;
     let mut text = old.clone().unwrap_or_default();
     for (k, v) in values {
         text = with_value(&text, k, v);
@@ -318,11 +324,7 @@ pub fn write(files: &Files, values: &mut Values, opt: &Opt, value: &str) -> std:
     let path = files.path(opt.store);
     // A file that is there but cannot be read is left as it is: written from nothing, it would
     // lose every other line.
-    let text = match std::fs::read(path) {
-        Ok(b) => decode(&b),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e),
-    };
+    let text = read_existing(path)?.unwrap_or_default();
     std::fs::write(path, with_value(&text, &opt.key, value))?;
     values.set(opt, value);
     Ok(())

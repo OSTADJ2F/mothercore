@@ -333,7 +333,9 @@ pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dls
 pub fn f10_changes_of(layer: &Layer, game_dir: &str, dlss: bool) -> Vec<(&'static str, String)> {
     let Some(id) = crate::paths::title_id(game_dir) else { return Vec::new() };
     let data = layer.home.join("data").join(id);
-    let read = |name: &str| std::fs::read_to_string(data.join(name)).unwrap_or_default();
+    // Read as the game reads the files: one saved as UTF-16 or with a byte that is no UTF-8 is
+    // text too, not a file with nothing in it that F10 changed nothing in.
+    let read = |name: &str| crate::options::read_text(&data.join(name));
     let controls = crate::options::read_text(&crate::options::controls_path(layer));
     f10_changes(&read(WRITTEN), &read("settings.ini"), &read("menu_style.ini"), &controls, dlss)
 }
@@ -342,14 +344,31 @@ pub fn f10_changes_of(layer: &Layer, game_dir: &str, dlss: bool) -> Vec<(&'stati
 /// in the `settings.ini` of `game_dir`'s title (nothing where its id is not known).
 pub fn ultra_off(layer: &Layer, game_dir: &str) -> std::io::Result<()> {
     let Some(id) = crate::paths::title_id(game_dir) else { return Ok(()) };
-    let ini = layer.home.join("data").join(id).join("settings.ini");
-    let now = match std::fs::read_to_string(&ini) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
+    let data = layer.home.join("data").join(id);
+    let ini = data.join("settings.ini");
+    let Some(now) = crate::options::read_existing(&ini)? else { return Ok(()) };
     let back = ultra_values(false, &now);
-    if back.is_empty() { Ok(()) } else { set_ini_values(&ini, &back) }
+    if back.is_empty() {
+        return Ok(());
+    }
+    set_ini_values(&ini, &back)?;
+    forget_written(&data.join(WRITTEN), "settings", &back)
+}
+
+/// [`WRITTEN`]'s lines for `values` of the file `name` taken out of it. A value put back by
+/// another way than a Play ([`ultra_off`]) is no longer what the record says the launcher wrote:
+/// left in it, the next Play would take the file's value for a choice made since and not write
+/// the value again (the ultra levels, turned on once more, would stay at `default`).
+fn forget_written(record: &Path, name: &str, values: &Values) -> std::io::Result<()> {
+    let Some(text) = crate::options::read_existing(record)? else { return Ok(()) };
+    let gone: Vec<String> = values.iter().map(|(k, _)| format!("{name}.{k}")).collect();
+    let kept: Vec<&str> = text.lines().filter(|l| !ini_key(l).is_some_and(|key| gone.iter().any(|g| g.eq_ignore_ascii_case(key)))).collect();
+    if kept.len() == text.lines().count() {
+        return Ok(());
+    }
+    let mut out = kept.join("\r\n");
+    out.push_str("\r\n");
+    std::fs::write(record, out)
 }
 
 /// The translator's version the shader cache keys on, as `mothercore.exe shader-key` says it.
@@ -528,29 +547,40 @@ pub fn frame_rate(value: &str) -> u32 {
     value.trim().parse::<u32>().ok().filter(|r| RATE_RANGE.contains(r)).unwrap_or(60)
 }
 
-/// `values` set in the ini file at `path`, every other line kept: the last line of a key
-/// replaced (case ignored), a key with none appended. UTF-8 with no byte-order mark. A file
-/// that would not change is not written (one made read-only by hand stays as it is).
+/// The key of a `key = value` line of an ini file; `None` for a comment, a `[section]` header or
+/// any other line.
+fn ini_key(line: &str) -> Option<&str> {
+    let t = line.trim().trim_start_matches('\u{FEFF}');
+    if t.starts_with([';', '#', '[']) {
+        return None;
+    }
+    t.split_once('=').map(|(k, _)| k.trim())
+}
+
+/// `values` set in the ini file at `path`, every other line kept: the last line of a key,
+/// wherever it is, replaced (case ignored), a key with none put with the root keys. UTF-8 with no
+/// byte-order mark. A file that would not change is not written (one made read-only by hand stays
+/// as it is). The file is read as the game reads it (UTF-16 too, a byte that is no text replaced)
+/// and one that is there but cannot be read is left as it is.
+///
+/// The game takes the file as one list of lines whatever its `[sections]`, the last line of a key
+/// counting (`mothercore_hle::settings`, its menu's save replaces that line too): a value put above
+/// the `[picture]` line of the same key, which the game's own default file has, would never be read.
 pub fn set_ini_values(path: &Path, values: &Values) -> std::io::Result<()> {
     if values.is_empty() {
         return Ok(());
     }
-    let old = std::fs::read_to_string(path).ok();
+    let old = crate::options::read_existing(path)?;
     let mut lines: Vec<String> = old.as_deref().map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default();
     for (k, v) in values {
         let line = format!("{k} = {v}");
-        // Root keys belong above the first `[section]` header so they are never accidentally
-        // placed under `[picture]` or `[untested]`.
-        let root_end = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
-        let at = lines[..root_end].iter().rposition(|l| {
-            let t = l.trim_start();
-            t.len() >= k.len() && t[..k.len()].eq_ignore_ascii_case(k) && t[k.len()..].trim_start().starts_with('=')
-        });
-        match at {
+        match lines.iter().rposition(|l| ini_key(l).is_some_and(|key| key.eq_ignore_ascii_case(k))) {
             Some(i) => lines[i] = line,
             None => {
-                // Insert right before any trailing blank line ahead of the first `[section]`.
-                let mut pos = root_end;
+                // Root keys belong above the first `[section]` header so they are never
+                // accidentally placed under `[picture]` or `[untested]`, right before any trailing
+                // blank line ahead of it.
+                let mut pos = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
                 while pos > 0 && lines[pos - 1].trim().is_empty() {
                     pos -= 1;
                 }
@@ -784,8 +814,10 @@ pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
         // a change made in F10 since then stays.
         let menu_ini = data.join("menu_style.ini");
         let kept = data.join(WRITTEN);
-        let before = std::fs::read_to_string(&kept).unwrap_or_default();
-        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        // Read as the game reads them (UTF-16 too): a file that only looks empty here would have
+        // every value written again over what F10 changed.
+        let read = |p: &Path| crate::options::read_text(p);
+        let before = read(&kept);
         // The mouse as F10 keeps it, in controls.ini (a variable would fix F10's rows).
         let controls_ini = crate::options::controls_path(layer);
         let controls = controls_choices(s);
@@ -1109,6 +1141,96 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The file the game writes when there is none: every key under its section, at `default`.
+    const GAME_FILE: &str = "; The compatibility layer's settings for this title.\n\n; Settings whose effect was read in the title's code.\n[picture]\n\n; Upscaler.\nupscaler = default\nvsync = default\n\n; Untested.\n[untested]\n\nwater_quality = default\n\n[layer]\n\npipeline_cache_dir = default\n";
+
+    #[test]
+    fn a_key_is_replaced_where_the_game_file_has_it_whatever_its_section() {
+        // The game reads the file as one list, the last line of a key counting: a value put above
+        // the `[picture]` line of its own key would be read as `default`.
+        let d = scratch("ini-sections");
+        let p = d.join("settings.ini");
+        std::fs::write(&p, GAME_FILE).unwrap();
+        set_ini_values(&p, &vec![("upscaler", "fsr".into()), ("water_quality", "ultra".into()), ("hdr", "1".into())]).unwrap();
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(t.contains("; Upscaler.\r\nupscaler = fsr\r\nvsync = default\r\n"), "{t}");
+        assert!(t.contains("[untested]\r\n\r\nwater_quality = ultra\r\n"), "{t}");
+        assert_eq!((t.matches("upscaler =").count(), t.matches("water_quality =").count()), (1, 1), "{t}");
+        for (key, want) in [("upscaler", "fsr"), ("water_quality", "ultra"), ("vsync", "default"), ("hdr", "1"), ("pipeline_cache_dir", "default")] {
+            assert_eq!(crate::options::value_in(&t, key).as_deref(), Some(want), "{key}");
+        }
+        // A key the file lacks goes with the root keys, above the first section.
+        assert!(t.find("hdr = 1").unwrap() < t.find("[picture]").unwrap(), "{t}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_line_of_other_text_does_not_stop_the_ini_from_being_written() {
+        // Lines in the player's language: the first 5 bytes of `名前 = 1` and of `; ключ` end
+        // inside a letter, and each key is looked for in every line, the last first.
+        let d = scratch("ini-text");
+        let p = d.join("settings.ini");
+        std::fs::write(&p, "vsync = 1\n; ключ настройки\n名前 = 1\n").unwrap();
+        set_ini_values(&p, &vec![("vsync", "0".into()), ("hdr", "1".into())]).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "vsync = 0\r\n; ключ настройки\r\n名前 = 1\r\nhdr = 1\r\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_keeps_its_lines_and_one_that_cannot_be_read_is_left_alone() {
+        let d = scratch("ini-encoding");
+        let p = d.join("settings.ini");
+        // One byte of a code page (an accented comment saved as ANSI) and a file saved as UTF-16:
+        // the game reads both, so every other line of them stays.
+        std::fs::write(&p, b"; r\xE9glages\nvsync = 1\npipeline_cache_dir = D:\\cache\n").unwrap();
+        set_ini_values(&p, &vec![("vsync", "0".into())]).unwrap();
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(t.contains("vsync = 0\r\n") && t.contains("pipeline_cache_dir = D:\\cache\r\n"), "{t}");
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("vsync = 1\r\npipeline_cache_dir = D:\\cache\r\n".encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(&p, utf16).unwrap();
+        set_ini_values(&p, &vec![("vsync", "0".into())]).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "vsync = 0\r\npipeline_cache_dir = D:\\cache\r\n");
+        // Where it is there and cannot be read (a folder in its place), nothing is written.
+        let q = d.join("menu_style.ini");
+        std::fs::create_dir(&q).unwrap();
+        assert!(set_ini_values(&q, &vec![("prompts", "auto".into())]).is_err());
+        assert!(q.is_dir());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ultra_levels_put_back_are_written_again_when_ultra_is_turned_on_again() {
+        let d = scratch("ultra-off");
+        let game = d.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("MicrosoftGame.config"), "<Game><TitleId>7952987A</TitleId></Game>").unwrap();
+        let layer = layer_in(&d, false, false);
+        let data = d.join("data").join("7952987A");
+        std::fs::create_dir_all(&data).unwrap();
+        let ini = data.join("settings.ini");
+        // As the game's own file has them: under `[untested]`; one level F10 set to another since.
+        std::fs::write(&ini, "vsync = 0\r\n[untested]\r\nwater_quality = ultra\r\ntree_quality = ultra\r\nmirror_quality = low\r\n").unwrap();
+        let written: Values = vec![("vsync", "0".into()), ("water_quality", "ultra".into()), ("tree_quality", "ultra".into()), ("mirror_quality", "ultra".into())];
+        std::fs::write(data.join(WRITTEN), written_text(&written, &Vec::new(), &Vec::new())).unwrap();
+
+        ultra_off(&layer, game.to_str().unwrap()).unwrap();
+        let now = std::fs::read_to_string(&ini).unwrap();
+        for (key, want) in [("water_quality", "default"), ("tree_quality", "default"), ("mirror_quality", "low"), ("vsync", "0")] {
+            assert_eq!(crate::options::value_in(&now, key).as_deref(), Some(want), "{key} in {now}");
+        }
+        assert_eq!(now.matches("water_quality =").count(), 1, "{now}");
+        // The record no longer says those two were written, so that the next Play writes them.
+        let before = std::fs::read_to_string(data.join(WRITTEN)).unwrap();
+        assert!(!before.contains("settings.water_quality") && !before.contains("settings.tree_quality"), "{before}");
+        assert!(before.contains("settings.vsync = 0") && before.contains("settings.mirror_quality = ultra"), "{before}");
+        let again = to_write("settings", &ultra_values(true, ""), &before, &now);
+        assert!(again.contains(&("water_quality", "ultra".to_owned())) && again.contains(&("tree_quality", "ultra".to_owned())), "{again:?}");
+        // What F10 set to another level stays as the launcher put it.
+        assert!(!again.contains(&("mirror_quality", "ultra".to_owned())));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_read_only_ini_that_would_not_change_is_not_written() {
         let d = scratch("readonly");
@@ -1210,4 +1332,5 @@ mod tests {
         assert_eq!(a[3..5], ["--console".to_owned(), "series-x".to_owned()]);
         let _ = std::fs::remove_dir_all(&d);
     }
+
 }
