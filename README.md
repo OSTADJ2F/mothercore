@@ -1,6 +1,6 @@
 # Mothercore
 
-**A native x86-64 Windows compatibility layer and D3D12.X → D3D12 runtime (`v0.3.2`).**
+**A native x86-64 Windows compatibility layer and D3D12.X → D3D12 runtime (`v0.3.3`).**
 
 Mothercore maps and executes x86-64 console binaries directly on your host CPU with zero CPU emulation, translates system and DirectStorage calls natively through its HLE layer, and compiles RDNA2 (GFX10) shaders to **100% native PC DXIL** (with automatic DXR 1.1 `RayQuery` hardware ray-tracing lifting and zero HLSL replacement overrides by default) on DirectX 12.
 
@@ -101,14 +101,14 @@ The output binary is produced at `target\release\mothercore.exe`.
 
 ---
 
-## Security & Binary Verification (`v0.3.2`)
+## Security & Binary Verification (`v0.3.3`)
 
 Every release binary is built directly from this open-source repository with stripped debug symbols and zero embedded local paths. Place `mothercore.exe` in a writable folder (avoid `Program Files`).
 
 | Check | Result |
 |---|---|
-| **Release Binary** | `mothercore.exe` (`v0.3.2`, 32,125,952 bytes) |
-| **SHA-256** | `cb0936fb578db416c3c04ad780dccb5772c130472ed7d55ead134e522f67d934` |
+| **Release Binary** | `mothercore.exe` (`v0.3.3`, 32,188,928 bytes) |
+| **SHA-256** | `de289257b042e57be329d1d7efafd53394d0aafb5231454b397b17fb15da627e` |
 
 Verify locally in PowerShell before launching:
 ```powershell
@@ -144,7 +144,7 @@ Confirm the hash matches exactly. On first launch, let the Cyber-Glass Launcher 
 
 ## Versioning
 
-- **Current stable release:** `v0.3.2`
+- **Current stable release:** `v0.3.3`
 - Fixes land on `main` first and reach users with the next published release. The launcher's updater checks GitHub's Latest release only — branch commits are not offered as updates until a release is published from them.
 
 ---
