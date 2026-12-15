@@ -582,7 +582,12 @@ impl App {
             }
             Then::Reset => {
                 let dir = self.s.get("game_dir").to_owned();
+                let was_ultra = self.s.on("quality_ultra");
                 self.s.reset(&dir);
+                // Ultra quality is back to off with the rest: its levels in the game's file with it.
+                if was_ultra {
+                    self.ultra_back();
+                }
             }
             Then::VirtualMemory => {
                 let _ = std::process::Command::new("SystemPropertiesPerformance.exe").spawn();
@@ -910,7 +915,9 @@ impl App {
                 ("es", "Español".into()),
                 ("de", "Deutsch".into()),
                 ("fr", "Français".into()),
+                ("it", "Italiano".into()),
                 ("pl", "Polski".into()),
+                ("ru", "Русский".into()),
                 ("tr", "Türkçe".into()),
                 ("zh-CN", "中文 (简体)".into()),
                 ("zh-TW", "中文 (繁體)".into()),
@@ -1389,7 +1396,10 @@ impl App {
                 play = true;
             }
         });
-        play && !egui::Popup::is_any_open(ctx) && self.task.is_none() && self.dialogs.is_empty() && self.folder_rx.is_none()
+        // Enter in a text field (the game's folder, the cache's, the extra variables) is the field's:
+        // it ends the typing, and does not start the game (nor, with the cache's folder just typed,
+        // before the question of moving the cache is answered).
+        play && !egui::Popup::is_any_open(ctx) && !ctx.text_edit_focused() && self.task.is_none() && self.dialogs.is_empty() && self.folder_rx.is_none()
     }
 }
 
@@ -1892,6 +1902,7 @@ impl App {
             });
         });
         ui.add_space(4.0);
+        let typing = field.as_ref().is_some_and(egui::Response::has_focus);
         // Sent here by the header's pill or the hero's note: the field in view, the cursor in it.
         if self.goto == Some(Goto::GameFolder) {
             self.goto = None;
@@ -1911,7 +1922,9 @@ impl App {
             });
             self.folder_rx = Some((rx, "game_dir"));
         }
-        self.s.set("game_dir", dir.trim_end_matches('\\'));
+        // A trailing backslash comes off a folder picked or pasted, but not off one being typed:
+        // taken off as it is typed, `D:\` would lose its backslash and the next letter join `D:`.
+        self.s.set("game_dir", if typing { dir.as_str() } else { dir.trim_end_matches('\\') });
         // The suggestion for this PC.
         let note = match &self.hw {
             Some(hw) => fmt(
@@ -2223,9 +2236,15 @@ impl App {
         head(ui, self.t("grp_ultra"), false);
         let was_ultra = self.s.on("quality_ultra");
         self.toggle_card(ui, "quality_ultra", "ultra", "ultra_note", true);
-        if was_ultra
-            && !self.s.on("quality_ultra")
-            && let Some(layer) = &self.root.layer
+        if was_ultra && !self.s.on("quality_ultra") {
+            self.ultra_back();
+        }
+    }
+
+    /// The Ultra quality switch turned off: the levels it put in the game's file back to the title's
+    /// own ([`play::ultra_off`]).
+    fn ultra_back(&self) {
+        if let Some(layer) = &self.root.layer
             && let Err(e) = play::ultra_off(layer, self.s.get("game_dir"))
         {
             eprintln!("ultra quality not put back: {e}");
@@ -2995,6 +3014,101 @@ mod tests {
         app.s.set("upscaler", "fsr balanced");
         app.nvidia_default();
         assert_eq!(app.s.get("upscaler"), "fsr balanced");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One frame of the 1080 x 760 window with `events` (keys, typed text) as its input.
+    fn frame_with(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let mut frame = eframe::Frame::_new_kittest();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1080.0, 760.0))), events, ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+        output.textures_delta.clear();
+    }
+
+    fn enter() -> Vec<egui::Event> {
+        [true, false]
+            .into_iter()
+            .map(|pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: Some(egui::Key::Enter), pressed, repeat: false, modifiers: egui::Modifiers::NONE })
+            .collect()
+    }
+
+    #[test]
+    fn default_options_take_the_ultra_levels_out_of_the_games_file_too() {
+        let dir = folder("reset-ultra", true, true);
+        std::fs::write(dir.join("game").join("MicrosoftGame.config"), "<Game><TitleId>7952987A</TitleId></Game>").unwrap();
+        let data = dir.join("data").join("7952987A");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("settings.ini"), "vsync = 0\r\n[untested]\r\nwater_quality = ultra\r\nmirror_quality = low\r\n").unwrap();
+        let (mut app, ctx) = app_in(&dir);
+        app.s.set("quality_ultra", "on");
+        app.run(Then::Reset, &ctx);
+        assert!(!app.s.on("quality_ultra"));
+        // Off with the other options, its levels back to the title's own; what is not at ultra stays.
+        let ini = std::fs::read_to_string(data.join("settings.ini")).unwrap();
+        assert_eq!(options::value_in(&ini, "water_quality").as_deref(), Some("default"), "{ini}");
+        assert_eq!((options::value_in(&ini, "mirror_quality").as_deref(), options::value_in(&ini, "vsync").as_deref()), (Some("low"), Some("0")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_game_language_can_be_any_language_of_the_launcher_and_of_the_game() {
+        // The game's own list: en, de, fr, pl, tr, zh-CN, zh-TW, es, ru, it (`mothercore-game`'s language option).
+        let dir = folder("languages", true, true);
+        let (app, _ctx) = app_in(&dir);
+        let (values, labels) = app.choices("language");
+        assert_eq!((values.len(), labels.len()), (Lang::ALL.len() + 1, Lang::ALL.len() + 1));
+        assert_eq!(values[0], "auto");
+        for lang in Lang::ALL {
+            assert!(values.iter().any(|v| v == lang.code()), "{} is not offered", lang.code());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enter_in_a_text_field_ends_the_typing_and_does_not_start_the_game() {
+        let dir = folder("enter", true, true);
+        let (mut app, ctx) = app_in(&dir);
+        frames(&mut app, &ctx, 4);
+        assert!(app.play_ready() && !ctx.text_edit_focused());
+        // Enter with no field in use is PLAY's key.
+        let pressed = |app: &mut App, ctx: &egui::Context| {
+            let mut yes = false;
+            let input = egui::RawInput { events: enter(), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| yes = app.keys(ui.ctx()));
+            output.textures_delta.clear();
+            yes
+        };
+        assert!(pressed(&mut app, &ctx));
+        // The game folder's field in use: Enter is the field's (the focus comes with the frame after
+        // the one that asked for it, as the header's pill asks for it).
+        app.goto = Some(Goto::GameFolder);
+        frames(&mut app, &ctx, 3);
+        assert!(ctx.text_edit_focused());
+        assert!(!pressed(&mut app, &ctx));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backslash_typed_at_the_end_of_the_game_folder_stays_and_one_picked_does_not() {
+        let dir = folder("typing", true, true);
+        let (mut app, ctx) = app_in(&dir);
+        app.s.set("game_dir", "D:");
+        frames(&mut app, &ctx, 3);
+        app.goto = Some(Goto::GameFolder);
+        frames(&mut app, &ctx, 3);
+        assert!(ctx.text_edit_focused());
+        // `D:` and a typed `\`: `D:\`, not `D:` with the next letter joined to it.
+        frame_with(&mut app, &ctx, vec![egui::Event::Text("\\".to_owned())]);
+        assert_eq!(app.s.get("game_dir"), "D:\\");
+        frame_with(&mut app, &ctx, vec![egui::Event::Text("G".to_owned())]);
+        assert_eq!(app.s.get("game_dir"), "D:\\G");
+        // The field left: a trailing backslash (a folder pasted) comes off.
+        frame_with(&mut app, &ctx, vec![egui::Event::Text("\\".to_owned())]);
+        assert_eq!(app.s.get("game_dir"), "D:\\G\\");
+        let id = ctx.memory(|m| m.focused()).expect("the field has the focus");
+        ctx.memory_mut(|m| m.surrender_focus(id));
+        frames(&mut app, &ctx, 2);
+        assert_eq!(app.s.get("game_dir"), "D:\\G");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
