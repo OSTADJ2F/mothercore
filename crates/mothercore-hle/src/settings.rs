@@ -1425,6 +1425,13 @@ unsafe fn hand_over(manager: usize) {
         count::held();
         return;
     }
+    // A change the title's frame reset takes stands a moment first, so that
+    // stepping through an option's values asks for one reset, not one a step.
+    if !mothercore_gpu::dlss::choices_settled()
+        && s.opts.iter().any(|o| o.queued.is_some() && o.def.when == When::Reset)
+    {
+        return;
+    }
     // Aligned as the title's own blocks; a copy the title only reads.
     let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
     let block = copy.as_mut_ptr().cast::<u8>();
@@ -1711,17 +1718,11 @@ mod tests {
         0
     }
 
-    /// A live change of the option in the F10 menu, handed over at the
-    /// manager's condition ([`asking`]), moves the hold at once and in the
-    /// same frame, even when the title's set takes it as no change (no
-    /// apply follows): 0.75 to 0.5, then 1 to default with the title's own
-    /// value 1, which left the hold stuck at 1 before. A frame whose
-    /// hand-over waits (the manager busy) still holds the value it had.
-    #[test]
-    fn a_live_change_moves_the_lod_hold_in_its_own_frame() {
+    /// A settings manager and where it is: its vtable at +0, whose one
+    /// function is [`fake_set`], its flags at +8 and +9, its current block
+    /// from +16. Leaked, as the title's is never freed.
+    fn fake_manager() -> (&'static mothercore_game::hooks::SettingsManager, usize) {
         use mothercore_game::hooks::{Function, SettingsManager};
-        let _globals = test_globals();
-        let _saved = LodGlobals::save();
         const NONE: Function = Function { rva: 0, entry: &[], rip_relative: &[] };
         let m: &'static SettingsManager = Box::leak(Box::new(SettingsManager {
             apply: NONE,
@@ -1732,14 +1733,78 @@ mod tests {
             restart_flag_at: 9,
             set_slot: 0,
         }));
-        // The manager: its vtable at +0, its flags at +8 and +9, its current
-        // block from +16. Leaked, as the title's is never freed.
         type Set = extern "system" fn(usize, usize) -> u8;
         let vtable: &'static [usize; 1] = Box::leak(Box::new([fake_set as Set as usize]));
         let at = Box::leak(vec![0u128; 1 + BLOCK_SIZE.div_ceil(16)].into_boxed_slice()).as_mut_ptr()
             as usize;
         // SAFETY: the first word of our manager, aligned (u128s).
         unsafe { (at as *mut usize).write(vtable.as_ptr() as usize) };
+        (m, at)
+    }
+
+    /// Stepping through the values of an option the title's frame reset
+    /// takes hands the title the last one alone, once the steps have stopped
+    /// for a moment: at each hand-over it makes all its targets again.
+    #[test]
+    fn steps_through_a_reset_option_are_handed_over_once() {
+        let _globals = test_globals();
+        let _saved = LodGlobals::save();
+        let (m, at) = fake_manager();
+        let def = SETTINGS.iter().find(|s| s.key == "taa").expect("setting exists");
+        assert_eq!(def.when, super::When::Reset);
+        install(vec![Opt { def, wanted: None, running: None, queued: None, title: None, env: None }], Some(m));
+        // SAFETY: our manager, laid out as `m` says.
+        let frame = || unsafe { asking(at) };
+        let sets = SETS.load(Ordering::Relaxed);
+        for step in 0..3 {
+            state().as_mut().unwrap().opts[0].queued = Some(Some(step));
+            QUEUED.store(true, Ordering::Release);
+            mothercore_gpu::dlss::choice_made();
+            frame();
+        }
+        assert_eq!(SETS.load(Ordering::Relaxed), sets, "nothing handed over between the steps");
+        assert!(QUEUED.load(Ordering::Acquire));
+        while !mothercore_gpu::dlss::choices_settled() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        frame();
+        assert_eq!(SETS.load(Ordering::Relaxed), sets + 1, "then once");
+        assert!(!QUEUED.load(Ordering::Acquire));
+        assert_eq!(state().as_ref().unwrap().opts[0].running, Some(2), "the last step's value");
+    }
+
+    /// What the settings ask of the layer's upscaler
+    /// (`mothercore_gpu::dlss::ask_upscaler`): the variable's value, else the
+    /// file's; only where neither sets one is it left to the card's default
+    /// (`None`).
+    #[test]
+    fn a_saved_upscaler_is_asked_for_before_the_card_s_default() {
+        let def = SETTINGS.iter().find(|s| s.target == Target::Upscaler).expect("setting exists");
+        let asked = |file: &str, variable: Option<&str>| {
+            let pick = parse(def, file).expect("a value of the option");
+            let env = env_with(def, def.env.expect("its variable"), &|_| variable.map(str::to_owned));
+            Opt { def, wanted: pick, running: pick, queued: None, title: None, env }.written()
+        };
+        assert_eq!(asked("default", None), None);
+        for (text, number) in [("off", 0.0), ("dlss", 1.0), ("fsr", 2.0), ("dittosr", 3.0)] {
+            assert_eq!(asked(text, None), Some(number), "{text} in the file");
+            for file in ["default", "dlss", "fsr"] {
+                assert_eq!(asked(file, Some(text)), Some(number), "{text} by the variable over {file}");
+            }
+        }
+    }
+
+    /// A live change of the option in the F10 menu, handed over at the
+    /// manager's condition ([`asking`]), moves the hold at once and in the
+    /// same frame, even when the title's set takes it as no change (no
+    /// apply follows): 0.75 to 0.5, then 1 to default with the title's own
+    /// value 1, which left the hold stuck at 1 before. A frame whose
+    /// hand-over waits (the manager busy) still holds the value it had.
+    #[test]
+    fn a_live_change_moves_the_lod_hold_in_its_own_frame() {
+        let _globals = test_globals();
+        let _saved = LodGlobals::save();
+        let (m, at) = fake_manager();
         // SAFETY: the pending flag's byte of our manager.
         let busy = |on: bool| unsafe { ((at + 8) as *mut u8).write(u8::from(on)) };
         // The title's global, leaked: the hold may write it from any frame.

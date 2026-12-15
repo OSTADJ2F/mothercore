@@ -638,6 +638,7 @@ fn dlss(hash: &str, image: &mothercore_loader::LoadedImage) -> Result<()> {
         tracing::debug!("hook: {symbol} (MOTHERCORE_UPSCALER)");
     }
     if crate::hooks::upscaler_mode(image.base(), &mode) {
+        println!("dlss           {}", dlss::choice_line());
         // Frame generation goes by the upscaler dispatch's inputs.
         crate::hooks::camera_source(hash, image.base());
         // Each generator's answer: NGX's where DLSS's prepare made it

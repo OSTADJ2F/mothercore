@@ -34,6 +34,8 @@
 //! one-dimensional mesh dispatches, the budget) cut legitimate work beyond them; raise them if
 //! the title needs more.
 
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -52,8 +54,8 @@ cbuffer Record : register(b0) {
     uint records;
     uint args_offset;
     // Bit 0: a count buffer bounds the records. Bit 2: one dispatch,
-    // written as SPLIT records of at most 65,535 groups in x each. Bit 3:
-    // the check below.
+    // written as records of at most 65,535 groups in x each, as many as
+    // the bits from 8 up say. Bit 3: the check below.
     uint has_count;
     // (In the check: the program's tag.)
     uint count_offset;
@@ -69,7 +71,6 @@ static const uint BUDGET = 1u << 27;
 static const uint MOST_DRAW = 1u << 23;
 // Groups of one dispatch; more run empty.
 static const uint GROUPS = 1u << 20;
-static const uint SPLIT = 2;
 // Each group charges the budget once: the costs of its records go here,
 // one thread charges their sum, saturating as each record would in lane
 // order, and every thread then reads whether its own record fitted. A
@@ -104,6 +105,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         eff_count = 0;
     }
     bool split = (has_count & 4u) != 0;
+    uint parts = has_count >> 8;
     if ((has_count & 1u) != 0) {
         eff_count = min(eff_count, count_buf[count_offset / 4u]);
     }
@@ -144,10 +146,10 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint3 given = uint3(src_args[src_at], src_args[src_at + 1u], src_args[src_at + 2u]);
         orig = given;
         uint3 g = min(given, uint3(65535u, 65535u, 65535u));
-        // In parts: one dimension, and not the garbage of an argument
-        // nothing wrote.
-        if (split && g.y <= 1u && g.z <= 1u && given.x <= SPLIT * 65535u) {
-            g.x = given.x;
+        // In parts: one dimension, as much of it as the parts hold, and not
+        // the garbage of an argument nothing wrote.
+        if (split && g.y <= 1u && g.z <= 1u && given.x <= GROUPS) {
+            g.x = min(given.x, parts * 65535u);
         }
         // x * y fits 32 bits; the whole count may not.
         if (g.z != 0 && g.x * g.y > GROUPS / g.z) {
@@ -292,7 +294,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             groups = uint3(0, 0, 0);
         }
         if (split) {
-            for (uint part = 0; part < SPLIT; part++) {
+            for (uint part = 0; part < parts; part++) {
                 uint before = part * 65535u;
                 uint x = groups.x > before ? min(groups.x - before, 65535u) : 0u;
                 dst_args[dst_at + part * 3u] = x;
@@ -442,43 +444,115 @@ fn validate_layout(
     (bytes <= u64::from(u32::MAX)).then_some(bytes)
 }
 
-/// The parts [`bound_split`] makes of a dispatch, the most groups of each,
-/// and the bytes between them.
-pub(crate) const SPLIT: u32 = 2;
+/// The most groups of each part [`bound_split`] makes of a dispatch, and the
+/// bytes between the parts' records.
 pub(crate) const PART: u32 = 65_535;
 pub(crate) const PART_BYTES: u64 = 12;
+
+/// The groups the largest record of [`OVER`] asks for each 16x16 tile of the
+/// render size: the title's final gather of indirect light.
+const TILE_GROUPS: u32 = 8;
+
+/// The fewest parts of a dispatch: what every size up to 2560x1440 takes
+/// (115,200 groups there).
+const FEWEST_PARTS: u32 = 2;
+
+/// The most parts: what the clamp lets one dispatch run (2^20 groups), and
+/// what 7680x4320 takes, the largest size the settings give (1,036,800).
+const MOST_PARTS: u32 = 16;
+
+/// The 16x16 tiles of the render size the layer last gave the title
+/// ([`renders_at`]), and of the largest plane the title presented
+/// ([`presented`]); 0, none yet.
+static RENDERED: AtomicU32 = AtomicU32::new(0);
+static PRESENTED: AtomicU32 = AtomicU32::new(0);
+
+/// The 16x16 tiles that cover `width` x `height` pixels.
+fn tiles_of(width: u32, height: u32) -> u32 {
+    width.div_ceil(16).saturating_mul(height.div_ceil(16))
+}
+
+/// The title's frame reset begins: what it renders at from here on is not
+/// said yet ([`renders_at`] follows where DLSS or FSR answers; the title's
+/// own upscaler picks a size of its own).
+pub(crate) fn sizes_reset() {
+    RENDERED.store(0, Relaxed);
+}
+
+/// The title is told to render at `width` x `height` (`crate::dlss`
+/// `render_size`).
+pub(crate) fn renders_at(width: u32, height: u32) {
+    RENDERED.fetch_max(tiles_of(width, height), Relaxed);
+}
+
+/// The title presented a plane of `width` x `height`. It renders at no more
+/// than its output's size, whichever upscaler it runs.
+pub(crate) fn presented(width: u32, height: u32) {
+    PRESENTED.fetch_max(tiles_of(width, height), Relaxed);
+}
+
+/// The most 16x16 tiles the title's render size can have now; 0, not known.
+fn tiles() -> u32 {
+    match RENDERED.load(Relaxed) {
+        0 => PRESENTED.load(Relaxed),
+        n => n,
+    }
+}
+
+/// The parts [`bound_split`] makes of a dispatch at the title's render size.
+pub(crate) fn parts() -> u32 {
+    parts_for(tiles())
+}
+
+/// [`parts`] for a render size of `tiles` tiles; the most where it is not
+/// known (0).
+fn parts_for(tiles: u32) -> u32 {
+    if tiles == 0 {
+        return MOST_PARTS;
+    }
+    tiles.saturating_mul(TILE_GROUPS).div_ceil(PART).clamp(FEWEST_PARTS, MOST_PARTS)
+}
 
 /// Records, in `list`, the non-destructive clamp of the record at `src` of
 /// one dispatch that a program with a group base runs
 /// (`mothercore_shader::emit::USER_GROUP_BASE`), one of [`OVER`], into a
-/// device-local scratch buffer ([`record_clamp_at`]): [`SPLIT`]
+/// device-local scratch buffer ([`record_clamp_at`]): `parts` ([`parts`])
 /// records follow each
 /// other in the scratch buffer, of which the first has the first [`PART`]
 /// groups in x and the next the ones after (empty if there are none). The
 /// console runs 115,200 groups in one dispatch (the title's final
 /// gather of indirect light: 8 for each 16x16 tile of 2560x1440); clamped
 /// to what the host runs, the tiles at the bottom of the screen kept what
-/// they showed before. The scratch buffer, and where in it the records are.
-pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Option<(ID3D12Resource, u64)> {
+/// they showed before. 3840x2160 asks 259,200, more than two parts hold:
+/// with two at every size, the record was cut to its first 65,535 and three
+/// quarters of the screen kept old light.
+/// The scratch buffer, and where in it the records are.
+pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64), parts: u32) -> Option<(ID3D12Resource, u64)> {
     let spec = (2, 12, 1);
     validate_layout(spec, src.1, None)?;
     let (c, budget) = (clamp()?, list.budget()?);
-    let bytes = u64::from(SPLIT) * PART_BYTES;
+    let bytes = u64::from(parts) * PART_BYTES;
     let (dst, at) = list.indirect_slot(bytes)?;
-    clamp_into_at(list, c, (&dst, at), budget, src, None, spec, IN_PARTS).then_some((dst, at))
+    clamp_into_at(list, c, (&dst, at), budget, src, None, spec, in_parts(parts)).then_some((dst, at))
 }
 
-/// Bits of the clamp's `has_count`.
+/// Bits of the clamp's `has_count`: one dispatch in parts, whose number is
+/// in the bits from [`PARTS_SHIFT`] up ([`in_parts`]).
 const IN_PARTS: u32 = 4;
+const PARTS_SHIFT: u32 = 8;
+
+/// The clamp's `how` for one dispatch in `parts` parts.
+fn in_parts(parts: u32) -> u32 {
+    IN_PARTS | parts << PARTS_SHIFT
+}
 /// The check of a record executed as made ([`record_check`]).
 #[cfg(feature = "diagnostics")]
 const CHECK: u32 = 8;
 
 /// Why an indirect dispatch of a program with a group base is executed as
 /// the title made it, not in parts ([`bounded`]): what keeps its record at
-/// or below [`PART`] groups in x at every render size the layer gives (at
-/// most 3840x2160: 240 x 136 tiles of 16 pixels), or that nothing read
-/// says it can pass them.
+/// or below [`PART`] groups in x (the numbers are for 3840x2160: 240 x 136
+/// tiles of 16 pixels), or that nothing read says it can pass them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Bound {
     /// The CPU writes the count and caps it: the batch cull's blocks
@@ -488,7 +562,8 @@ pub(crate) enum Bound {
     /// own (the classified gathers, at most 9,180 at 2160p; the
     /// reconstruction, 1,170 at 1080p; the water simulation, 1,024).
     Writer = 1,
-    /// The writer adds once per 16x16 tile of the screen (at most 32,640).
+    /// The writer adds once per 16x16 tile of the screen (at most 32,640;
+    /// in parts at a size of more than [`PART`] tiles).
     Screen = 2,
     /// No bound is read for it, and nothing read says its record can pass
     /// the limit (it is not one of [`OVER`]); a diagnostics build checks
@@ -605,10 +680,16 @@ const BOUNDED: &[(&str, Bound)] = &[
 /// Whether an indirect dispatch of program `hash` is executed as the title
 /// made it, and why: every program but those of [`OVER`].
 pub(crate) fn bounded(hash: &str) -> Option<Bound> {
+    bounded_at(hash, tiles())
+}
+
+/// [`bounded`] at a render size of `tiles` 16x16 tiles.
+fn bounded_at(hash: &str, tiles: u32) -> Option<Bound> {
     if OVER.binary_search(&hash).is_ok() {
         return None;
     }
-    Some(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1))
+    let bound = BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1);
+    (bound != Bound::Screen || tiles <= PART).then_some(bound)
 }
 
 /// Diagnostics: in `list`, before the execution of the record at `src` of a
@@ -686,7 +767,7 @@ fn clamp_into_at(
 
 /// Records the clamp, the records written from `dst_at` bytes into `dst`,
 /// with no barrier and no transition ([`record_passes`]). `how`:
-/// [`IN_PARTS`], one dispatch in parts ([`bound_split`]); 0, not. False,
+/// [`in_parts`], one dispatch in parts ([`bound_split`]); 0, not. False,
 /// with nothing recorded, if the layout or the addresses do not fit the
 /// clamp.
 #[allow(clippy::too_many_arguments)]
@@ -784,6 +865,75 @@ fn record_passes(c: &Clamp, l: &ID3D12GraphicsCommandList, budget: u64, passes: 
 }
 
 #[cfg(test)]
+mod parts_tests {
+    use super::{
+        BOUNDED, Bound, MOST_PARTS, OVER, PART, TILE_GROUPS, bounded_at, parts, parts_for, presented, renders_at, sizes_reset,
+        tiles_of,
+    };
+
+    /// Rendered natively at each output size the settings give, at the
+    /// largest they take typed in, and at DLSS's ultra quality of 3840x2160,
+    /// the parts hold every group the final gather of indirect light asks.
+    #[test]
+    fn the_parts_hold_the_final_gather_at_every_size() {
+        for (width, height, groups, parts) in [
+            (1280, 720, 28_800, 2),
+            (1920, 1080, 65_280, 2),
+            (2560, 1440, 115_200, 2),
+            (2960, 1664, 153_920, 3),
+            (3440, 1440, 154_800, 3),
+            (3840, 1600, 192_000, 3),
+            (5120, 1440, 230_400, 4),
+            (3840, 2160, 259_200, 4),
+            (5120, 2160, 345_600, 6),
+            (7680, 4320, 1_036_800, 16),
+        ] {
+            let tiles = tiles_of(width, height);
+            assert_eq!(tiles * TILE_GROUPS, groups, "{width}x{height}");
+            assert_eq!(parts_for(tiles), parts, "{width}x{height}");
+            assert!(parts * PART >= groups, "{width}x{height}");
+        }
+    }
+
+    /// The render size the layer gives the title counts; where it gives
+    /// none (the title's own upscaler), the largest plane presented.
+    #[test]
+    fn the_parts_follow_the_render_size_over_a_frame_reset() {
+        assert_eq!(parts(), MOST_PARTS, "no size known yet");
+        presented(3840, 2160);
+        assert_eq!(parts(), 4);
+        renders_at(1920, 1088);
+        assert_eq!(parts(), 2, "DLSS performance of 3840x2160");
+        presented(1280, 720);
+        sizes_reset();
+        assert_eq!(parts(), 4, "the title's own upscaler, up to the output's size");
+        renders_at(2960, 1664);
+        assert_eq!(parts(), 3);
+        sizes_reset();
+        renders_at(3840, 2160);
+        assert_eq!(parts(), 4, "native");
+    }
+
+    /// One group a tile passes what the host runs in a dimension only at a
+    /// size of more tiles than that.
+    #[test]
+    fn a_program_of_one_group_a_tile_goes_in_parts_only_past_the_limit() {
+        let (screen, _) = BOUNDED.iter().find(|(_, bound)| *bound == Bound::Screen).unwrap();
+        assert_eq!(bounded_at(screen, tiles_of(5120, 2160)), Some(Bound::Screen));
+        assert_eq!(bounded_at(screen, tiles_of(7680, 4320)), None);
+        assert_eq!(bounded_at(OVER[0], tiles_of(1280, 720)), None);
+        assert_eq!(bounded_at("no such program", tiles_of(7680, 4320)), Some(Bound::Unread));
+    }
+
+    /// Both lists are searched by halves.
+    #[test]
+    fn the_programs_are_listed_in_order() {
+        assert!(OVER.is_sorted());
+        assert!(BOUNDED.is_sorted_by_key(|(hash, _)| *hash));
+    }
+}
+
+#[cfg(test)]
 mod clamp_shader_tests {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
@@ -793,7 +943,7 @@ mod clamp_shader_tests {
     use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
     use windows::core::{Interface, PCSTR, s};
 
-    use super::{IN_PARTS, SOURCE, make_for, record_clamp_at};
+    use super::{SOURCE, in_parts, make_for, record_clamp_at};
 
     #[test]
     fn clamp_shader_compiles_and_uses_group_aggregated_atomics() {
@@ -916,16 +1066,29 @@ mod clamp_shader_tests {
             *ov_budget_p.add(0) = (1u32 << 27) - 2_500;
         }
 
-        // 2. Test compute split (IN_PARTS) for 115,200 groups in x.
-        let (split_src, split_src_p) = make_shared(256);
-        let (split_dst, split_dst_p) = make_shared(256);
-        let (split_budget, split_budget_p) = make_shared(256);
-        // SAFETY: writing 3 dwords into 256-byte buffer.
-        unsafe {
-            *split_src_p.add(0) = 115_200;
-            *split_src_p.add(1) = 1;
-            *split_src_p.add(2) = 1;
-        }
+        // 2. One dispatch in parts (`in_parts`): the groups asked in x, the
+        // parts, and the groups each part gets.
+        let splits: [(u32, u32, &[u32]); 5] = [
+            // The final gather of indirect light at 2560x1440 and 3840x2160.
+            (115_200, 2, &[65_535, 49_665]),
+            (259_200, 4, &[65_535, 65_535, 65_535, 62_595]),
+            // Fewer than the first part holds: the others run empty.
+            (40_000, 3, &[40_000, 0, 0]),
+            // More than the parts hold: as many as they do.
+            (259_200, 2, &[65_535, 65_535]),
+            // The garbage of an argument nothing wrote: one part's.
+            (u32::MAX, 4, &[65_535, 0, 0, 0]),
+        ];
+        let splits = splits.map(|(asked, parts, want)| {
+            let (src, dst, budget) = (make_shared(256), make_shared(256), make_shared(256));
+            // SAFETY: writing 3 dwords into a 256-byte buffer.
+            unsafe {
+                *src.1.add(0) = asked;
+                *src.1.add(1) = 1;
+                *src.1.add(2) = 1;
+            }
+            (src.0, dst, budget, asked, parts, want)
+        });
 
         // 3. Test mesh indirect (rkind = 10) with 3 records: 2 valid (10, 50) + 1 invalid (0xFFFF_FFFF).
         let (mesh_src, mesh_src_p) = make_shared(256);
@@ -997,16 +1160,18 @@ mod clamp_shader_tests {
                 (0, 16, 4),
                 0,
             ));
-            assert!(record_clamp_at(
-                &clamp,
-                &list,
-                (&split_dst, 0),
-                split_budget.GetGPUVirtualAddress(),
-                (&split_src, 0),
-                None,
-                (2, 12, 1),
-                IN_PARTS,
-            ));
+            for (src, dst, budget, _, parts, _) in &splits {
+                assert!(record_clamp_at(
+                    &clamp,
+                    &list,
+                    (&dst.0, 0),
+                    budget.0.GetGPUVirtualAddress(),
+                    (src, 0),
+                    None,
+                    (2, 12, 1),
+                    in_parts(*parts),
+                ));
+            }
             assert!(record_clamp_at(
                 &clamp,
                 &list,
@@ -1056,12 +1221,19 @@ mod clamp_shader_tests {
             assert_eq!(*ov_budget_p.add(5), 1, "only record 2 overflowed");
             assert_eq!(*ov_budget_p.add(6), 4, "all 4 records counted");
 
-            // Verify Case 2 (compute split: 65535 + 49665 = 115200).
-            assert_eq!((*split_dst_p.add(0), *split_dst_p.add(1), *split_dst_p.add(2)), (65_535, 1, 1));
-            assert_eq!((*split_dst_p.add(3), *split_dst_p.add(4), *split_dst_p.add(5)), (49_665, 1, 1));
-            assert_eq!(*split_budget_p.add(0), 115_200 * 64);
-            assert_eq!(*split_budget_p.add(5), 0);
-            assert_eq!(*split_budget_p.add(6), 1);
+            // Verify Case 2 (one dispatch in parts).
+            for (_, (_, dst), (_, budget), asked, parts, want) in &splits {
+                let got: Vec<u32> = (0..*parts as usize).map(|part| *dst.add(part * 3)).collect();
+                assert_eq!(got, *want, "{asked} groups in {parts} parts");
+                for part in 0..*parts as usize {
+                    assert_eq!((*dst.add(part * 3 + 1), *dst.add(part * 3 + 2)), (1, 1), "{asked} groups, part {part}");
+                }
+                assert_eq!(*dst.add(*parts as usize * 3), 0, "{asked} groups: nothing past the last part");
+                let run: u32 = want.iter().sum();
+                assert_eq!(*budget.add(0), run * 64);
+                assert_eq!(*budget.add(5), u32::from(run != *asked), "{asked} groups: counted as changed only where cut");
+                assert_eq!(*budget.add(6), 1);
+            }
 
             // Verify Case 3 (mesh: 10 + 50 valid, u32::MAX clamped to 0).
             assert_eq!((*mesh_dst_p.add(0), *mesh_dst_p.add(1), *mesh_dst_p.add(2)), (10, 1, 1));

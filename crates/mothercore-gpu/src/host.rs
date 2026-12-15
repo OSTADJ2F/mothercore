@@ -16227,6 +16227,7 @@ impl Host {
             })
             .collect();
         let own = (desc.Width as u32, desc.Height);
+        crate::indirect::presented(own.0, own.1);
         // `MOTHERCORE_DISPLAY_SIZE` first (the back buffer at the screen's size),
         // else the output mode chosen at the start, else the largest plane.
         let (width, height) = crate::dxgi::asked_display_size()
@@ -17076,6 +17077,14 @@ impl Host {
     pub(crate) fn adapter_luid(&self) -> Option<(u32, i32)> {
         let desc = self.adapter.as_ref().and_then(|a| unsafe { a.GetDesc1() }.ok())?;
         Some((desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart))
+    }
+
+    /// The host adapter's PCI vendor id (`DXGI_ADAPTER_DESC1::VendorId`); 0 if DXGI does not say.
+    pub(crate) fn adapter_vendor(&self) -> u32 {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .map_or(0, |d| d.VendorId)
     }
 
     /// Whether the host GPU adapter is an AMD GPU (`VendorId == 0x1002`).

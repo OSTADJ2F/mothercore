@@ -100,6 +100,16 @@ const DEFAULT: u32 = u32::MAX;
 static ASKED_UPSCALER: AtomicU32 = AtomicU32::new(DEFAULT);
 static ASKED_SCALE: AtomicU32 = AtomicU32::new(0x3F00_0000);
 
+/// When a setting the title's frame reset takes was last changed
+/// ([`choice_made`]), in `crate::host::now_ms`; 0, never.
+static CHOSEN_MS: AtomicU64 = AtomicU64::new(0);
+
+/// How long such a setting stands unchanged before the reset is asked for:
+/// the title makes all its targets again in one, with the picture held for
+/// about 1.3 s, and a player stepping through a setting's values asked for
+/// one at every step.
+const SETTLE_MS: u64 = 500;
+
 /// What the title is answered with: the scale's bits, the upscaler above
 /// them ([`UPSCALER_SHIFT`]); nothing until the title first asks.
 static TAKEN: AtomicU64 = AtomicU64::new(NOT_TAKEN);
@@ -150,27 +160,190 @@ fn upscaler_of(taken: u64) -> u32 {
     (taken >> UPSCALER_SHIFT) as u32
 }
 
-/// The upscaler asked for, as it can answer: the default is DLSS where it
-/// is ready, else FSR where it is, else the title's own; one asked that is
-/// not ready leaves the title's own ([`status`] says why).
-fn asked_upscaler() -> u32 {
-    match ASKED_UPSCALER.load(Relaxed) {
-        DEFAULT => [DLSS, FSR].into_iter().find(|&u| ready(u)).unwrap_or(OWN),
+/// The PCI vendor ids DXGI gives the makers of the cards.
+const NVIDIA: u32 = 0x10de;
+const AMD: u32 = 0x1002;
+const INTEL: u32 = 0x8086;
+
+/// The upscalers the default picks from on a card of `vendor`, the first
+/// that is ready: NVIDIA's own on an NVIDIA card, and FSR, which runs on
+/// any, on an AMD or an Intel one. (Intel's own would be XeSS; the layer
+/// runs only its frame generation, `crate::xefg`.)
+fn defaults(vendor: u32) -> [u32; 2] {
+    match vendor {
+        AMD | INTEL => [FSR, DLSS],
+        _ => [DLSS, FSR],
+    }
+}
+
+/// What answers the title where `asked` is asked for on a card of `vendor`:
+/// the upscaler asked for if it is `ready`, else the title's own; for the
+/// default, the first of [`defaults`] that is ready, else the title's own.
+fn answer(asked: u32, vendor: u32, ready: impl Fn(u32) -> bool) -> u32 {
+    match asked {
+        DEFAULT => defaults(vendor).into_iter().find(|&u| ready(u)).unwrap_or(OWN),
         u if ready(u) => u,
         _ => OWN,
     }
+}
+
+/// The upscaler that should answer and is not `ready`, for [`status`] and
+/// the log: the one asked for, or by default DLSS on an NVIDIA card, which
+/// another then stands in for.
+fn missed(asked: u32, vendor: u32, ready: impl Fn(u32) -> bool) -> Option<u32> {
+    let due = if asked == DEFAULT && vendor == NVIDIA { DLSS } else { asked };
+    (matches!(due, DLSS | FSR | DITTO) && !ready(due)).then_some(due)
+}
+
+/// The vendor id of the card the title runs on; 0 before the host device is
+/// made.
+fn vendor() -> u32 {
+    static VENDOR: OnceLock<u32> = OnceLock::new();
+    match VENDOR.get() {
+        Some(&vendor) => vendor,
+        None => crate::host::host_if_initialized().map_or(0, |h| *VENDOR.get_or_init(|| h.adapter_vendor())),
+    }
+}
+
+/// The upscaler asked for, as it can answer ([`answer`]); [`status`] says
+/// why one that should answer does not.
+fn asked_upscaler() -> u32 {
+    answer(ASKED_UPSCALER.load(Relaxed), vendor(), ready)
 }
 
 fn asked_for() -> u64 {
     u64::from(ASKED_SCALE.load(Relaxed)) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
 }
 
-/// Asks for an upscaler: [`OWN`], [`DLSS`] or [`FSR`]; `None` (or any other
-/// number) for the default. From any thread, taken at the title's frame
-/// reset (module comment).
+/// Whether a title that has taken `taken` runs as `asked` already: the two
+/// are the same, or both are its own upscaler, which the scale does nothing
+/// for.
+fn stands(taken: u64, asked: u64) -> bool {
+    taken == asked || (upscaler_of(taken) == OWN && upscaler_of(asked) == OWN)
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::{AMD, DEFAULT, DITTO, DLSS, FSR, INTEL, NVIDIA, OWN, SETTLE_MS, UPSCALER_SHIFT, answer, missed, settled, stands};
+
+    /// With no upscaler set, the maker of the card decides.
+    #[test]
+    fn the_default_goes_by_the_maker_of_the_card() {
+        assert_eq!(answer(DEFAULT, NVIDIA, |_| true), DLSS);
+        assert_eq!(answer(DEFAULT, AMD, |_| true), FSR);
+        assert_eq!(answer(DEFAULT, INTEL, |_| true), FSR, "the layer has no XeSS upscaler");
+        assert_eq!(answer(DEFAULT, 0, |_| true), DLSS, "a maker DXGI does not name");
+        // The one ready stands in for the other; with none, the title's own.
+        for vendor in [NVIDIA, AMD, INTEL, 0] {
+            for only in [DLSS, FSR] {
+                assert_eq!(answer(DEFAULT, vendor, |u| u == only), only);
+            }
+            assert_eq!(answer(DEFAULT, vendor, |_| false), OWN);
+        }
+    }
+
+    /// An upscaler the player set is taken on every card; one that cannot
+    /// run leaves the title's own, never another.
+    #[test]
+    fn a_set_upscaler_wins_on_every_card() {
+        for vendor in [NVIDIA, AMD, INTEL, 0] {
+            for set in [OWN, DLSS, FSR, DITTO] {
+                assert_eq!(answer(set, vendor, |_| true), set, "{vendor:#x}");
+            }
+            for set in [DLSS, FSR, DITTO] {
+                assert_eq!(answer(set, vendor, |u| u != set), OWN, "{vendor:#x}");
+            }
+        }
+    }
+
+    /// FSR in DLSS's place on an NVIDIA card is said, as is a set upscaler
+    /// that is not there; a default that is its maker's is not.
+    #[test]
+    fn fsr_by_default_on_an_nvidia_card_is_said() {
+        let no_dlss = |u| u != DLSS;
+        assert_eq!(answer(DEFAULT, NVIDIA, no_dlss), FSR);
+        assert_eq!(missed(DEFAULT, NVIDIA, no_dlss), Some(DLSS));
+        assert_eq!(missed(DEFAULT, NVIDIA, |_| true), None);
+        for vendor in [AMD, INTEL, 0] {
+            assert_eq!(missed(DEFAULT, vendor, no_dlss), None, "{vendor:#x}");
+        }
+        assert_eq!(missed(DLSS, AMD, no_dlss), Some(DLSS));
+        assert_eq!(missed(FSR, NVIDIA, no_dlss), None, "FSR was asked for");
+        assert_eq!(missed(OWN, NVIDIA, |_| false), None);
+    }
+
+    /// The title's frame reset is asked for only where it changes something.
+    #[test]
+    fn a_scale_for_the_title_s_own_upscaler_asks_no_reset() {
+        let with = |upscaler: u32, scale: f32| u64::from(scale.to_bits()) | u64::from(upscaler) << UPSCALER_SHIFT;
+        assert!(stands(with(DLSS, 0.5), with(DLSS, 0.5)));
+        assert!(!stands(with(DLSS, 0.5), with(DLSS, 1.0)));
+        assert!(!stands(with(DLSS, 0.5), with(FSR, 0.5)));
+        assert!(stands(with(OWN, 0.5), with(OWN, 1.0)));
+        assert!(!stands(with(OWN, 0.5), with(DLSS, 0.5)));
+        assert!(!stands(with(DLSS, 0.5), with(OWN, 0.5)));
+    }
+
+    /// Each step through a setting starts the wait anew; none made, none.
+    #[test]
+    fn a_choice_settles_once_left_alone() {
+        assert!(settled(0, 1));
+        assert!(!settled(10_000, 10_000));
+        assert!(!settled(10_000, 10_000 + SETTLE_MS - 1));
+        assert!(settled(10_000, 10_000 + SETTLE_MS));
+        // Another thread's later clock.
+        assert!(!settled(10_001, 10_000));
+    }
+}
+
+/// A setting the title's frame reset takes was changed: the reset waits
+/// until [`choices_settled`].
+pub fn choice_made() {
+    CHOSEN_MS.store(crate::host::now_ms().max(1), Relaxed);
+}
+
+/// No setting the title's frame reset takes was changed within the last
+/// [`SETTLE_MS`]: the reset for the changes made may be asked for.
+pub fn choices_settled() -> bool {
+    settled(CHOSEN_MS.load(Relaxed), crate::host::now_ms())
+}
+
+/// [`choices_settled`] for the last change at `chosen` ms (0: none) and the
+/// time `now`.
+fn settled(chosen: u64, now: u64) -> bool {
+    chosen == 0 || now.saturating_sub(chosen) >= SETTLE_MS
+}
+
+/// Asks for an upscaler: [`OWN`], [`DLSS`], [`FSR`] or [`DITTO`]; `None` (or
+/// any other number) for the card's default ([`defaults`]). From any thread,
+/// taken at the title's frame reset (module comment).
 pub fn ask_upscaler(which: Option<u32>) {
     let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | DITTO)).unwrap_or(DEFAULT);
-    ASKED_UPSCALER.store(which, Relaxed);
+    if ASKED_UPSCALER.swap(which, Relaxed) != which {
+        choice_made();
+    }
+}
+
+/// Which upscaler answers from the start and why that one, for the start's
+/// log, once each was readied or found [`missing`]. Another in place of the
+/// one that should answer ([`missed`]) is a warning too: the picture is not
+/// what the player takes it for.
+pub fn choice_line() -> String {
+    let (asked, vendor) = (ASKED_UPSCALER.load(Relaxed), vendor());
+    let takes = name(asked_upscaler());
+    let by = match (asked, vendor) {
+        (DEFAULT, NVIDIA) => "the default on an NVIDIA card",
+        (DEFAULT, AMD) => "the default on an AMD card",
+        (DEFAULT, INTEL) => "the default on an Intel card",
+        (DEFAULT, _) => "the default",
+        _ => "the settings' choice",
+    };
+    let Some(due) = missed(asked, vendor, ready).map(name) else {
+        return format!("{takes} answers, {by}");
+    };
+    let line = format!("{takes} answers: {due}, {by}, is not there");
+    tracing::warn!(vendor = format_args!("{vendor:#06x}"), "upscaler: {line}");
+    line
 }
 
 /// `upscaler` ([`DLSS`] or [`FSR`]) cannot answer in this run: why, for
@@ -190,7 +363,10 @@ pub(crate) fn why_missing(upscaler: u32) -> Option<&'static str> {
 /// grid: [`render_size`]); from any thread, taken at the title's frame
 /// reset.
 pub fn ask_scale(scale: f64) {
-    ASKED_SCALE.store((scale as f32).to_bits(), Relaxed);
+    let bits = (scale as f32).to_bits();
+    if ASKED_SCALE.swap(bits, Relaxed) != bits {
+        choice_made();
+    }
 }
 
 /// The title's frame reset is hooked ([`resetting`] is called from it) and
@@ -223,16 +399,12 @@ pub fn status() -> String {
         return mothercore_core::i18n::format("status.not_there", &[why]);
     }
     let mut said = Vec::new();
-    let asked = ASKED_UPSCALER.load(Relaxed);
-    if matches!(asked, DLSS | FSR | DITTO) && !ready(asked) {
-        let why = MISSING[asked as usize - 1]
-            .get()
-            .map(String::as_str)
-            .unwrap_or_else(|| mothercore_core::i18n::text("status.not_readied"));
-        said.push(mothercore_core::i18n::format("status.upscaler_missing", &[&name(asked), &why]));
+    if let Some(due) = missed(ASKED_UPSCALER.load(Relaxed), vendor(), ready) {
+        let why = why_missing(due).unwrap_or_else(|| mothercore_core::i18n::text("status.not_readied"));
+        said.push(mothercore_core::i18n::format("status.upscaler_missing", &[&name(due), &why]));
     }
     match TAKEN.load(Relaxed) {
-        taken if taken != NOT_TAKEN && taken != asked_for() => {
+        taken if taken != NOT_TAKEN && !stands(taken, asked_for()) => {
             let key = if live() { "status.waits_frame_reset" } else { "status.taken_next_start" };
             said.push(mothercore_core::i18n::text(key).to_owned());
         }
@@ -263,14 +435,15 @@ fn taken() -> u64 {
 }
 
 /// The title's render thread begins a frame: while what is asked is not
-/// what the title was answered with, its request for the frame reset is
+/// what the title was answered with, and has stood a moment
+/// ([`choices_settled`]), its request for the frame reset is
 /// raised, here and on this thread so that the frame's end finds it at its
 /// first test (module comment), and at every frame until the reset has
 /// taken it.
 pub fn render_frame_begins() {
     let request = RESET_REQUEST.load(Relaxed);
     let taken = TAKEN.load(Relaxed);
-    if request != 0 && taken != NOT_TAKEN && taken != asked_for() {
+    if request != 0 && taken != NOT_TAKEN && !stands(taken, asked_for()) && choices_settled() {
         // SAFETY: the title's global in its mapped image, a byte its own
         // code sets to 1 (`frame_reset_request`) and reads on its update
         // and render threads.
@@ -313,6 +486,7 @@ pub(crate) fn on() -> bool {
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {
     crate::slotfree::frame_reset();
+    crate::indirect::sizes_reset();
     let asked = asked_for();
     let was = TAKEN.swap(asked, Relaxed);
     if was != asked {
@@ -350,12 +524,18 @@ pub fn answers() -> bool {
 /// `height`: each side the scale taken of the output's, to the nearest
 /// line of the title's grid ([`GRID`]) that is not past the output's.
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
-    let scale = f64::from(f32::from_bits(taken() as u32));
+    let taken = taken();
+    let scale = f64::from(f32::from_bits(taken as u32));
     let side = |output: i32| {
         let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
         lines.min(output / GRID).max(1) * GRID
     };
-    (side(width), side(height))
+    let (width, height) = (side(width), side(height));
+    // (Asked while the title's own upscaler runs, it is no size the title renders at.)
+    if upscaler_of(taken) != OWN {
+        crate::indirect::renders_at(width as u32, height as u32);
+    }
+    (width, height)
 }
 
 // FidelityFX API constants (`ffx_api.h`, `ffx_upscale.h`).
@@ -2020,6 +2200,12 @@ pub unsafe extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
         let auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure_res.is_none();
+        // The title's reactive mask: the super-resolution evaluation takes
+        // it as its current-colour bias, so history is rejected where the
+        // mask says the picture is reactive (UI, transparency, particles)
+        // instead of smeared from the last frame. None when the title
+        // gives no mask.
+        let reactive_res = input_resource(list, reactive);
         let planes = [read(desc, 0x19C), read(desc, 0x1A0)];
         let fov = read(desc, 0x1A4);
 
@@ -2152,6 +2338,12 @@ pub unsafe extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u
             map.set_resource(c"Depth", depth);
             map.set_resource(c"MotionVectors", vectors);
             map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
+            // Set every evaluation, the feature's map being reused: null
+            // when the title gave no mask, so none of an earlier mask stays.
+            map.set_resource(
+                c"DLSS.Input.Bias.Current.Color.Mask",
+                reactive_res.map_or(std::ptr::null_mut(), |r| r.as_raw()),
+            );
             map.set_f32(c"Jitter.Offset.X", jitter[0]);
             map.set_f32(c"Jitter.Offset.Y", jitter[1]);
             map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });

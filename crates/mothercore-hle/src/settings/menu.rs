@@ -907,6 +907,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
             if w == When::Now {
                 "at once"
             } else {
+                mothercore_gpu::dlss::choice_made();
                 "at once, by the title's frame reset"
             }
             .to_owned()
