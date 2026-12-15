@@ -201,6 +201,7 @@ pub enum PreloadKind {
     Kerosene,
     Vise,
     Rpc,
+    Achievements,
 }
 
 pub struct Preload {
@@ -210,9 +211,11 @@ pub struct Preload {
     pub url: &'static str,
     pub sha256: &'static str,
     pub size: u64,
+    /// The download is a zip to unpack; without it, the download itself is the one file to place.
+    pub archive: bool,
 }
 
-pub const PRELOADS: [Preload; 4] = [
+pub const PRELOADS: [Preload; 5] = [
     Preload {
         kind: PreloadKind::SixM,
         name: "SixM (multiplayer)",
@@ -220,6 +223,7 @@ pub const PRELOADS: [Preload; 4] = [
         url: "https://github.com/traidy2222/sixm/releases/download/p11.197/sixm-mod-p11.zip",
         sha256: "56665340166dfb121aae83d0c6aa5d86560365139a299b8c0ae369f51537c3d7",
         size: 11_229_322,
+        archive: true,
     },
     Preload {
         kind: PreloadKind::Kerosene,
@@ -228,6 +232,7 @@ pub const PRELOADS: [Preload; 4] = [
         url: "https://github.com/ACDevkit/Kerosene/releases/download/v0.12.0-alpha/Kerosene-0.12.0-alpha-larp.zip",
         sha256: "cae30419f28cccc600ffda81b626aa2141324d5e43047840299684163c37ce50",
         size: 7_386_993,
+        archive: true,
     },
     Preload {
         kind: PreloadKind::Vise,
@@ -236,6 +241,7 @@ pub const PRELOADS: [Preload; 4] = [
         url: "https://github.com/letilav0/VISE/releases/download/v0.6.0/VISE-Runner-Bundle-0.6.0-windows-x64.zip",
         sha256: "b4ca6e45c62f8eab523cbfc78bdc386831e7e908ee271f745964c14f002515ae",
         size: 5_943_331,
+        archive: true,
     },
     Preload {
         kind: PreloadKind::Rpc,
@@ -244,6 +250,16 @@ pub const PRELOADS: [Preload; 4] = [
         url: "https://github.com/michaelpopi1/GTA-VI-Rich-Presence/releases/download/v1.0.6/gta6-discord-rpc-windows-x64.zip",
         sha256: "bb568e24b5be4afae93d3e86b1373f36fd8e248baa1a940baa4c60316bc3f0597",
         size: 8_984_721,
+        archive: true,
+    },
+    Preload {
+        kind: PreloadKind::Achievements,
+        name: "GTA VI Achievements Enhanced",
+        version: "3.0.0",
+        url: "https://github.com/AliAkczaa/gta-vi-achievements-enhanced/releases/download/v3.0.0/achievements.dll",
+        sha256: "8169c52f3a1e911077f08df61ed1c4fa711678f99329d9810eb9a0165d73dbd8",
+        size: 14_684_672,
+        archive: false,
     },
 ];
 
@@ -279,10 +295,11 @@ pub fn xinput_decision(existing_sha: Option<&str>, ours: &str) -> Xinput {
 /// Whether `kind`'s marker file is in place (installed from here, or put there by hand).
 pub fn preload_installed(kind: PreloadKind, bin: &Path, mods_dir: &Path) -> bool {
     match kind {
-        PreloadKind::SixM => mods_dir.join("sixm_host.dll").is_file(),
-        PreloadKind::Kerosene => mods_dir.join("Kerosene.asi").is_file(),
+        PreloadKind::SixM => mods_dir.join("sixm_host.dll").is_file() || mods_dir.join("sixm_host.dll.off").is_file(),
+        PreloadKind::Kerosene => mods_dir.join("Kerosene.asi").is_file() || mods_dir.join("Kerosene.asi.off").is_file(),
         PreloadKind::Vise => bin.join("vise_core.dll").is_file(),
         PreloadKind::Rpc => rpc_exe(bin).is_file(),
+        PreloadKind::Achievements => mods_dir.join("achievements.dll").is_file() || mods_dir.join("achievements.dll.off").is_file(),
     }
 }
 
@@ -324,8 +341,8 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `p`'s zip into `to`, checked against its pinned size and SHA-256 (a mismatch is removed).
-fn fetch_zip(p: &Preload, to: &Path, progress: &crate::update::Progress) -> Result<()> {
+/// `p`'s download into `to`, checked against its pinned size and SHA-256 (a mismatch is removed).
+fn fetch_pkg(p: &Preload, to: &Path, progress: &crate::update::Progress) -> Result<()> {
     let name = p.name;
     mothercore_net::download(p.url, to, |done, total| {
         if let Ok(mut g) = progress.lock() {
@@ -381,7 +398,8 @@ fn place_vicehook(from: &Path, mods_dir: &Path, lines: &mut Vec<String>) -> Resu
 
 /// Downloads `kind`, checks it, and puts its files where its own installer puts them for a
 /// Larp-family runner (`bin`: the folder of `mothercore.exe`; `mods_dir`: the mods folder).
-/// The lines say what was placed.
+/// Entry files land switched off (`.off`): nothing runs until the user turns the mod on in the
+/// Mods list. The lines say what was placed.
 pub fn install_preload(kind: PreloadKind, bin: &Path, mods_dir: &Path, progress: &crate::update::Progress) -> Result<Vec<String>> {
     let p = PRELOADS.iter().find(|p| p.kind == kind).context("unknown preloaded mod")?;
     let slug = match kind {
@@ -389,6 +407,7 @@ pub fn install_preload(kind: PreloadKind, bin: &Path, mods_dir: &Path, progress:
         PreloadKind::Kerosene => "kerosene",
         PreloadKind::Vise => "vise",
         PreloadKind::Rpc => "rpc",
+        PreloadKind::Achievements => "achievements",
     };
     if let Ok(mut g) = progress.lock() {
         *g = format!("{} {}: downloading", p.name, p.version);
@@ -400,26 +419,31 @@ pub fn install_preload(kind: PreloadKind, bin: &Path, mods_dir: &Path, progress:
         let _ = std::fs::remove_dir_all(&temp);
         lines
     };
-    let zip = temp.join("pkg.zip");
-    if let Err(e) = fetch_zip(p, &zip, progress) {
+    let pkg = temp.join("pkg.dat");
+    if let Err(e) = fetch_pkg(p, &pkg, progress) {
         return finish(Err(e));
     }
-    let x = temp.join("x");
-    if let Err(e) = mothercore_net::unzip(&zip, &x, &[]) {
-        return finish(Err(e));
-    }
+    let x = if p.archive {
+        let x = temp.join("x");
+        if let Err(e) = mothercore_net::unzip(&pkg, &x, &[]) {
+            return finish(Err(e));
+        }
+        x
+    } else {
+        temp.clone()
+    };
     let mut lines: Vec<String> = Vec::new();
     let placed = (|| -> Result<()> {
         match kind {
             PreloadKind::SixM => {
-                copy_file(&x.join("sixm.dll"), &mods_dir.join("sixm.dll"))?;
-                copy_file(&x.join("sixm_host.dll"), &mods_dir.join("sixm_host.dll"))?;
-                lines.push(format!("sixm.dll and sixm_host.dll in {}", mods_dir.display()));
+                copy_file(&x.join("sixm.dll"), &mods_dir.join("sixm.dll.off"))?;
+                copy_file(&x.join("sixm_host.dll"), &mods_dir.join("sixm_host.dll.off"))?;
+                lines.push(format!("sixm.dll and sixm_host.dll in {} (off: turn them on in the Mods list below)", mods_dir.display()));
             }
             PreloadKind::Kerosene => {
                 place_xinput(bin, &x.join("bin").join("xinput1_4.dll"), KEROSENE_XINPUT_SHA, &mut lines)?;
                 place_vicehook(&x.join("mods").join("ViceHook.dll"), mods_dir, &mut lines)?;
-                copy_file(&x.join("mods").join("Kerosene.asi"), &mods_dir.join("Kerosene.asi"))?;
+                copy_file(&x.join("mods").join("Kerosene.asi"), &mods_dir.join("Kerosene.asi.off"))?;
                 copy_tree(&x.join("mods").join("Kerosene"), &mods_dir.join("Kerosene"))?;
                 if bin.join("SDL3.dll").is_file() {
                     lines.push("SDL3.dll already beside the game: kept".into());
@@ -427,7 +451,7 @@ pub fn install_preload(kind: PreloadKind, bin: &Path, mods_dir: &Path, progress:
                     copy_file(&x.join("sdl3").join("SDL3.dll"), &bin.join("SDL3.dll"))?;
                     lines.push(format!("SDL3.dll in {}", bin.display()));
                 }
-                lines.push(format!("Kerosene {} in {}", p.version, mods_dir.display()));
+                lines.push(format!("Kerosene {} in {} (menu off: turn Kerosene on in the Mods list below)", p.version, mods_dir.display()));
             }
             PreloadKind::Vise => {
                 let root = x.join("VISE-Runner-Bundle-0.6.0-windows-x64");
@@ -452,6 +476,10 @@ pub fn install_preload(kind: PreloadKind, bin: &Path, mods_dir: &Path, progress:
                     lines.push("No VISE scripts folder beside the game: the bridge runs in fallback mode (saves + play.log)".into());
                 }
                 lines.push(format!("{} {} in {}", p.name, p.version, rpc.display()));
+            }
+            PreloadKind::Achievements => {
+                copy_file(&x.join("pkg.dat"), &mods_dir.join("achievements.dll.off"))?;
+                lines.push(format!("achievements.dll in {} (off: turn it on in the Mods list below)", mods_dir.display()));
             }
         }
         Ok(())
@@ -565,11 +593,11 @@ mod tests {
     fn a_preloaded_mod_is_installed_when_its_marker_is_there() {
         let d = scratch("preload");
         let (bin, mods_dir) = (d.join("bin"), d.join("mods"));
-        for k in [PreloadKind::SixM, PreloadKind::Kerosene, PreloadKind::Vise, PreloadKind::Rpc] {
+        for k in [PreloadKind::SixM, PreloadKind::Kerosene, PreloadKind::Vise, PreloadKind::Rpc, PreloadKind::Achievements] {
             assert!(!preload_installed(k, &bin, &mods_dir), "{k:?}");
         }
         std::fs::create_dir_all(&mods_dir).unwrap();
-        std::fs::write(mods_dir.join("sixm_host.dll"), b"x").unwrap();
+        std::fs::write(mods_dir.join("sixm_host.dll.off"), b"x").unwrap();
         std::fs::create_dir_all(bin.join("rpc")).unwrap();
         std::fs::write(rpc_exe(&bin), b"x").unwrap();
         assert!(preload_installed(PreloadKind::SixM, &bin, &mods_dir));
