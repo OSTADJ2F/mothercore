@@ -60,8 +60,12 @@ pub fn escape(text: &str) -> String {
 pub fn report_url(crash: &Crash, version: &str, gpu: &str, vram_gb: f64, ram_gb: f64, when: &str, zip: Option<&Path>) -> String {
     let mut what = crash.what.clone();
     let stripped = what.trim_start();
-    if stripped.len() >= 11 && stripped[..11].eq_ignore_ascii_case("mothercore:") {
-        what = stripped[11..].trim_start().to_owned();
+    // `split_at_checked`: the line may be in the player's Windows language (an OS error text), and a
+    // letter across its 11th byte would make `stripped[..11]` panic.
+    if let Some((prefix, rest)) = stripped.split_at_checked(11)
+        && prefix.eq_ignore_ascii_case("mothercore:")
+    {
+        what = rest.trim_start().to_owned();
     }
     let title: String = format!("Crash: {what}").chars().take(120).collect();
     let zip_name = zip.and_then(|z| z.file_name()).map_or_else(|| "from the logs folder".to_owned(), |n| n.to_string_lossy().into_owned());
@@ -222,5 +226,19 @@ mod tests {
         assert!(url.contains("%2A%2AGPU%2A%2A%20AMD%20Radeon%20RX%207800%20XT%20%2816%20GB%29"));
         assert!(url.contains("mothercore-logs-1.zip"));
         assert_eq!(escape("a b~é"), "a%20b~%C3%A9");
+    }
+
+    #[test]
+    fn a_crash_in_the_players_language_has_a_report_too() {
+        // The 11th byte of each is inside a letter: cut there, they would panic.
+        for what in ["Ошибка: устройство отключено (0x887A0005)", "显卡驱动已停止响应 (0x887A0006)", "mothercoré: x"] {
+            let c = Crash { when: 0, what: what.into() };
+            let url = report_url(&c, "0.3.1", "NVIDIA GeForce RTX 4070", 12.0, 32.0, "15/12/2026 12:00", None);
+            assert!(url.starts_with("https://github.com/motherforge/mothercore/issues/new?title=Crash%3A%20"), "{what}: {url}");
+            assert!(url.contains(&escape(what)), "{what}");
+        }
+        // The program's own prefix still comes off the title, and only that.
+        let c = Crash { when: 0, what: "  MotherCore: host GPU failure".into() };
+        assert!(report_url(&c, "0.3.1", "x", 1.0, 1.0, "w", None).contains("title=Crash%3A%20host%20GPU%20failure&"));
     }
 }
