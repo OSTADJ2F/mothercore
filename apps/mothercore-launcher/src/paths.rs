@@ -497,6 +497,17 @@ mod tests {
     }
 
     #[test]
+    fn the_version_file_of_a_release_folder_is_the_workspaces_version() {
+        // `tools/package.ps1` copies `VERSION` into the release folder: the launcher shows it and
+        // checks for updates by it (`Root::at`), and an update refuses a zip whose `VERSION` is not
+        // its release's. Left at an old number (it was 0.2.3 at v0.3.0 and v0.3.1), the folder
+        // shows that number and goes on offering the release it is, which it then cannot install.
+        let text = include_str!("../../../VERSION");
+        assert_eq!(text.lines().next().map(str::trim), Some(env!("CARGO_PKG_VERSION")), "VERSION (the first line) and the workspace's version in Cargo.toml");
+        assert!(crate::update::order_of(text.lines().next().unwrap_or_default()).is_some());
+    }
+
+    #[test]
     fn the_game_folder_states() {
         let dir = std::env::temp_dir().join(format!("mothercore-launcher-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
