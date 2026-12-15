@@ -157,6 +157,13 @@ pub fn text(lang: Lang, key: &str) -> &'static str {
         .unwrap_or_else(|| Box::leak(key.to_owned().into_boxed_str()))
 }
 
+/// The text of `key` in `lang` itself, never English's: `None` where that language has none. For a
+/// note's longer part (`<key>_more`), which a language shows only once it has its own words for
+/// it: a language without it keeps its whole note, not English words in its place.
+pub fn text_in(lang: Lang, key: &str) -> Option<&'static str> {
+    table(lang).get(key).copied()
+}
+
 /// `template` with `{n}` (and `{n:...}`) replaced by `args[n]`, already formatted by the caller.
 pub fn fmt(template: &str, args: &[&str]) -> String {
     let mut out = String::with_capacity(template.len() + 32);
@@ -231,5 +238,23 @@ mod tests {
     fn arguments_take_their_places() {
         assert_eq!(fmt("a {0} b {1:N0} c {2}", &["x", "12"]), "a x b 12 c {2}");
         assert_eq!(text(Lang::En, "no_such_key"), "no_such_key");
+    }
+
+    #[test]
+    fn a_text_of_a_language_is_never_the_english_one() {
+        assert_eq!(text_in(Lang::En, "play"), Some("PLAY"));
+        assert_eq!(text_in(Lang::En, "no_such_key"), None);
+        // A longer part of a note that only English has: none in German, whose note stays whole,
+        // and no English words in it.
+        assert_eq!(text_in(Lang::De, "ultra_note_more"), None);
+        assert!(text_in(Lang::En, "ultra_note_more").is_some());
+        assert!(text_in(Lang::De, "vsync_note_more").is_some_and(|more| more.starts_with("Aus ist besser")));
+        // Every longer part has the shorter note it goes with, in every language that has the part.
+        for lang in Lang::ALL {
+            for (k, _) in table(lang).iter().filter(|(k, _)| k.ends_with("_more")) {
+                let note = k.trim_end_matches("_more");
+                assert!(table(lang).contains_key(note), "{}: {k} has no {note}", lang.code());
+            }
+        }
     }
 }

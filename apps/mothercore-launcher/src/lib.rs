@@ -32,7 +32,7 @@ pub fn run_launcher(args: &[String]) -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1080.0, 760.0])
+            .with_inner_size([1080.0, first_height(screen_height())])
             .with_min_inner_size([840.0, 580.0])
             .with_title("Mothercore Launcher")
             .with_icon(std::sync::Arc::new(ui::window_icon())),
@@ -49,6 +49,31 @@ pub fn run_launcher(args: &[String]) -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// The window's first height in points: 840 where the screen has the room for it with the title
+/// bar and the taskbar (the window is centred by its inner height, so it needs about 160 points of
+/// the screen's besides its own), else the 760 it began with. A screen that is not known gets 760.
+fn first_height(screen_h: f32) -> f32 {
+    if screen_h >= 1000.0 { 840.0 } else { 760.0 }
+}
+
+/// The primary screen's height in points (pixels at 96 DPI): its pixels taken back by the screen's
+/// scale, whether or not Windows scales this process's coordinates for it. 0 where Windows gives none.
+fn screen_height() -> f32 {
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, LOGPIXELSY, ReleaseDC};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CYSCREEN};
+    // SAFETY: plain queries: the screen's height, and the DPI of the screen's own device context
+    // (taken and given back here).
+    unsafe {
+        let pixels = GetSystemMetrics(SM_CYSCREEN);
+        let dc = GetDC(std::ptr::null_mut());
+        let dpi = if dc.is_null() { 96 } else { GetDeviceCaps(dc, LOGPIXELSY as i32) };
+        if !dc.is_null() {
+            ReleaseDC(std::ptr::null_mut(), dc);
+        }
+        if pixels > 0 && dpi > 0 { pixels as f32 * 96.0 / dpi as f32 } else { 0.0 }
+    }
 }
 
 /// Entrypoint when embedded inside `mothercore.exe` and double-clicked with no arguments:
@@ -170,4 +195,24 @@ fn get_deps(root: &paths::Root) -> i32 {
         }
     }
     i32::from(failed > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_height;
+
+    #[test]
+    fn the_window_is_taller_only_where_the_screen_has_the_room() {
+        // Not known, a 1080p screen at 125 % (864 points) and a 1440p one at 150 % (960): as it was.
+        assert_eq!(first_height(0.0), 760.0);
+        assert_eq!(first_height(864.0), 760.0);
+        assert_eq!(first_height(960.0), 760.0);
+        // 1080p at 100 %, 1440p and more: taller, with the room left for the title bar and the taskbar.
+        assert_eq!(first_height(1080.0), 840.0);
+        assert_eq!(first_height(1440.0), 840.0);
+        // The room it needs: centred by its inner height, 31 points of title bar, 48 of taskbar.
+        for screen in [1000.0_f32, 1080.0, 1440.0] {
+            assert!((screen - 840.0) / 2.0 + 840.0 + 31.0 <= screen - 48.0, "{screen}");
+        }
+    }
 }

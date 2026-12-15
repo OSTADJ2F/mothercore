@@ -23,6 +23,24 @@ pub const CORAL_DOWN: Color32 = Color32::from_rgb(206, 82, 68);
 pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
 pub const GLASS_BG: Color32 = Color32::from_rgb(17, 26, 39);
 pub const GLASS_BORDER: Color32 = Color32::from_rgb(36, 54, 74);
+/// The neutral of a badge that is information, not a state (the green and cyan ones are states).
+pub const SLATE: Color32 = Color32::from_rgb(170, 190, 212);
+
+/// `s` cut to fit `max_w` in `font`, with an ellipsis where it was cut.
+pub fn fit_text(ui: &egui::Ui, s: &str, font: &FontId, max_w: f32) -> String {
+    let width = |t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE).size().x);
+    if width(s) <= max_w {
+        return s.to_owned();
+    }
+    let mut kept: Vec<char> = s.chars().collect();
+    while kept.pop().is_some() {
+        let cut = format!("{}…", kept.iter().collect::<String>().trim_end());
+        if width(&cut) <= max_w {
+            return cut;
+        }
+    }
+    "…".to_owned()
+}
 
 /// Embedded 32x32 Mothercore logo for the native window icon.
 pub fn window_icon() -> egui::IconData {
@@ -229,23 +247,26 @@ pub fn paint_play_button(
 pub enum HeroAction {
     None,
     Play,
-    GoDisplay,
-    GoQuality,
-    GoMods,
-    GoTools,
+    /// The note beside PLAY, which says what setup lacks, was clicked: it leads to the fix.
+    Fix,
+}
+
+/// What the hero shows of PLAY (kept in step with the footer's PLAY by the caller).
+pub struct HeroPlay<'a> {
+    pub label: &'a str,
+    /// The line under the label: "LAUNCH GAME", or "SETUP REQUIRED" while PLAY is off.
+    pub sub: &'a str,
+    pub ending: bool,
+    pub enabled: bool,
+    /// PLAY's tooltip: why it is off, or what it does.
+    pub tip: &'a str,
+    /// What setup lacks, shown beside PLAY as a note that leads to the fix; `None`: nothing.
+    pub missing: Option<&'a str>,
+    pub missing_tip: &'a str,
 }
 
 /// Draws the clean, aligned Mothercore Hero Banner at the top of the Game page.
-pub fn paint_hero_banner(
-    ui: &mut egui::Ui,
-    tex: &Textures,
-    version: &str,
-    hw_line: &str,
-    play_label: &str,
-    ending: bool,
-    can_play: bool,
-    t: f64,
-) -> HeroAction {
+pub fn paint_hero_banner(ui: &mut egui::Ui, tex: &Textures, version: &str, hw_line: &str, play: &HeroPlay, t: f64) -> HeroAction {
     let width = ui.available_width().max(360.0);
     let height = 224.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -359,43 +380,41 @@ pub fn paint_hero_banner(
     let btn_h = 42.0;
     let btn_y = rect.bottom() - 20.0 - btn_h;
     let play_rect = Rect::from_min_size(pos2(left_x, btn_y), vec2(172.0, btn_h));
-    let sub = if ending { "STOP PROCESS" } else { "LAUNCH GAME" };
-    if paint_play_button(ui, play_rect, play_label, Some(sub), ending, can_play, t, "hero_play").clicked() {
+    if paint_play_button(ui, play_rect, play.label, Some(play.sub), play.ending, play.enabled, t, "hero_play").on_hover_text(play.tip).clicked() {
         action = HeroAction::Play;
     }
 
-    let mut pill_x = play_rect.right() + 10.0;
-    let pill_font = FontId::new(12.0, FontFamily::Name("semibold".into()));
-    for (label, target) in [
-        ("Display", HeroAction::GoDisplay),
-        ("Quality", HeroAction::GoQuality),
-        ("Mods", HeroAction::GoMods),
-        ("Tools", HeroAction::GoTools),
-    ] {
-        let pw = (ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), pill_font.clone(), Color32::WHITE).size().x) + 28.0).max(78.0);
-        if pill_x + pw > rect.right() - 20.0 {
-            break;
-        }
-        let r = Rect::from_min_size(pos2(pill_x, btn_y), vec2(pw, btn_h));
-        let resp = ui.interact(r, ui.scope_id().with(("hero_pill", label)), Sense::click());
-        let bg = if resp.hovered() {
-            Color32::from_rgba_unmultiplied(28, 44, 64, 230)
-        } else {
-            Color32::from_rgba_unmultiplied(15, 24, 37, 205)
-        };
-        let stroke = if resp.hovered() { CYAN } else { GLASS_BORDER };
+    // What setup lacks, as a note beside PLAY that leads to the fix. It takes the place of the
+    // links to Display, Quality, Mods and Tools, which the pages on the left already are.
+    if let Some(missing) = play.missing {
+        let font = FontId::new(12.0, FontFamily::Name("semibold".into()));
+        let note_x = play_rect.right() + 14.0;
+        let text = fit_text(ui, missing, &font, (rect.right() - 20.0 - note_x - 54.0).max(60.0));
+        let tw = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x);
+        let r = Rect::from_min_size(pos2(note_x, btn_y + (btn_h - 32.0) * 0.5), vec2(tw + 54.0, 32.0));
+        let resp = ui.interact(r, ui.scope_id().with("hero_fix"), Sense::click()).on_hover_text(play.missing_tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hover = resp.hovered();
         let p = ui.painter();
+        let bg = if hover { Color32::from_rgba_unmultiplied(28, 44, 64, 235) } else { Color32::from_rgba_unmultiplied(15, 24, 37, 215) };
         p.rect_filled(r, CornerRadius::same(6), bg);
-        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, stroke), StrokeKind::Inside);
-        p.text(r.center(), Align2::CENTER_CENTER, label, pill_font.clone(), Color32::from_rgb(226, 238, 248));
+        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, if hover { CORAL } else { Color32::from_rgba_unmultiplied(242, 108, 91, 130) }), StrokeKind::Inside);
+        p.circle_filled(pos2(r.left() + 14.0, r.center().y), 3.5, CORAL);
+        p.text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, text, font, Color32::from_rgb(226, 238, 248));
+        paint_chevron(p, pos2(r.right() - 16.0, r.center().y), Color32::from_rgb(226, 238, 248));
         if resp.clicked() {
-            action = target;
+            action = HeroAction::Fix;
         }
-        pill_x += pw + 8.0;
     }
 
     ui.add_space(10.0);
     action
+}
+
+/// A small right-pointing chevron (drawn, not a glyph: no font need have it) at `center`.
+pub fn paint_chevron(p: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.6, color);
+    p.line_segment([pos2(center.x - 2.5, center.y - 4.5), pos2(center.x + 2.0, center.y)], stroke);
+    p.line_segment([pos2(center.x + 2.0, center.y), pos2(center.x - 2.5, center.y + 4.5)], stroke);
 }
 
 /// Draws the cleanly aligned two-column Engine + Hardware Telemetry strip beneath the hero.
@@ -450,7 +469,8 @@ pub fn paint_highlight_strip(
     let badges = [
         ("DX12.X", EMERALD),
         (if dlss_ready { "DLSS / RT" } else { "FSR / RT" }, CYAN),
-        ("F9 HUD · F10 MENU", CORAL),
+        // Neutral: the coral of a badge beside the blue and green ones read as an error.
+        ("F9 HUD · F10 MENU", SLATE),
     ];
     let mut bx = rx;
     for (label, col) in badges {

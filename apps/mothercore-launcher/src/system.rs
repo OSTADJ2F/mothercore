@@ -225,6 +225,13 @@ pub fn rtx_series(gpu: &str) -> Option<u32> {
     })
 }
 
+/// Whether `gpu` is an AMD card by its name (AMD or Radeon): the cards that can run FSR 4, the
+/// newest FSR; on any other card the newest is FSR 3.1.
+pub fn is_amd(gpu: &str) -> bool {
+    let g = gpu.to_ascii_uppercase();
+    g.contains("AMD") || g.contains("RADEON")
+}
+
 /// The size of the monitor the game is shown on (`monitor`: `primary` or a device name, as
 /// [`displays`] lists them) as an output size the game takes (`<w>x<h>`, even sides, from
 /// 1280x720 to 7680x4320: the layer's own bounds), or `None`: the launcher's "the monitor's own".
@@ -439,6 +446,18 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
     out
 }
 
+/// The upscaler a first start begins with where DLSS is at hand: the suggestion's DLSS mode on an
+/// RTX card whose DLSS DLL is here, in place of `current`, the default made for every card (FSR
+/// native). `None` where the choice stays as it is: no NVIDIA card, no DLSS DLL, a card the
+/// suggestion keeps on FSR (a GTX has no DLSS), or a `current` other than that default (a choice
+/// saved before, or one made in F10).
+pub fn first_upscaler(hw: &Hardware, has_nvidia: bool, has_dlss: bool, current: &str) -> Option<String> {
+    if !has_nvidia || !has_dlss || current != crate::settings::Settings::default().get("upscaler") {
+        return None;
+    }
+    recommendation(hw).into_iter().find(|(key, want)| *key == "upscaler" && want.starts_with("dlss ")).map(|(_, want)| want)
+}
+
 /// A number as .NET's `N0` gives it in `lang`: rounded, thousands by `,` (English) or `.`.
 pub fn n0(value: f64, lang: Lang) -> String {
     let sep = lang.thousands();
@@ -647,6 +666,31 @@ mod tests {
         // 12 GB: Series X, the card's own texture detail, more texture upgrades, frame
         // generation left as chosen.
         assert_eq!(r.iter().map(|x| x.1.as_str()).skip(3).collect::<Vec<_>>(), ["full", "series-x", "default", "20"]);
+    }
+
+    #[test]
+    fn amd_cards_are_known_by_name() {
+        assert!(is_amd("AMD Radeon RX 7800 XT"));
+        assert!(is_amd("Radeon(TM) Graphics"));
+        assert!(!is_amd("NVIDIA GeForce RTX 4070"));
+        assert!(!is_amd("Intel(R) Arc(TM) A770 Graphics"));
+        assert!(!is_amd("?"));
+    }
+
+    #[test]
+    fn a_first_start_on_an_rtx_card_with_dlss_begins_on_dlss() {
+        let rtx = hw("NVIDIA GeForce RTX 5070", 12.0, 2560, 1440, 240);
+        assert_eq!(first_upscaler(&rtx, true, true, "fsr native"), Some("dlss quality".to_owned()));
+        // No DLSS DLL, no NVIDIA card, a choice made before: the upscaler stays as it is.
+        assert_eq!(first_upscaler(&rtx, true, false, "fsr native"), None);
+        assert_eq!(first_upscaler(&rtx, false, true, "fsr native"), None);
+        assert_eq!(first_upscaler(&rtx, true, true, "fsr balanced"), None);
+        assert_eq!(first_upscaler(&rtx, true, true, "dlss performance"), None);
+        assert_eq!(first_upscaler(&rtx, true, true, "game taa"), None);
+        // A GTX card has no DLSS: the suggestion stays on FSR there.
+        let gtx = hw("NVIDIA GeForce GTX 1660", 6.0, 1920, 1080, 60);
+        assert_eq!(first_upscaler(&gtx, true, true, "fsr native"), None);
+        assert_eq!(first_upscaler(&hw("AMD Radeon RX 7800 XT", 16.0, 2560, 1440, 60), false, true, "fsr native"), None);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontFamily, FontI
 use crate::paths::{self, Ask, GameExe, Kind, Root};
 use crate::settings::Settings;
 use crate::system::{self, Hardware, RES_SIZES};
-use crate::texts::{Lang, fmt, text};
+use crate::texts::{Lang, fmt, text, text_in};
 use crate::update::{self, Progress, Release};
 use crate::{deps, mods, optiscaler, options, play, services};
 
@@ -45,8 +45,9 @@ mod ui_colors {
     pub const BAD: Color32 = Color32::from_rgb(242, 92, 92);
     pub const NAV_HOVER: Color32 = Color32::from_rgb(19, 30, 46);
     pub const NAV_SEL: Color32 = Color32::from_rgb(23, 37, 55);
-    pub const NAV_TEXT: Color32 = Color32::from_rgb(174, 194, 214);
-    pub const NAV_HINT: Color32 = Color32::from_rgb(84, 108, 134);
+    pub const NAV_TEXT: Color32 = Color32::from_rgb(204, 219, 234);
+    pub const NAV_ICON: Color32 = Color32::from_rgb(176, 196, 216);
+    pub const NAV_HINT: Color32 = Color32::from_rgb(124, 148, 174);
     pub const BANNER_TEXT: Color32 = Color32::from_rgb(208, 224, 240);
     pub const KEYCAP: Color32 = Color32::from_rgb(64, 90, 118);
 }
@@ -164,6 +165,17 @@ pub fn style(ctx: &egui::Context) {
         s.text_styles.insert(egui::TextStyle::Body, body());
         s.text_styles.insert(egui::TextStyle::Button, body());
         s.text_styles.insert(egui::TextStyle::Small, small());
+        // Scroll bars that stay in sight (a bar beside the page, not one that hides until the
+        // mouse is over it), and a fade that takes the text to the page's colour at the edge it
+        // runs past, so that it is never cut silently (egui's own fade is half as strong and half
+        // as deep). The handle is drawn in the widgets' text colour: in the fields' own it would
+        // be lost on the bar's track, which is the fields' colour too.
+        s.spacing.scroll = egui::style::ScrollStyle {
+            foreground_color: true,
+            bar_width: 8.0,
+            fade: egui::style::ScrollFadeStyle { strength: 1.0, size: 40.0 },
+            ..egui::style::ScrollStyle::solid()
+        };
     });
 }
 
@@ -262,11 +274,42 @@ struct Dialog {
     no: Then,
 }
 
+/// What setup lacks before the game can start, the first of these in the order PLAY meets them
+/// (the layer, the game's file, the Agility SDK).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Missing {
+    /// `mothercore.exe` is not found.
+    Layer,
+    /// The game folder: none chosen, or no usable game file in it.
+    Game(GameExe),
+    /// `bin\D3D12` has no D3D12Core.dll.
+    Agility,
+}
+
+/// Where the Game page goes on a click on what setup lacks (the header's pill, the note beside
+/// the hero's PLAY).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Goto {
+    /// The game folder's field: scrolled to, with the cursor in it.
+    GameFolder,
+    /// The Status list, where the layer and the Agility SDK are (and Get it).
+    Status,
+}
+
 pub struct App {
     root: Root,
     lang: Lang,
     s: Settings,
     saved: Settings,
+    /// What setup lacks, read once a frame (the header, the PLAY buttons and Enter go by it).
+    setup: Option<Missing>,
+    /// Where the Game page is to go next, once drawn.
+    goto: Option<Goto>,
+    /// A first start on an NVIDIA card still waits for its DLSS upscaler default (DLSS or the
+    /// card's suggestion may not be here yet: the first start offers to download them).
+    nv_default_pending: bool,
+    /// The frame-rate cap's field is shown even when the cap is one of the chips (Custom clicked).
+    rate_custom: bool,
     has_nvidia: bool,
     has_intel_mfg: bool,
     hw: Option<Hardware>,
@@ -342,11 +385,16 @@ impl App {
             let _ = tx.send(system::hardware(layer.as_ref()));
         });
         let check = if !root.packaged { Check::Dev } else { Check::Idle };
+        let has_nvidia = system::has_nvidia();
         let mut app = App {
             saved: s.clone(),
             s,
             lang,
-            has_nvidia: system::has_nvidia(),
+            setup: None,
+            goto: None,
+            nv_default_pending: first_open && has_nvidia,
+            rate_custom: false,
+            has_nvidia,
             has_intel_mfg: system::has_intel_mfg(),
             hw: None,
             hw_rx: Some(rx),
@@ -565,9 +613,78 @@ impl App {
         paths::game_exe(self.s.get("game_dir"))
     }
 
-    fn ok(&self) -> bool {
+    /// The first thing setup lacks before the game can start, or `None`: the layer, then the game's
+    /// file, then the Agility SDK (the order PLAY's own checks meet them in).
+    fn missing(&self) -> Option<Missing> {
         let layer = self.root.layer.as_ref();
-        layer.is_some() && play::has_agility(layer) && self.game_state() == GameExe::Ok
+        if layer.is_none() {
+            return Some(Missing::Layer);
+        }
+        match self.game_state() {
+            GameExe::Ok => {}
+            other => return Some(Missing::Game(other)),
+        }
+        (!play::has_agility(layer)).then_some(Missing::Agility)
+    }
+
+    /// What setup lacks, as the Status list says it ("Game folder: not chosen").
+    fn missing_text(&self, m: Missing) -> String {
+        let (item, state) = match m {
+            Missing::Layer => ("st_layer", self.t("not_found").to_owned()),
+            Missing::Agility => ("st_agility", self.t("agility_missing").to_owned()),
+            Missing::Game(GameExe::Empty(n)) => ("st_game", fmt(self.t("game_empty"), &[&paths::format_bytes(n)])),
+            Missing::Game(GameExe::Cloud) => ("st_game", self.t("game_cloud").to_owned()),
+            Missing::Game(_) => ("st_game", self.t(if self.s.get("game_dir").trim().is_empty() { "game_none" } else { "game_wrong" }).to_owned()),
+        };
+        format!("{}: {state}", self.t(item))
+    }
+
+    /// Whether PLAY takes a click (END GAME, while the game runs): the layer is here, no download
+    /// is going on and, to start a game, setup lacks nothing. Enter goes by the same.
+    fn play_ready(&self) -> bool {
+        self.root.layer.is_some() && self.task.is_none() && (!self.running.1.is_empty() || self.setup.is_none())
+    }
+
+    /// PLAY's tooltip: what END GAME does, why PLAY is off, or what PLAY does.
+    fn play_tip(&self) -> String {
+        if !self.running.1.is_empty() {
+            self.t("end_game_tip").to_owned()
+        } else if let Some(m) = self.setup {
+            fmt(self.t("play_blocked"), &[&self.missing_text(m)])
+        } else {
+            self.t("play_tip").to_owned()
+        }
+    }
+
+    /// What setup lacks, taken to its fix: the Game page, scrolled to the game folder's field, or
+    /// to the Status list for the rest.
+    fn fix_setup(&mut self) {
+        self.page = 0;
+        self.goto = Some(match self.setup {
+            Some(Missing::Game(_)) => Goto::GameFolder,
+            _ => Goto::Status,
+        });
+    }
+
+    /// The longer part of a note (`<note>_more`) in the language, shown behind "Why?": empty where
+    /// the language has none, so that its note is whole.
+    fn more(&self, note: &str) -> &'static str {
+        if note.is_empty() { "" } else { text_in(self.lang, &format!("{note}_more")).unwrap_or("") }
+    }
+
+    /// A first start on an NVIDIA card that has DLSS: the upscaler begins as the suggestion's DLSS
+    /// mode, not FSR native (the default made for every card). Tried when the card has been read
+    /// and when downloads end (the DLSS DLL may be what it waited for); done once, and never over a
+    /// choice already made ([`system::first_upscaler`]).
+    fn nvidia_default(&mut self) {
+        if !self.nv_default_pending {
+            return;
+        }
+        let Some(hw) = &self.hw else { return };
+        if let Some(upscaler) = system::first_upscaler(hw, self.has_nvidia, play::has_dlss(self.root.layer.as_ref()), self.s.get("upscaler")) {
+            self.s.set("upscaler", upscaler);
+            self.nv_default_pending = false;
+        }
     }
 
     fn start_check(&mut self) {
@@ -1138,6 +1255,7 @@ impl App {
         {
             self.hw = Some(hw);
             self.hw_rx = None;
+            self.nvidia_default();
             if self.reco_pending_first {
                 self.reco_pending_first = false;
                 self.s.set("reco_version", system::RECO_VERSION);
@@ -1188,6 +1306,7 @@ impl App {
                     }
                 }
                 (Some(Work::Deps(_)), Ok(lines)) => {
+                    self.nvidia_default();
                     self.say(fmt(self.t("m_deps_done"), &[&lines.join("
 ")]), Kind::Info);
                 }
@@ -1301,6 +1420,12 @@ fn head(ui: &mut egui::Ui, s: &str, first: bool) {
 
 /// A card: the title and its note on the left, the control on the right.
 fn card(ui: &mut egui::Ui, title: &str, note: &str, enabled: bool, control: impl FnOnce(&mut egui::Ui)) {
+    card_why(ui, title, note, "", "", enabled, control);
+}
+
+/// A card whose note is long: `note` (its first sentence) always shown, and `more` (the rest,
+/// where the language has it: [`App::more`]) behind `why`, a link that opens it.
+fn card_why(ui: &mut egui::Ui, title: &str, note: &str, more: &str, why: &str, enabled: bool, control: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(c::CARD)
         .stroke(Stroke::new(1.0, c::CARD_LINE))
@@ -1316,6 +1441,9 @@ fn card(ui: &mut egui::Ui, title: &str, note: &str, enabled: bool, control: impl
                         if !note.is_empty() {
                             ui.add(egui::Label::new(RichText::new(note).font(desc()).color(c::SUB)).wrap());
                         }
+                        if !more.is_empty() {
+                            why_link(ui, title, why, more);
+                        }
                     });
                 },
                 |ui| {
@@ -1324,6 +1452,28 @@ fn card(ui: &mut egui::Ui, title: &str, note: &str, enabled: bool, control: impl
             );
         });
     ui.add_space(5.0);
+}
+
+/// "Why?" under a short note: a click opens the rest of what the note said, and closes it again.
+fn why_link(ui: &mut egui::Ui, title: &str, why: &str, more: &str) {
+    let id = egui::Id::unique(("why", title));
+    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let tw = ui.fonts_mut(|f| f.layout_no_wrap(why.to_owned(), desc(), c::CYAN).size().x);
+    let (rect, resp) = ui.allocate_exact_size(vec2(tw + 22.0, 22.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let color = if resp.hovered() { c::CYAN_HOVER } else if open { c::SUB } else { c::CYAN };
+    paint_text(ui, pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, why, desc(), color);
+    // A chevron after the words: down to open, up to close.
+    let (cx, cy, dy) = (rect.left() + tw + 11.0, rect.center().y, if open { 2.0 } else { -2.0 });
+    let stroke = Stroke::new(1.5, color);
+    ui.painter().line_segment([pos2(cx - 4.0, cy + dy), pos2(cx, cy - dy)], stroke);
+    ui.painter().line_segment([pos2(cx, cy - dy), pos2(cx + 4.0, cy + dy)], stroke);
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(id, !open));
+    }
+    if open {
+        ui.add(egui::Label::new(RichText::new(more).font(desc()).color(c::SUB)).wrap());
+    }
 }
 
 /// An on/off switch (42 x 22) with "On"/"Off" beside it; true when it changed.
@@ -1412,6 +1562,17 @@ fn button(ui: &mut egui::Ui, s: &str, primary: bool, min_width: f32, height: f32
     r
 }
 
+/// One of a few choices as a small button: the one chosen outlined in the accent, as the Quality
+/// page's presets are.
+fn chip(ui: &mut egui::Ui, s: &str, selected: bool, min_width: f32, height: f32) -> egui::Response {
+    let b = egui::Button::new(RichText::new(s).font(body()).color(if selected { c::TEXT } else { c::SUB }))
+        .fill(c::FIELD)
+        .stroke(Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { c::ACCENT } else { c::FIELD_LINE }))
+        .corner_radius(CornerRadius::same(5))
+        .min_size(vec2(min_width, height));
+    ui.add(b)
+}
+
 /// An information bar (`warn`: the warning's colour and glyph).
 fn banner(ui: &mut egui::Ui, s: &str, warn: bool) {
     egui::Frame::new().fill(c::CARD).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin { left: 44, right: 16, top: 11, bottom: 11 }).show(ui, |ui| {
@@ -1430,7 +1591,7 @@ impl App {
     fn toggle_card(&mut self, ui: &mut egui::Ui, key: &str, title: &str, note: &str, enabled: bool) {
         let (on, off) = (self.t("on"), self.t("off"));
         let mut v = self.s.on(key);
-        card(ui, self.t(title), if note.is_empty() { "" } else { self.t(note) }, enabled, |ui| {
+        card_why(ui, self.t(title), if note.is_empty() { "" } else { self.t(note) }, self.more(note), self.t("why"), enabled, |ui| {
             if toggle(ui, &mut v, on, off) {}
         });
         self.s.set(key, if v { "on" } else { "off" });
@@ -1440,7 +1601,7 @@ impl App {
         let (values, labels) = self.choices(key);
         let mut cur = self.s.get(key).to_owned();
         let mut changed = false;
-        card(ui, self.t(title), if note.is_empty() { "" } else { self.t(note) }, enabled, |ui| {
+        card_why(ui, self.t(title), if note.is_empty() { "" } else { self.t(note) }, self.more(note), self.t("why"), enabled, |ui| {
             changed = picker(ui, key, &values, &labels, &mut cur, 250.0);
         });
         if changed || !values.contains(&cur) {
@@ -1485,24 +1646,36 @@ impl App {
             }
             self.lang_arg = None;
         }
-        let ok = self.ok();
-        let label = if ok { self.t("ready") } else { self.t("missing") };
-        let w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), strong(), c::TEXT).size().x) + 44.0;
+        // What setup lacks, named (the Status list's words), and a click leads to where it is
+        // put right; "Ready to play" when nothing lacks. The pill grows left from the language
+        // picker: a long text is cut to leave the name and the version their room (the tooltip
+        // has all of it).
+        let missing = self.setup;
+        let full = match missing {
+            Some(m) => self.missing_text(m),
+            None => self.t("ready").to_owned(),
+        };
+        let room = lang_rect.left() - 12.0 - (text_x + 300.0) - 60.0;
+        let label = crate::theme_fx::fit_text(ui, &full, &strong(), room.max(120.0));
+        let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), strong(), c::TEXT).size().x);
+        let w = tw + if missing.is_some() { 62.0 } else { 44.0 };
         let pill = Rect::from_min_size(pos2(lang_rect.left() - 12.0 - w, cy - 15.0), vec2(w, 30.0));
-        let resp = ui.interact(pill, ui.scope_id().with("pill"), if ok { Sense::hover() } else { Sense::click() });
+        let resp = ui.interact(pill, ui.scope_id().with("pill"), if missing.is_some() { Sense::click() } else { Sense::hover() });
         let p = ui.painter();
-        if ok {
+        if let Some(m) = missing {
+            p.rect_filled(pill, CornerRadius::same(15), if resp.hovered() { c::ACCENT_HOVER } else { c::ACCENT });
+            p.circle_filled(pos2(pill.left() + 16.0, cy), 3.8, c::WHITE);
+            paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::WHITE);
+            crate::theme_fx::paint_chevron(ui.painter(), pos2(pill.right() - 18.0, cy), c::WHITE);
+            let tip = self.t(if matches!(m, Missing::Game(_)) { "missing_tip_game" } else { "missing_tip" });
+            if resp.on_hover_text(format!("{full}\n{tip}")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.fix_setup();
+            }
+        } else {
             p.rect_filled(pill, CornerRadius::same(15), c::CARD);
             p.rect_stroke(pill, CornerRadius::same(15), Stroke::new(1.0, Color32::from_rgba_unmultiplied(52, 211, 153, 85)), StrokeKind::Inside);
             crate::theme_fx::paint_pulse_dot(ui, pos2(pill.left() + 16.0, cy), c::GOOD, t);
-            paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, label, strong(), c::TEXT);
-        } else {
-            p.rect_filled(pill, CornerRadius::same(15), if resp.hovered() { c::ACCENT_HOVER } else { c::ACCENT });
-            p.circle_filled(pos2(pill.left() + 16.0, cy), 3.8, c::WHITE);
-            paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, label, strong(), c::WHITE);
-            if resp.on_hover_text(self.t("missing_tip")).clicked() {
-                self.page = 0;
-            }
+            paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::TEXT);
         }
     }
 
@@ -1527,7 +1700,7 @@ impl App {
             } else if resp.hovered() {
                 p.rect_filled(r, CornerRadius::same(6), c::NAV_HOVER);
             }
-            paint_text(ui, pos2(r.left() + 24.0, r.center().y), Align2::CENTER_CENTER, &glyph.to_string(), icon(12.5), if sel { c::CYAN } else if resp.hovered() { c::TEXT } else { c::SUB });
+            paint_text(ui, pos2(r.left() + 24.0, r.center().y), Align2::CENTER_CENTER, &glyph.to_string(), icon(12.5), if sel { c::CYAN } else if resp.hovered() { c::TEXT } else { c::NAV_ICON });
             paint_text(ui, pos2(r.left() + 46.0, r.center().y), Align2::LEFT_CENTER, self.t(key), head_font(11.0), if sel { c::WHITE } else if resp.hovered() { c::TEXT } else { c::NAV_TEXT });
             paint_text(ui, pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, &format!("Ctrl+{}", n + 1), small(), c::NAV_HINT);
         }
@@ -1539,7 +1712,7 @@ impl App {
         ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::LINE));
         // Left-side status indicator clipped cleanly inside nav_w
         let status_clip = ui.painter().with_clip_rect(Rect::from_min_size(rect.min, vec2(nav_w - 8.0, rect.height())));
-        let ok = self.ok();
+        let ok = self.setup.is_none();
         let dot_pos = pos2(rect.left() + 20.0, cy);
         if ok {
             crate::theme_fx::paint_pulse_dot(ui, dot_pos, c::GOOD, t);
@@ -1553,10 +1726,10 @@ impl App {
         let play_label = if ending { self.t("end_game") } else { self.t("play") };
         let play_w = (ui.fonts_mut(|f| f.layout_no_wrap(play_label.to_owned(), cond(17.0), c::TEXT).size().x) + 92.0).max(204.0);
         let play_rect = Rect::from_min_size(pos2(rect.right() - 24.0 - play_w, cy - 21.0), vec2(play_w, 42.0));
-        let enabled = self.root.layer.is_some() && self.task.is_none();
-        let clicked = crate::theme_fx::paint_play_button(ui, play_rect, play_label, None, ending, enabled, t, "footer_play")
-            .on_hover_text(self.t(if ending { "end_game_tip" } else { "play_tip" }))
-            .clicked();
+        // Off, greyed, with the reason in its tooltip, while setup lacks something (the hero's PLAY
+        // and Enter go by the same).
+        let enabled = self.play_ready();
+        let clicked = crate::theme_fx::paint_play_button(ui, play_rect, play_label, None, ending, enabled, t, "footer_play").on_hover_text(self.play_tip()).clicked();
         // The Enter keycap left of PLAY.
         let kw = ui.fonts_mut(|f| f.layout_no_wrap("Enter".to_owned(), small(), c::SUB).size().x) + 16.0;
         let key = Rect::from_min_size(pos2(play_rect.left() - 12.0 - kw, cy - 11.0), vec2(kw, 22.0));
@@ -1567,8 +1740,10 @@ impl App {
         let collides = toggle_x + 44.0 + 12.0 + cap_w + 12.0 > key.left();
         if !collides {
             let p = ui.painter();
-            p.rect_stroke(key, CornerRadius::same(4), Stroke::new(1.0, c::KEYCAP), StrokeKind::Inside);
-            paint_text(ui, key.center(), Align2::CENTER_CENTER, "Enter", small(), c::SUB);
+            // Dim while PLAY is off: Enter does nothing then.
+            let (line, ink) = if enabled { (c::KEYCAP, c::SUB) } else { (c::LINE, c::DIM) };
+            p.rect_stroke(key, CornerRadius::same(4), Stroke::new(1.0, line), StrokeKind::Inside);
+            paint_text(ui, key.center(), Align2::CENTER_CENTER, "Enter", small(), ink);
         }
         let tx = if collides { rect.left() + nav_w + 12.0 } else { toggle_x };
         let tr = Rect::from_min_size(pos2(tx, cy - 15.0), vec2(44.0 + 12.0 + cap_w + 4.0, 30.0));
@@ -1601,7 +1776,6 @@ impl App {
         if let Some(tex) = &self.textures {
             let ending = !self.running.1.is_empty();
             let play_label = if ending { self.t("end_game") } else { self.t("play") };
-            let can_play = self.root.layer.is_some() && self.task.is_none();
             let (gpu_name, specs_line, hw_line) = match &self.hw {
                 Some(hw) => (
                     hw.gpu.clone(),
@@ -1614,7 +1788,27 @@ impl App {
                     "Scanning hardware capabilities...".to_owned(),
                 ),
             };
-            let action = crate::theme_fx::paint_hero_banner(ui, tex, &self.root.version, &hw_line, play_label, ending, can_play, t);
+            // PLAY here goes by the same as the footer's: off, greyed, with the reason beside it
+            // (a note that leads to the fix) while setup lacks something.
+            let blocked = if ending { None } else { self.setup };
+            let lacks = blocked.map(|m| self.missing_text(m));
+            let tip = self.play_tip();
+            let hero = crate::theme_fx::HeroPlay {
+                label: play_label,
+                sub: if ending {
+                    "STOP PROCESS"
+                } else if blocked.is_some() {
+                    "SETUP REQUIRED"
+                } else {
+                    "LAUNCH GAME"
+                },
+                ending,
+                enabled: self.play_ready(),
+                tip: &tip,
+                missing: lacks.as_deref(),
+                missing_tip: self.t(if matches!(blocked, Some(Missing::Game(_))) { "missing_tip_game" } else { "missing_tip" }),
+            };
+            let action = crate::theme_fx::paint_hero_banner(ui, tex, &self.root.version, &hw_line, &hero, t);
             let dlss_ready = self.has_nvidia && play::has_dlss(self.root.layer.as_ref());
             crate::theme_fx::paint_highlight_strip(ui, tex, &gpu_name, &specs_line, dlss_ready, t);
             match action {
@@ -1625,10 +1819,7 @@ impl App {
                         self.play(ctx, 0);
                     }
                 }
-                crate::theme_fx::HeroAction::GoDisplay => self.page = 1,
-                crate::theme_fx::HeroAction::GoQuality => self.page = 2,
-                crate::theme_fx::HeroAction::GoMods => self.page = 6,
-                crate::theme_fx::HeroAction::GoTools => self.page = 7,
+                crate::theme_fx::HeroAction::Fix => self.fix_setup(),
                 crate::theme_fx::HeroAction::None => {}
             }
         }
@@ -1682,7 +1873,11 @@ impl App {
         // The game folder: a field and Browse.
         let mut dir = self.s.get("game_dir").to_owned();
         let mut browse = false;
-        egui::Frame::new().fill(c::CARD).stroke(Stroke::new(1.0, c::CARD_LINE)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+        let mut field = None;
+        // Outlined in the accent while this is what setup lacks.
+        let lacks_folder = matches!(self.setup, Some(Missing::Game(_)));
+        let line = if lacks_folder { c::ACCENT } else { c::CARD_LINE };
+        let folder = egui::Frame::new().fill(c::CARD).stroke(Stroke::new(1.0, line)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new(self.t("game_folder")).font(title_font()));
@@ -1692,11 +1887,22 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let bw = ui.fonts_mut(|f| f.layout_no_wrap(self.t("browse").to_owned(), body(), c::TEXT).size().x) + 36.0;
-                ui.add_sized(vec2(ui.available_width() - bw - 10.0, 32.0), egui::TextEdit::singleline(&mut dir).font(body()).align(Align2::LEFT_CENTER).margin(vec2(10.0, 6.0)));
+                field = Some(ui.add_sized(vec2(ui.available_width() - bw - 10.0, 32.0), egui::TextEdit::singleline(&mut dir).font(body()).align(Align2::LEFT_CENTER).margin(vec2(10.0, 6.0))));
                 browse = button(ui, self.t("browse"), false, bw, 32.0).clicked();
             });
         });
         ui.add_space(4.0);
+        // Sent here by the header's pill or the hero's note: the field in view, the cursor in it.
+        if self.goto == Some(Goto::GameFolder) {
+            self.goto = None;
+            // Scrolled to only where it is not in view, clear of the fades at the page's edges.
+            if !ui.clip_rect().shrink2(vec2(0.0, 48.0)).contains_rect(folder.response.rect) {
+                ui.scroll_to_rect(folder.response.rect, Some(Align::Center));
+            }
+            if let Some(field) = field {
+                field.request_focus();
+            }
+        }
         if browse && self.folder_rx.is_none() {
             let (tx, rx) = channel();
             let (title, start) = (self.t("browse_desc"), dir.clone());
@@ -1726,8 +1932,14 @@ impl App {
         self.picker_card(ui, "language", "game_language", "game_language_note", true);
         self.picker_card(ui, "prompts", "prompts", "prompts_note", true);
         self.toggle_card(ui, "skip_intro", "skip_intro", "skip_intro_note", true);
+        let status_top = ui.cursor().top();
         head(ui, self.t("grp_status"), false);
         self.status(ui);
+        // Sent here for what the Status list holds (the layer, the Agility SDK and its Get it).
+        if self.goto == Some(Goto::Status) {
+            self.goto = None;
+            ui.scroll_to_rect(Rect::from_min_size(pos2(ui.min_rect().left(), status_top), vec2(ui.available_width(), 120.0)), Some(Align::TOP));
+        }
     }
 
     fn status(&mut self, ui: &mut egui::Ui) {
@@ -1885,22 +2097,36 @@ impl App {
         self.picker_card(ui, "resolution", "resolution", "resolution_note", true);
         self.toggle_card(ui, "screen_size", "screen", "screen_note", true);
         head(ui, self.t("grp_frame"), false);
-        // The cap: any whole number of frames a second, typed, dragged or stepped one by one.
+        // The cap: any whole number of frames a second. 30 and 60 are chips; any other number is
+        // typed, dragged or stepped one by one in a field that shows beside them while it is the
+        // cap, or once Custom is clicked: the number is shown by one control at a time, not by a
+        // chip and a field both.
         let mut rate = play::frame_rate(self.s.get("frame_rate"));
-        card(ui, self.t("rate"), self.t("rate_note"), true, |ui| {
-            if button(ui, "+", false, 32.0, 32.0).clicked() {
-                rate += 1;
+        let mut custom = self.rate_custom || (rate != 30 && rate != 60);
+        let custom_label = self.t("rate_custom");
+        card_why(ui, self.t("rate"), self.t("rate_note"), self.more("rate_note"), self.t("why"), true, |ui| {
+            // Right to left: the chips stay where they are as the field comes and goes.
+            if chip(ui, custom_label, custom, 0.0, 32.0).clicked() {
+                custom = true;
             }
-            ui.add_sized(vec2(90.0, 32.0), egui::DragValue::new(&mut rate).range(play::RATE_RANGE).speed(0.25).suffix(" FPS"));
-            if button(ui, "\u{2212}", false, 32.0, 32.0).clicked() {
-                rate -= 1;
-            }
-            for (v, label) in [(60, "60"), (30, "30")] {
-                if button(ui, label, rate == v, 44.0, 32.0).clicked() {
+            for v in [60, 30] {
+                if chip(ui, &v.to_string(), rate == v && !custom, 44.0, 32.0).clicked() {
                     rate = v;
+                    custom = false;
+                }
+            }
+            if custom {
+                ui.add_space(8.0);
+                if button(ui, "+", false, 32.0, 32.0).clicked() {
+                    rate += 1;
+                }
+                ui.add_sized(vec2(88.0, 32.0), egui::DragValue::new(&mut rate).range(play::RATE_RANGE).speed(0.25).suffix(" FPS"));
+                if button(ui, "\u{2212}", false, 32.0, 32.0).clicked() {
+                    rate -= 1;
                 }
             }
         });
+        self.rate_custom = custom;
         let rate = rate.clamp(*play::RATE_RANGE.start(), *play::RATE_RANGE.end());
         self.s.set("frame_rate", rate.to_string());
         self.toggle_card(ui, "vsync", "vsync", "vsync_note", true);
@@ -1959,7 +2185,18 @@ impl App {
         let dlss = play::has_dlss(self.root.layer.as_ref());
         let chosen = self.s.get("upscaler").to_owned();
         let upscaled = if chosen.starts_with("dlss ") { dlss || fsr } else { chosen.starts_with("fsr ") && fsr };
-        self.picker_card(ui, "fsr_version", "fsr_version", "fsr_version_note", uses_fsr);
+        // FSR 4 is AMD's: on any other card the newest is FSR 3.1 whatever is chosen, so there
+        // the card says that, off, in place of a choice that does nothing. (The saved choice is
+        // left alone: it counts again on an AMD card.) A card not read yet keeps the choice.
+        if self.hw.as_ref().is_none_or(|h| system::is_amd(&h.gpu)) {
+            self.picker_card(ui, "fsr_version", "fsr_version", "fsr_version_note", uses_fsr);
+        } else {
+            let (values, labels) = self.choices("fsr_version");
+            let mut effective = "3.1".to_owned();
+            card(ui, self.t("fsr_version"), self.t("fsr_version_other"), false, |ui| {
+                picker(ui, "fsr_version", &values, &labels, &mut effective, 250.0);
+            });
+        }
         self.picker_card(ui, "sharpening", "sharpening", "sharpening_note", upscaled);
         self.picker_card(ui, "frame_generation", "framegen", "framegen_note", upscaled);
         // DLSS frame generation's backend: Streamline only on an NVIDIA card with it fetched and
@@ -2327,10 +2564,11 @@ impl App {
         if installed && !play::has_streamline(Some(layer)) {
             state = format!("{state}. {}", self.t("os_no_streamline"));
         }
-        let note = format!("{}\n{state}", self.t(if self.has_nvidia { "os_note" } else { "os_note_other" }));
+        let key = if self.has_nvidia { "os_note" } else { "os_note_other" };
+        let note = format!("{}\n{state}", self.t(key));
         let mut os_on = installed;
         let mut click: Option<(Part, bool)> = None;
-        card(ui, self.t("os_title"), &note, (self.has_nvidia || installed) && !busy, |ui| {
+        card_why(ui, self.t("os_title"), &note, self.more(key), self.t("why"), (self.has_nvidia || installed) && !busy, |ui| {
             if toggle(ui, &mut os_on, on_word, off_word) {
                 click = Some((Part::OptiScaler, os_on));
             }
@@ -2574,6 +2812,8 @@ impl eframe::App for App {
         let t = ctx.input(|i| i.time);
         self.first_frames(&ctx);
         self.poll(&ctx);
+        // What setup lacks, read once for this frame: the header, both PLAY buttons and Enter go by it.
+        self.setup = self.missing();
         let enter = self.keys(&ctx);
         let nav_w = {
             let widest = PAGES.iter().map(|p| ctx.fonts_mut(|f| f.layout_no_wrap(self.t(p.1).to_owned(), head_font(11.5), c::TEXT).size().x)).fold(0.0, f32::max);
@@ -2585,7 +2825,8 @@ impl eframe::App for App {
         egui::Panel::bottom("footer").exact_size(66.0).frame(egui::Frame::new().fill(c::BASE)).show(ui, |ui| self.footer(ui, &ctx, nav_w, t));
         egui::Panel::left("nav").exact_size(nav_w).resizable(false).frame(egui::Frame::new().fill(c::SIDE)).show(ui, |ui| self.nav(ui, t));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c::PAGE)).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // Each page keeps its own place: the Display page scrolled down no longer leaves Quality half way.
+            egui::ScrollArea::vertical().id_salt(("page", self.page)).auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 14, bottom: 16 }).show(ui, |ui| {
                     ui.set_width((ui.available_width()).max(360.0));
                     match self.page {
@@ -2606,7 +2847,8 @@ impl eframe::App for App {
         if PAGES[self.page].0 != "mods" {
             self.mods_view = None;
         }
-        if enter && self.root.layer.is_some() {
+        // Enter is PLAY's key: it does nothing while PLAY is off (setup lacks something).
+        if enter && self.play_ready() {
             self.play(&ctx, 0);
         }
         if let Some(then) = self.show_dialog(&ctx) {
@@ -2623,4 +2865,136 @@ impl eframe::App for App {
 /// The window's icon: the embedded Mothercore logo (32 x 32).
 pub fn window_icon() -> egui::IconData {
     crate::theme_fx::window_icon()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A release folder as the launcher finds it: `bin\mothercore.exe` (Windows' own `whoami.exe`
+    /// in its place), the Agility SDK and the game as asked, and a `launcher.ini` that asks nothing
+    /// of the network or of the player. Returns the folder.
+    fn folder(name: &str, agility: bool, game: bool) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mothercore-ui-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // A real program that does nothing the launcher asks of it (`adapter`, `options`): a file
+        // that is no program would bring up Windows' "Unsupported 16-Bit Application" box.
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32");
+        std::fs::copy(system.join("whoami.exe"), bin.join("mothercore.exe")).unwrap();
+        if agility {
+            std::fs::create_dir_all(bin.join("D3D12")).unwrap();
+            std::fs::write(bin.join("D3D12").join("D3D12Core.dll"), b"x").unwrap();
+        }
+        let game_dir = dir.join("game");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let mut ini = Settings::default();
+        for (key, value) in [("update_check", "off"), ("saves_import", "declined"), ("nv_heap", "declined"), ("reco_version", system::RECO_VERSION), ("ui_language", "en")] {
+            ini.set(key, value);
+        }
+        if game {
+            std::fs::File::create(game_dir.join(paths::GAME_EXE)).unwrap().set_len(2 << 20).unwrap();
+            ini.set("game_dir", game_dir.display().to_string());
+        }
+        ini.save(&dir.join("launcher.ini")).unwrap();
+        dir
+    }
+
+    fn app_in(dir: &std::path::Path) -> (App, egui::Context) {
+        let ctx = egui::Context::default();
+        fonts(&ctx, false);
+        style(&ctx);
+        (App::new(Root::at(dir), Some("en".to_owned()), None), ctx)
+    }
+
+    /// `n` frames of a 1080 x 760 window (the launcher's first size on a screen with less room).
+    fn frames(app: &mut App, ctx: &egui::Context, n: usize) {
+        let mut frame = eframe::Frame::_new_kittest();
+        for _ in 0..n {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1080.0, 760.0))), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            // Nothing paints these frames: the textures they made are let go on purpose.
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn what_setup_lacks_is_named_and_turns_play_off() {
+        let dir = folder("lacks", true, false);
+        let (mut app, ctx) = app_in(&dir);
+        frames(&mut app, &ctx, 4);
+        let lacks = Missing::Game(GameExe::Missing);
+        assert_eq!(app.setup, Some(lacks));
+        assert_eq!(app.missing_text(lacks), "Game folder: not chosen");
+        assert!(!app.play_ready());
+        assert!(app.play_tip().ends_with("Game folder: not chosen"), "{}", app.play_tip());
+        // Its pill leads to the game folder's field: the Game page takes the way once it is drawn.
+        app.page = 3;
+        app.fix_setup();
+        assert_eq!((app.page, app.goto), (0, Some(Goto::GameFolder)));
+        frames(&mut app, &ctx, 2);
+        assert_eq!(app.goto, None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // The Agility SDK missing, the game there: named, PLAY off, and the way is the Status list.
+        let dir = folder("agility", false, true);
+        let (mut app, ctx) = app_in(&dir);
+        frames(&mut app, &ctx, 4);
+        assert_eq!(app.setup, Some(Missing::Agility));
+        assert_eq!(app.missing_text(Missing::Agility), "Direct3D 12 Agility SDK: missing (required)");
+        assert!(!app.play_ready());
+        app.fix_setup();
+        assert_eq!(app.goto, Some(Goto::Status));
+        frames(&mut app, &ctx, 2);
+        assert_eq!(app.goto, None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Nothing lacking: PLAY is on, and it says what it does.
+        let dir = folder("ready", true, true);
+        let (mut app, ctx) = app_in(&dir);
+        frames(&mut app, &ctx, 4);
+        assert_eq!(app.setup, None);
+        assert!(app.play_ready());
+        assert_eq!(app.play_tip(), "Start the game (Enter)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_page_draws_whether_setup_lacks_something_or_not() {
+        for (name, agility, game) in [("pages-lacking", false, false), ("pages-done", true, true)] {
+            let dir = folder(name, agility, game);
+            let (mut app, ctx) = app_in(&dir);
+            for page in 0..PAGES.len() {
+                app.page = page;
+                frames(&mut app, &ctx, 3);
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_first_start_on_nvidia_with_dlss_begins_on_dlss_and_keeps_a_choice_made() {
+        let dir = folder("nvidia", true, true);
+        std::fs::create_dir_all(dir.join("bin").join("dlss")).unwrap();
+        std::fs::write(dir.join("bin").join("dlss").join("nvngx_dlss.dll"), b"x").unwrap();
+        let (mut app, _ctx) = app_in(&dir);
+        app.has_nvidia = true;
+        app.hw = Some(Hardware { gpu: "NVIDIA GeForce RTX 5070".into(), vram_gb: 12.0, screen_w: 2560, screen_h: 1440, hz: 240, ram_gb: 32.0, driver: None, rebar: None, bar: None, bar_none: false });
+        // Not a first start: the saved choice (here the default) stays.
+        app.nv_default_pending = false;
+        app.nvidia_default();
+        assert_eq!(app.s.get("upscaler"), "fsr native");
+        // A first start: the suggestion's DLSS mode, once.
+        app.nv_default_pending = true;
+        app.nvidia_default();
+        assert_eq!(app.s.get("upscaler"), "dlss quality");
+        assert!(!app.nv_default_pending);
+        // A choice already made is never taken over.
+        app.nv_default_pending = true;
+        app.s.set("upscaler", "fsr balanced");
+        app.nvidia_default();
+        assert_eq!(app.s.get("upscaler"), "fsr balanced");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
