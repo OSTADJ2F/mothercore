@@ -403,7 +403,8 @@ pub fn ui_pool_for_resolution(blake3_hex: &str, base: usize, series_s: bool, (w,
     // aspect ratio, pool-check, UI-root scaling, and pause-map cursor patches.
     if crate::ultrawide::is_non_16_9(w, h) {
         crate::ultrawide::apply(base, series_s, (w, h));
-        return;
+        // Fall through: the pool below must still be sized for the output,
+        // or 16:10/4:3 targets overflow the stock 16:9 pool at boot.
     }
     // Stock Series X @ 3840x2160 (legacy flag 0) and Stock Series S @ 1920x1080 need no patch.
     if (!series_s && (w, h) == (3840, 2160)) || (series_s && (w, h) == (1920, 1080)) {

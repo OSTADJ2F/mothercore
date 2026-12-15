@@ -3466,13 +3466,16 @@ impl State {
                     whole = false;
                     continue;
                 };
-                shadow.refresh(list, v.address, u64::from(v.size), Ask::sized(Who::Vertex, u64::from(v.size)));
+                // Clipped to the host copy's end: a view longer than the
+                // buffer would read past the allocation on the card.
+                let room = shadow.room(v.address).min(u64::from(v.size));
+                shadow.refresh(list, v.address, room, Ask::sized(Who::Vertex, room));
                 *view = D3D12_VERTEX_BUFFER_VIEW {
                     BufferLocation: shadow.gpu(v.address),
-                    SizeInBytes: v.size,
+                    SizeInBytes: room as u32,
                     StrideInBytes: v.stride,
                 };
-                self.input_copies.push((false, shadow, v.address, u64::from(v.size)));
+                self.input_copies.push((false, shadow, v.address, room));
             }
             // SAFETY: an open list; the views name live host buffers.
             unsafe {
@@ -3491,15 +3494,17 @@ impl State {
             let Some(shadow) = self.memo.find(v.address, u64::from(v.size), Asker::Index) else {
                 return false;
             };
-            shadow.refresh(list, v.address, u64::from(v.size), Ask::sized(Who::Index, u64::from(v.size)));
+            // Clipped to the host copy's end, as for vertex buffers above.
+            let room = shadow.room(v.address).min(u64::from(v.size));
+            shadow.refresh(list, v.address, room, Ask::sized(Who::Index, room));
             let view = D3D12_INDEX_BUFFER_VIEW {
                 BufferLocation: shadow.gpu(v.address),
-                SizeInBytes: v.size,
+                SizeInBytes: room as u32,
                 Format: DXGI_FORMAT(v.format as i32),
             };
             // SAFETY: an open list; the view names a live host buffer.
             unsafe { l.IASetIndexBuffer(Some(&view)) };
-            self.input_copies.push((true, shadow, v.address, u64::from(v.size)));
+            self.input_copies.push((true, shadow, v.address, room));
             self.input_index = Some(index_key);
         }
         true
@@ -3817,9 +3822,15 @@ impl State {
                     let Some(&Root::View(address, size)) = self.roots_ref(compute).get(usize::from(slot))
                     else {
                         once!(slot, "root view: a shader reads one the title did not set");
-                        // A root view left unset is undefined: zeros.
-                        if srv && !root_srv_at(&mut self.sent, list, None, param, compute) {
-                            return false;
+                        // A root view left unset is undefined: zeros, so the
+                        // slot never keeps a previous frame's binding.
+                        if srv {
+                            if !root_srv_at(&mut self.sent, list, None, param, compute) {
+                                return false;
+                            }
+                        } else if let Some(gpu) = crate::shadow::zeros() {
+                            // SAFETY: an open list; the zeros buffer never moves.
+                            unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
                         }
                         continue;
                     };
@@ -3841,7 +3852,11 @@ impl State {
                         .upload_view(list, address)
                         .map(|(_, _, gpu, _)| gpu)
                         .filter(|gpu| gpu % 256 == 0);
-                    let Some(gpu) = block.or_else(|| root_view(list, &mut self.memo, address, size)) else {
+                    // No host copy for it: zeros, never the slot's last binding.
+                    let Some(gpu) = block
+                        .or_else(|| root_view(list, &mut self.memo, address, size))
+                        .or_else(crate::shadow::zeros)
+                    else {
                         continue;
                     };
                     // SAFETY: an open list; the address is in live memory.
