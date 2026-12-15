@@ -669,6 +669,10 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if s.on("skip_intro") {
         set(&mut e, "MOTHERCORE_SKIP_INTRO", "1".into());
     }
+    if s.on("owned_dlc") {
+        // The Ultimate Edition upgrade and the Vice City Pack, declared owned (xstore durables).
+        set(&mut e, "MOTHERCORE_OWNED", "9PN4LLBR8RCH,9PLVSSH8849X".into());
+    }
     match s.get("window_mode") {
         "fullscreen" => set(&mut e, "MOTHERCORE_DISPLAY_MODE", "fullscreen".into()),
         "borderless" => set(&mut e, "MOTHERCORE_DISPLAY_MODE", "borderless".into()),

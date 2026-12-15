@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result, bail};
+
 use crate::paths::Layer;
 
 /// What a turned-off mod's name ends with.
@@ -190,6 +192,273 @@ pub fn is_installed(a: &Available, installed: &[Mod]) -> bool {
         })
 }
 
+/// A preloaded mod: downloaded from its own GitHub release, checked against a pinned size and
+/// SHA-256, then put where that mod's own installer puts it for a Larp-family runner. The payloads
+/// are the upstream authors' files, never bundled here.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PreloadKind {
+    SixM,
+    Kerosene,
+    Vise,
+    Rpc,
+}
+
+pub struct Preload {
+    pub kind: PreloadKind,
+    pub name: &'static str,
+    pub version: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub size: u64,
+}
+
+pub const PRELOADS: [Preload; 4] = [
+    Preload {
+        kind: PreloadKind::SixM,
+        name: "SixM (multiplayer)",
+        version: "p11.197",
+        url: "https://github.com/traidy2222/sixm/releases/download/p11.197/sixm-mod-p11.zip",
+        sha256: "56665340166dfb121aae83d0c6aa5d86560365139a299b8c0ae369f51537c3d7",
+        size: 11_229_322,
+    },
+    Preload {
+        kind: PreloadKind::Kerosene,
+        name: "Kerosene (mod menu)",
+        version: "0.12.0-alpha",
+        url: "https://github.com/ACDevkit/Kerosene/releases/download/v0.12.0-alpha/Kerosene-0.12.0-alpha-larp.zip",
+        sha256: "cae30419f28cccc600ffda81b626aa2141324d5e43047840299684163c37ce50",
+        size: 7_386_993,
+    },
+    Preload {
+        kind: PreloadKind::Vise,
+        name: "VISE (script extender)",
+        version: "0.6.0",
+        url: "https://github.com/letilav0/VISE/releases/download/v0.6.0/VISE-Runner-Bundle-0.6.0-windows-x64.zip",
+        sha256: "b4ca6e45c62f8eab523cbfc78bdc386831e7e908ee271f745964c14f002515ae",
+        size: 5_943_331,
+    },
+    Preload {
+        kind: PreloadKind::Rpc,
+        name: "GTA VI Rich Presence (Discord RPC)",
+        version: "1.0.6",
+        url: "https://github.com/michaelpopi1/GTA-VI-Rich-Presence/releases/download/v1.0.6/gta6-discord-rpc-windows-x64.zip",
+        sha256: "bb568e24b5be4afae93d3e86b1373f36fd8e248baa1a940baa4c60316bc3f0597",
+        size: 8_984_721,
+    },
+];
+
+/// The name shown for `kind` (a card title, a failure line).
+pub fn preload_name(kind: PreloadKind) -> &'static str {
+    PRELOADS.iter().find(|p| p.kind == kind).map_or("?", |p| p.name)
+}
+
+/// SHA-256 of the `xinput1_4.dll` loader in Kerosene's zip and in VISE's (lowercase hex).
+const KEROSENE_XINPUT_SHA: &str = "a186b0f93585a7c9a2561207bd9f362127dd94f3e9dc6ba9b7fcc0b34f196089";
+const VISE_XINPUT_SHA: &str = "fa62bb04a4a504081a44ed9fe8e01d511fd8269d901040d8eb74477975e28ecb";
+
+/// What an install may do with an `xinput1_4.dll` already beside the game: Kerosene's and VISE's
+/// loaders both start the same ViceHook host, so either may stand in for the other; a file of any
+/// other origin is never replaced.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Xinput {
+    Place,
+    AlreadyOurs,
+    OtherLoader,
+    Foreign,
+}
+
+pub fn xinput_decision(existing_sha: Option<&str>, ours: &str) -> Xinput {
+    match existing_sha {
+        None => Xinput::Place,
+        Some(s) if s == ours => Xinput::AlreadyOurs,
+        Some(s) if s == KEROSENE_XINPUT_SHA || s == VISE_XINPUT_SHA => Xinput::OtherLoader,
+        Some(_) => Xinput::Foreign,
+    }
+}
+
+/// Whether `kind`'s marker file is in place (installed from here, or put there by hand).
+pub fn preload_installed(kind: PreloadKind, bin: &Path, mods_dir: &Path) -> bool {
+    match kind {
+        PreloadKind::SixM => mods_dir.join("sixm_host.dll").is_file(),
+        PreloadKind::Kerosene => mods_dir.join("Kerosene.asi").is_file(),
+        PreloadKind::Vise => bin.join("vise_core.dll").is_file(),
+        PreloadKind::Rpc => rpc_exe(bin).is_file(),
+    }
+}
+
+/// Where the preloaded Rich Presence bridge went.
+pub fn rpc_exe(bin: &Path) -> PathBuf {
+    bin.join("rpc").join("gta6_rpc.exe")
+}
+
+/// Starts the bridge if it is installed. It watches the game's logs and saves itself and keeps
+/// running after this launcher closes, like its own installer's background start.
+pub fn start_rpc(bin: &Path) {
+    let exe = rpc_exe(bin);
+    if exe.is_file()
+        && let Some(dir) = exe.parent()
+    {
+        let _ = std::process::Command::new(&exe).current_dir(dir).spawn();
+    }
+}
+
+fn copy_file(from: &Path, to: &Path) -> Result<()> {
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::copy(from, to).with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
+    Ok(())
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if src.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst).with_context(|| format!("copying {} to {}", src.display(), dst.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// `p`'s zip into `to`, checked against its pinned size and SHA-256 (a mismatch is removed).
+fn fetch_zip(p: &Preload, to: &Path, progress: &crate::update::Progress) -> Result<()> {
+    let name = p.name;
+    mothercore_net::download(p.url, to, |done, total| {
+        if let Ok(mut g) = progress.lock() {
+            *g = match total {
+                Some(t) if t > 0 => format!("{name}: {} / {} MB", done >> 20, (t >> 20).max(1)),
+                _ => format!("{name}: {} MB", done >> 20),
+            };
+        }
+    })
+    .with_context(|| format!("download of {}", p.url))?;
+    let len = std::fs::metadata(to)?.len();
+    let got = mothercore_net::sha256_file(to)?;
+    if len != p.size || got != p.sha256 {
+        let _ = std::fs::remove_file(to);
+        bail!("{} is not the file expected (SHA-256 {got}, {len} bytes)", p.url);
+    }
+    Ok(())
+}
+
+/// The loader at `from` beside the game, unless a file of unknown origin is there: that one is
+/// another mod's and is never replaced (the install refuses before anything is placed).
+fn place_xinput(bin: &Path, from: &Path, ours: &str, lines: &mut Vec<String>) -> Result<()> {
+    let dest = bin.join("xinput1_4.dll");
+    let existing = dest.is_file().then(|| mothercore_net::sha256_file(&dest).ok()).flatten();
+    match xinput_decision(existing.as_deref(), ours) {
+        Xinput::Place => {
+            copy_file(from, &dest)?;
+            lines.push(format!("xinput1_4.dll (mod loader) in {}", bin.display()));
+        }
+        Xinput::AlreadyOurs => lines.push("xinput1_4.dll loader already in place".into()),
+        Xinput::OtherLoader => lines.push("xinput1_4.dll loader already in place (the other preloaded mod's; both start the same ViceHook host)".into()),
+        Xinput::Foreign => bail!(
+            "{} is already there and is not a loader this launcher installed (another mod's?): remove it first, nothing was installed",
+            dest.display()
+        ),
+    }
+    Ok(())
+}
+
+/// `ViceHook.dll` into the mods folder, unless a different build is already there (kept, and said).
+fn place_vicehook(from: &Path, mods_dir: &Path, lines: &mut Vec<String>) -> Result<()> {
+    let dest = mods_dir.join("ViceHook.dll");
+    if !dest.is_file() {
+        copy_file(from, &dest)?;
+        lines.push(format!("ViceHook.dll in {}", mods_dir.display()));
+    } else if mothercore_net::sha256_file(&dest).ok() == mothercore_net::sha256_file(from).ok() {
+        lines.push("ViceHook.dll already in place".into());
+    } else {
+        lines.push("ViceHook.dll already there (another build): kept".into());
+    }
+    Ok(())
+}
+
+/// Downloads `kind`, checks it, and puts its files where its own installer puts them for a
+/// Larp-family runner (`bin`: the folder of `mothercore.exe`; `mods_dir`: the mods folder).
+/// The lines say what was placed.
+pub fn install_preload(kind: PreloadKind, bin: &Path, mods_dir: &Path, progress: &crate::update::Progress) -> Result<Vec<String>> {
+    let p = PRELOADS.iter().find(|p| p.kind == kind).context("unknown preloaded mod")?;
+    let slug = match kind {
+        PreloadKind::SixM => "sixm",
+        PreloadKind::Kerosene => "kerosene",
+        PreloadKind::Vise => "vise",
+        PreloadKind::Rpc => "rpc",
+    };
+    if let Ok(mut g) = progress.lock() {
+        *g = format!("{} {}: downloading", p.name, p.version);
+    }
+    let temp = std::env::temp_dir().join(format!("mothercore-preload-{slug}"));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp)?;
+    let finish = |lines: Result<Vec<String>>| {
+        let _ = std::fs::remove_dir_all(&temp);
+        lines
+    };
+    let zip = temp.join("pkg.zip");
+    if let Err(e) = fetch_zip(p, &zip, progress) {
+        return finish(Err(e));
+    }
+    let x = temp.join("x");
+    if let Err(e) = mothercore_net::unzip(&zip, &x, &[]) {
+        return finish(Err(e));
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let placed = (|| -> Result<()> {
+        match kind {
+            PreloadKind::SixM => {
+                copy_file(&x.join("sixm.dll"), &mods_dir.join("sixm.dll"))?;
+                copy_file(&x.join("sixm_host.dll"), &mods_dir.join("sixm_host.dll"))?;
+                lines.push(format!("sixm.dll and sixm_host.dll in {}", mods_dir.display()));
+            }
+            PreloadKind::Kerosene => {
+                place_xinput(bin, &x.join("bin").join("xinput1_4.dll"), KEROSENE_XINPUT_SHA, &mut lines)?;
+                place_vicehook(&x.join("mods").join("ViceHook.dll"), mods_dir, &mut lines)?;
+                copy_file(&x.join("mods").join("Kerosene.asi"), &mods_dir.join("Kerosene.asi"))?;
+                copy_tree(&x.join("mods").join("Kerosene"), &mods_dir.join("Kerosene"))?;
+                if bin.join("SDL3.dll").is_file() {
+                    lines.push("SDL3.dll already beside the game: kept".into());
+                } else {
+                    copy_file(&x.join("sdl3").join("SDL3.dll"), &bin.join("SDL3.dll"))?;
+                    lines.push(format!("SDL3.dll in {}", bin.display()));
+                }
+                lines.push(format!("Kerosene {} in {}", p.version, mods_dir.display()));
+            }
+            PreloadKind::Vise => {
+                let root = x.join("VISE-Runner-Bundle-0.6.0-windows-x64");
+                place_xinput(bin, &root.join("xinput1_4.dll"), VISE_XINPUT_SHA, &mut lines)?;
+                copy_file(&root.join("vise_core.dll"), &bin.join("vise_core.dll"))?;
+                copy_tree(&root.join("profiles"), &bin.join("profiles"))?;
+                copy_tree(&root.join("plugins"), &bin.join("plugins"))?;
+                copy_tree(&root.join("scripts"), &bin.join("scripts"))?;
+                place_vicehook(&root.join("ViceHook.dll"), mods_dir, &mut lines)?;
+                lines.push(format!("VISE {} beside the game (vise_core.dll, profiles, plugins, scripts)", p.version));
+            }
+            PreloadKind::Rpc => {
+                let rpc = bin.join("rpc");
+                std::fs::create_dir_all(&rpc)?;
+                for f in ["gta6_rpc.exe", "config.json", "places.json"] {
+                    copy_file(&x.join(f), &rpc.join(f))?;
+                }
+                if bin.join("scripts").is_dir() {
+                    copy_file(&x.join("scripts").join("discord_rpc.luau"), &bin.join("scripts").join("discord_rpc.luau"))?;
+                    lines.push("discord_rpc.luau in scripts (VISE live data)".into());
+                } else {
+                    lines.push("No VISE scripts folder beside the game: the bridge runs in fallback mode (saves + play.log)".into());
+                }
+                lines.push(format!("{} {} in {}", p.name, p.version, rpc.display()));
+            }
+        }
+        Ok(())
+    })();
+    finish(placed.map(|()| lines))
+}
+
 /// A mod that did not load in a game, as `play.log` says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -281,6 +550,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn xinput_slot_takes_no_unknown_file() {
+        assert_eq!(xinput_decision(None, KEROSENE_XINPUT_SHA), Xinput::Place);
+        assert_eq!(xinput_decision(Some(KEROSENE_XINPUT_SHA), KEROSENE_XINPUT_SHA), Xinput::AlreadyOurs);
+        assert_eq!(xinput_decision(Some(VISE_XINPUT_SHA), KEROSENE_XINPUT_SHA), Xinput::OtherLoader);
+        assert_eq!(xinput_decision(Some(VISE_XINPUT_SHA), VISE_XINPUT_SHA), Xinput::AlreadyOurs);
+        assert_eq!(xinput_decision(Some("00"), KEROSENE_XINPUT_SHA), Xinput::Foreign);
+    }
+
+    #[test]
+    fn a_preloaded_mod_is_installed_when_its_marker_is_there() {
+        let d = scratch("preload");
+        let (bin, mods_dir) = (d.join("bin"), d.join("mods"));
+        for k in [PreloadKind::SixM, PreloadKind::Kerosene, PreloadKind::Vise, PreloadKind::Rpc] {
+            assert!(!preload_installed(k, &bin, &mods_dir), "{k:?}");
+        }
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        std::fs::write(mods_dir.join("sixm_host.dll"), b"x").unwrap();
+        std::fs::create_dir_all(bin.join("rpc")).unwrap();
+        std::fs::write(rpc_exe(&bin), b"x").unwrap();
+        assert!(preload_installed(PreloadKind::SixM, &bin, &mods_dir));
+        assert!(preload_installed(PreloadKind::Rpc, &bin, &mods_dir));
+        assert!(!preload_installed(PreloadKind::Vise, &bin, &mods_dir));
+        assert!(!preload_installed(PreloadKind::Kerosene, &bin, &mods_dir));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

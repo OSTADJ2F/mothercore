@@ -267,6 +267,8 @@ enum Work {
     MoveCache(PathBuf, PathBuf),
     /// OptiScaler (or MFG Unlocker) installed in `bin`; NVIDIA Streamline fetched first (`true`).
     OptiScaler(optiscaler::Part, bool),
+    /// A preloaded mod downloaded and installed (the Mods page).
+    Preload(mods::PreloadKind),
 }
 
 struct Task {
@@ -309,6 +311,8 @@ enum Then {
     VirtualMemory,
     /// OptiScaler (or MFG Unlocker) downloaded and installed (the Mods page).
     OptiScaler(optiscaler::Part),
+    /// A preloaded mod downloaded and installed (the Mods page).
+    Preload(mods::PreloadKind),
 }
 
 /// A question or a note, shown in the launcher's own window. Not Windows' message box:
@@ -755,6 +759,13 @@ impl App {
                     // OptiScaler takes DLSS frame generation's inputs through Streamline: fetched with it.
                     let streamline = part == optiscaler::Part::OptiScaler && !play::has_streamline(self.root.layer.as_ref());
                     self.start_task(Work::OptiScaler(part, streamline));
+                }
+            }
+            Then::Preload(kind) => {
+                if paths::game_running() {
+                    self.say(self.t("m_close_game"), Kind::Warning);
+                } else {
+                    self.start_task(Work::Preload(kind));
                 }
             }
             Then::Relaunch => {
@@ -1296,6 +1307,9 @@ impl App {
         self.save_settings();
         match play::start(&self.s, &layer) {
             Ok(()) => {
+                if self.s.on("rpc") {
+                    mods::start_rpc(&layer.bin);
+                }
                 if self.s.on("close_on_play") && self.s.on("tray") {
                     self.tray_hide(ctx);
                 } else if self.s.on("close_on_play") {
@@ -1410,6 +1424,14 @@ impl App {
                     let _ = tx.send(result.map_err(told));
                 });
             }
+            Work::Preload(kind) => {
+                let kind = *kind;
+                let bin = layer.bin.clone();
+                let mods_dir = mods::main_dir(&layer);
+                std::thread::spawn(move || {
+                    let _ = tx.send(mods::install_preload(kind, &bin, &mods_dir, &p).map_err(told));
+                });
+            }
         }
         self.task = Some(Task { work, progress, done: rx });
     }
@@ -1469,6 +1491,13 @@ impl App {
                         (optiscaler::Part::Unlocker, Ok(_)) => self.say(fmt(self.t("m_mfg_done"), &[optiscaler::UNLOCKER_VERSION]), Kind::Info),
                         (_, Err(e)) => self.say(fmt(self.t("m_os_failed"), &[&e]), Kind::Warning),
                     }
+                }
+                (Some(Work::Preload(kind)), Ok(lines)) => {
+                    self.mods_view = None;
+                    self.say(fmt(self.t("m_preload_done"), &[mods::preload_name(kind), &lines.join("\n")]), Kind::Info);
+                }
+                (Some(Work::Preload(kind)), Err(e)) => {
+                    self.say(fmt(self.t("m_preload_failed"), &[mods::preload_name(kind), &e]), Kind::Warning);
                 }
                 (Some(Work::Deps(_)), Ok(lines)) => {
                     self.nvidia_default();
@@ -2703,6 +2732,7 @@ impl App {
         };
         self.optiscaler_cards(ui, &layer, &view.opti);
         self.available_cards(ui, &layer, &view.list, &view.available);
+        self.preload_cards(ui, &layer);
         head(ui, self.t("grp_mods"), false);
         self.toggle_card(ui, "mods", "mods_load", "mods_load_note", true);
         let keys = ["b_open", "b_refresh"];
@@ -2794,6 +2824,49 @@ impl App {
                 self.say(fmt(self.t("m_mod_install_failed"), &[&a.name, &e.to_string()]), Kind::Warning);
             }
             self.mods_view = None;
+        }
+    }
+
+    /// Preloaded mods (SixM, Kerosene, VISE and the Discord Rich Presence bridge): each downloads
+    /// from its own GitHub release, SHA-256 checked, and is put where its installer puts it. When
+    /// the bridge is installed the launcher also starts it with the game (`rpc` switch, in `play`);
+    /// the owned-DLC switch declares the two add-on packs owned (`MOTHERCORE_OWNED`).
+    fn preload_cards(&mut self, ui: &mut egui::Ui, layer: &paths::Layer) {
+        head(ui, self.t("grp_preload"), false);
+        banner(ui, self.t("m_preload_note"), false);
+        let busy = self.task.is_some();
+        let mods_dir = mods::main_dir(layer);
+        let mut pending: Option<mods::PreloadKind> = None;
+        for p in &mods::PRELOADS {
+            let done = mods::preload_installed(p.kind, &layer.bin, &mods_dir);
+            let note = if done {
+                self.t("m_mod_installed").to_owned()
+            } else {
+                format!("{} · {} MB", p.version, (p.size >> 20).max(1))
+            };
+            card(ui, p.name, &note, true, |ui| {
+                if !done && !busy && button(ui, self.t("m_preload_install"), false, 150.0, 32.0).clicked() {
+                    pending = Some(p.kind);
+                }
+            });
+        }
+        if let Some(task) = &self.task
+            && let Work::Preload(..) = task.work
+        {
+            let p = task.progress.lock().map(|p| p.clone()).unwrap_or_default();
+            banner(ui, &format!("… {p}"), false);
+        }
+        self.toggle_card(ui, "owned_dlc", "m_owned_dlc", "m_owned_dlc_note", true);
+        self.toggle_card(ui, "rpc", "m_rpc_auto", "m_rpc_note", true);
+        if let Some(kind) = pending
+            && let Some(p) = mods::PRELOADS.iter().find(|p| p.kind == kind)
+        {
+            if paths::game_running() {
+                self.say(self.t("m_close_game"), Kind::Warning);
+            } else {
+                let ask = fmt(self.t("m_preload_get"), &[p.name, p.version, &((p.size >> 20).max(1)).to_string(), p.url]);
+                self.ask(ask, Kind::Question, Then::Preload(kind));
+            }
         }
     }
 

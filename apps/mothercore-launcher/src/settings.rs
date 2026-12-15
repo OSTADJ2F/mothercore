@@ -54,6 +54,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("priority", "off"),
     ("mmcss", "off"),
     ("mods", "on"),
+    ("owned_dlc", "off"),
+    ("rpc", "on"),
     ("extra", ""),
     ("reco_version", ""),
     ("driver_dismissed", ""),
