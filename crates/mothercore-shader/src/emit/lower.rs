@@ -126,7 +126,14 @@ pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
     }
     match lower_with_rq(parts, plan) {
         Ok(l) => Ok(l),
-        Err(_) => lower_with_rq(parts, auto_rq::Plan::default()),
+        Err(e) if QUERIES_ONLY.get() => Err(e),
+        Err(_) => {
+            let walk = lower_with_rq(parts, auto_rq::Plan::default());
+            if walk.is_err() {
+                QUERIES_HIDDEN.set(true);
+            }
+            walk
+        }
     }
 }
 
@@ -759,6 +766,8 @@ struct Lower<'a> {
     /// own value as a number (an opaque mask keyed by a dword it shares
     /// with another) would otherwise recurse until the stack overflows.
     balloting: HashSet<Value>,
+    /// Masks' dwords as numbers made by what wrote the masks ([`Self::mask_number`]).
+    mask_numbers: HashMap<Value, (V, V)>,
     /// Block writing each value.
     def_block: &'a HashMap<Value, usize>,
     /// IR block being lowered.
@@ -2965,6 +2974,56 @@ pub(super) fn with_measured_descriptors<R>(f: impl FnOnce() -> R) -> R {
 }
 
 thread_local! {
+    /// See [`with_mask_numbers`].
+    static MASK_NUMBERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with the number of a lane mask no ballot gives ([`MASK_ELSEWHERE`]) made as the
+/// scalar operation that wrote the mask makes it ([`Lower::mask_number`]). In a compute program
+/// that is the console's number bit for bit.
+pub(super) fn with_mask_numbers<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MASK_NUMBERS.set(self.0);
+        }
+    }
+    let _restore = Restore(MASK_NUMBERS.replace(true));
+    f()
+}
+
+thread_local! {
+    /// See [`with_queries_only`].
+    static QUERIES_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`take_queries_hidden`].
+    static QUERIES_HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with the ray walks [`auto_rq::analyze`] lifts to ray queries lowered as those
+/// queries or not at all: a refusal is then what stops the program with its queries, which the
+/// other forms of it ([`super::emit_forms`]) may answer. Without this [`lower`] goes back to the
+/// console's walk in software and gives that one's refusal. For a program that picks its
+/// acceleration structure from the view heap at run time that is always [`ONLY_DATA`] (the walk
+/// reads the structure's bytes through the descriptor, and the host has no such bytes to give:
+/// it never builds the console's nodes), whatever form is tried.
+pub(super) fn with_queries_only<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            QUERIES_ONLY.set(self.0);
+        }
+    }
+    let _restore = Restore(QUERIES_ONLY.replace(true));
+    f()
+}
+
+/// Whether a lowering on this thread since the last call was refused both with its ray queries
+/// and with the console's walk in their place, and gave the walk's refusal.
+pub(super) fn take_queries_hidden() -> bool {
+    QUERIES_HIDDEN.take()
+}
+
+thread_local! {
     /// See [`with_lane_pairs`].
     static LANE_PAIRS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_quad_mask`].
@@ -3727,6 +3786,7 @@ impl<'a> Lower<'a> {
             mask_ok: false,
             ballots: HashMap::new(),
             balloting: HashSet::new(),
+            mask_numbers: HashMap::new(),
             def_block: &fixed.def_block,
             cur_ir: 0,
             cur_site: (0, 0),
@@ -5559,6 +5619,12 @@ impl<'a> Lower<'a> {
         let made = self.def_block.get(&lo).copied();
         let whole = self.exchange.is_some() && !self.local && made.is_none_or(|b| self.all_lanes(b));
         if !self.x.st.active.contains(&lo) && !whole {
+            if MASK_NUMBERS.get()
+                && self.mask_data == MaskData::Console
+                && let Some((x, y)) = self.mask_number(lo)?
+            {
+                return Ok(if high { y } else { x });
+            }
             if self.exchange.is_some() && !self.local {
                 need(made.unwrap_or(0));
             }
@@ -5607,7 +5673,97 @@ impl<'a> Lower<'a> {
         Ok(if high { y } else { x })
     }
 
+    /// The dwords of the lane mask `lo` as the numbers a bitwise scalar operation makes of its
+    /// sources' numbers: what the registers hold, whichever lanes the mask has bits of. `None`
+    /// where no such operation wrote it.
+    ///
+    /// The structure takes the result of such an operation for a mask once a source may hold
+    /// one. A register that held a mask and then gets a number holds either where a path that
+    /// skips the number's load joins, so the bit fields cut out of it count as masks too, with
+    /// bits of lanes outside EXEC. No ballot gives those; the operation does.
+    fn mask_number(&mut self, lo: Value) -> Result<Option<(V, V)>, Why> {
+        if let Some(&xy) = self.mask_numbers.get(&lo) {
+            return Ok(Some(xy));
+        }
+        let p = self.x.p;
+        let Some(&b) = self.def_block.get(&lo) else {
+            return Ok(None);
+        };
+        let Some(inst) = p.blocks[b].insts.iter().find(|i| i.writes.iter().any(|w| w.1 == lo)) else {
+            return Ok(None);
+        };
+        let Fields::Sop {
+            dst: Some(Operand::Scalar { code, .. }),
+            src,
+            ..
+        } = &inst.fields
+        else {
+            return Ok(None);
+        };
+        let width = if p.wave64 { "_b64" } else { "_b32" };
+        let op = inst.name().strip_prefix("s_").and_then(|n| n.strip_suffix(width));
+        // (the operation, whether its second source is inverted, whether its result is)
+        let (bin, second, result) = match op {
+            Some("mov") => (None, false, false),
+            Some("not") => (None, false, true),
+            Some("and") => (Some(Bin::And), false, false),
+            Some("or") => (Some(Bin::Or), false, false),
+            Some("xor") => (Some(Bin::Xor), false, false),
+            Some("andn2") => (Some(Bin::And), true, false),
+            Some("orn2") => (Some(Bin::Or), true, false),
+            Some("nand") => (Some(Bin::And), false, true),
+            Some("nor") => (Some(Bin::Or), false, true),
+            Some("xnor") => (Some(Bin::Xor), false, true),
+            _ => return Ok(None),
+        };
+        if inst.write(Reg::S(*code)) != Some(lo) {
+            return Ok(None);
+        }
+        let ones = self.s.m.i32(u32::MAX);
+        let word = |l: &mut Self, h: u8| -> Result<V, Why> {
+            let mut x = l.source_half(inst, src.first(), h)?;
+            let y = match bin {
+                Some(_) => Some(l.source_half(inst, src.get(1), h)?),
+                None => None,
+            };
+            // Where the mask is written: what is made there holds wherever the mask is read.
+            let at = if b == l.cur_ir {
+                l.cur
+            } else {
+                l.tail[b].ok_or("a lane mask written after its use")?
+            };
+            if let (Some(bin), Some(mut y)) = (bin, y) {
+                if second {
+                    y = l.s.m.bin(at, Bin::Xor, y, ones);
+                }
+                x = l.s.m.bin(at, bin, x, y);
+            }
+            Ok(if result { l.s.m.bin(at, Bin::Xor, x, ones) } else { x })
+        };
+        let x = word(self, 0)?;
+        let y = if p.wave64 { word(self, 1)? } else { x };
+        self.mask_numbers.insert(lo, (x, y));
+        Ok(Some((x, y)))
+    }
+
     // ---- operands ----
+
+    /// Dword `h` of a 64-bit scalar source, dword 0 of a 32-bit one (inline integers
+    /// sign-extend, inline floats are doubles: [`inline64`]).
+    fn source_half(&mut self, inst: &Inst, op: Option<&Operand>, h: u8) -> Result<V, Why> {
+        match op {
+            Some(&Operand::Scalar { code, .. }) if code != NULL => {
+                let v = inst.read(Reg::S(code + h)).ok_or("an unread operand")?;
+                self.i32_of(v)
+            }
+            Some(&Operand::Const(k)) if inline64(k).is_some() => {
+                let x = inline64(k).expect("checked");
+                Ok(self.s.m.i32((x >> (32 * u32::from(h))) as u32))
+            }
+            Some(op) if h == 0 => self.operand(inst, op),
+            _ => Ok(self.s.m.i32(0)),
+        }
+    }
 
     fn operand(&mut self, inst: &Inst, op: &Operand) -> Result<V, Why> {
         match *op {
@@ -8798,22 +8954,8 @@ impl<'a> Lower<'a> {
             l.operand(inst, op)
         };
         let sext16 = |l: &mut Self| l.s.m.i32(i32::from(imm.unwrap_or(0) as i16) as u32);
-        // Dword `h` of 64-bit source `k` (inline integers sign-extend, inline
-        // floats are doubles: [`inline64`]).
-        let half = |l: &mut Self, k: usize, h: u8| -> Result<V, Why> {
-            match src.get(k) {
-                Some(&Operand::Scalar { code, .. }) if code != NULL => {
-                    let v = inst.read(Reg::S(code + h)).ok_or("an unread operand")?;
-                    l.i32_of(v)
-                }
-                Some(&Operand::Const(k)) if inline64(k).is_some() => {
-                    let x = inline64(k).expect("checked");
-                    Ok(l.s.m.i32((x >> (32 * u32::from(h))) as u32))
-                }
-                Some(op) if h == 0 => l.operand(inst, op),
-                _ => Ok(l.s.m.i32(0)),
-            }
-        };
+        // Dword `h` of 64-bit source `k`.
+        let half = |l: &mut Self, k: usize, h: u8| l.source_half(inst, src.get(k), h);
         if let Some(op) = name.strip_prefix("s_bitcmp") {
             // SCC is whether bit src1 (mod 32, or mod 64 for the 64-bit form)
             // of src0 is clear (bitcmp0) or set (bitcmp1).

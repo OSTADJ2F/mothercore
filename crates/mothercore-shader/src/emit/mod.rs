@@ -875,13 +875,26 @@ pub fn emit(
     res: &resource::Resources,
 ) -> Result<HostShader, ShaderError> {
     let _zone = mothercore_tracy::zone!("shader: emit");
+    let forms = || match emit_forms(c, native, p, st, io, res) {
+        // A descriptor only measured: once more with eight-dword loads taken for 2D
+        // images ([`lower::with_measured_descriptors`]).
+        Err(ShaderError::Unsupported { what, .. }) if what == lower::ONLY_DATA => {
+            lower::with_measured_descriptors(|| emit_forms(c, native, p, st, io, res))
+        }
+        // A number that counts as a lane mask no ballot gives: once more with it made from
+        // the numbers it was made of ([`lower::with_mask_numbers`]).
+        Err(ShaderError::Unsupported { what, .. }) if what == lower::MASK_ELSEWHERE => {
+            lower::with_mask_numbers(|| emit_forms(c, native, p, st, io, res))
+        }
+        r => r,
+    };
     ir::with_gone(by_hash::stripped_gone(c), || {
-        match emit_forms(c, native, p, st, io, res) {
-            // A descriptor only measured: once more with eight-dword loads taken for 2D
-            // images ([`lower::with_measured_descriptors`]).
-            Err(ShaderError::Unsupported { what, .. }) if what == lower::ONLY_DATA => {
-                lower::with_measured_descriptors(|| emit_forms(c, native, p, st, io, res))
-            }
+        lower::take_queries_hidden();
+        match forms() {
+            // Refused for the console's ray walk, which stood in for the program's ray queries
+            // once those were refused too: the forms once more for what stops the queries
+            // ([`lower::with_queries_only`]). Only for programs refused otherwise.
+            Err(_) if lower::take_queries_hidden() => lower::with_queries_only(forms),
             r => r,
         }
     })

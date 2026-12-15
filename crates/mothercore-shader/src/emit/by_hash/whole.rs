@@ -334,6 +334,10 @@
     // the transmission target was black in blocks of 8 x 4 tiles on
     // this program's group grid, one host wave's tiles of one list, differing from frame to
     // frame. Under vkd3d-proton the same form lost none.
+    // Each host wave reserving for itself behind that loop still lost tiles on an RTX 4080
+    // (issue #10). On a host of 32-lane waves `CODE` therefore replaces both reservations: each
+    // lane takes its own slot, and no value behind the loop depends on the wave. This form stays
+    // the one to make of what is left: no host wave needs the other's lanes for anything.
     (0x1aa2_47ed_3653_b616, Rule::LocalWaves),
     // CS_CalcRasterClassificationListCounts (eae3498e6553afa8) and its two siblings
     // (67353810417f6c19, 4e9b58cc637d9272): 1024 threads to a group, 896 or 928 dwords of LDS,

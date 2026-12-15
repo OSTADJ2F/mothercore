@@ -43,6 +43,8 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     0xBF8E_FFFF, // +0x84 s_sleep 0xffff
     0x8100_0481, // +0x88 s_add_i32 s0, 1, s4 (src_pops_exiting_wave_id for the 1)
 ];
+// The two stretches of TV_GenerateTiles' entries below.
+const TILE_LIST_SLOTS: [&[u32]; 2] = include!("tile_list_slots.rs");
 &[
     // CS_DefragHeap_ComputeRelocations: thread groups of 128, two console waves, LDS.
     //
@@ -629,6 +631,56 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0xBED8_0306, // 3038 s_mov_b32 s88, s6 (v_mov_b32 v105, s6)
             // 303c s_nop 0; 3040 s_nop 0 (v_readfirstlane_b32 s88, v105)
         ],
+    },
+    // TV_GenerateTiles 1aa247ed3653b616 (8x8x1, one lane per water tile of 8x8 half-size pixels):
+    // it makes the two lists CS_TV_Tiled 5dc3b25986622949 and TV_Tiled_LocalLights
+    // 6f225b641c5b0708 are dispatched over, one group per entry. Each lane looks for a local light
+    // that reaches its tile in the loop 0x288-0x694, which it leaves on its own (v10 = whether it
+    // found one, EXEC put back at 0x698), and stores the tile at 0x794 in one buffer: from the
+    // front where there is none (0x6a8-0x700, the count at byte 0 of s[36:39]), from the back
+    // where there is one (0x70c-0x774, the count at byte 32, the slot s2 - 1 - v5 with s2 the
+    // buffer's length).
+    //
+    // The title reserves the slots of a wave at once: the first lane of EXEC (`s_ff1_i32_b64`)
+    // adds the number of its lanes (`s_bcnt1_i32_b64`) to the count, and every lane takes the
+    // number that read (`v_readfirstlane_b32`) plus its place in EXEC (`v_mbcnt`). That gives
+    // each tile a slot of its own only where all of them are asked of the same lanes, which on
+    // the console they are. On a host of 32-lane waves ([`WHOLE`]'s LocalWaves) they are four
+    // wave operations after a loop the lanes leave one by one, and an NVIDIA driver need not have
+    // brought the lanes back together between any two of them: lanes that take their place from
+    // other lanes' numbers write over each other's tiles, and the tiles lost have no transmitted
+    // light. Seen on an RTX 4080 (issue #10): dark squares of 16x16 render pixels on the water
+    // where local lights reach, fixed to the screen, with the upscaler and with the title's TAA.
+    // The tiles kept there are those of certain lanes of the 8x8 group, the same all over the
+    // picture: (0, 4), (7, 4), (0, 0), (0, 2) and (0, 6) in 69 to 84% of 32 groups, those of rows
+    // 1 and 3 in 3 to 31%. Not every card does it: on an RTX 5070 (driver 32.0.16.2147) the
+    // title's code translated so lost none of 3.8 million made-up tiles.
+    //
+    // The replacement asks nothing of the wave: each lane adds 1 to the same count with the
+    // title's own atomic and takes what it returns, a number no other lane gets. The counts end
+    // the same, every slot below them holds one tile, and each list holds the same tiles
+    // (measured on the RTX 5070 over those inputs). Only their order within a list is left to
+    // the atomic, as that of the waves was, and nothing reads it: a tile's group loads the entry
+    // of its own number (5dc3b25986622949 at 0x44, 6f225b641c5b0708 at 0x6c). s14, s[2:3],
+    // s[12:13], s3 and v6, written in the stretches, are read nowhere after them before they are
+    // written again (v6 at 0x780), and the branches into 0x6e4 and 0x748 are in the stretches. A
+    // host with the console's waves keeps the title's code.
+    Code {
+        len: 2112,
+        fnv: 0x377a_8d97_4fb8_631f,
+        from: 0x6a8,
+        to: 0x704,
+        every_host: false,
+        words: TILE_LIST_SLOTS[0],
+    },
+    // TV_GenerateTiles 1aa247ed3653b616 again: the list of the tiles with local lights.
+    Code {
+        len: 2112,
+        fnv: 0x377a_8d97_4fb8_631f,
+        from: 0x70c,
+        to: 0x770,
+        every_host: false,
+        words: TILE_LIST_SLOTS[1],
     },
     // CS_TransmissionVolumetrics 6871d6e4b3ac9a10, the transmission volumetrics for water
     // run over the whole half-size image (8x8 groups, one console wave, group ids x and y
