@@ -850,6 +850,10 @@ struct Structure {
     updated: Option<(Arc<PostBuild>, u32)>,
     /// GPU VAs of DXR 1.2 OMM arrays attached per geometry (empty if none linked).
     omm_arrays: Vec<u64>,
+    /// The OMM array buffers this structure's build named, kept with it: a top level
+    /// built over this bottom level may still name them after the bottom level's own
+    /// record is replaced or ended, and the arrays must outlive that ([`Holds`]).
+    omms: Option<Arc<Omms>>,
 }
 
 impl Structure {
@@ -950,7 +954,7 @@ static BOTTOMS: AtomicU64 = AtomicU64::new(1);
 /// What the instance pass reads of a bottom level, with the chunks of its span (what a top
 /// level built over it holds of its memory); `None` for a top level.
 #[allow(clippy::type_complexity)]
-fn bottom(s: &Structure) -> Option<(u64, usize, usize, Option<(u64, u32, u32)>)> {
+fn bottom(s: &Structure) -> Option<(u64, usize, usize, Option<(u64, u32, u32)>, usize)> {
     use windows::core::Interface;
     (!s.top).then(|| {
         (
@@ -958,6 +962,9 @@ fn bottom(s: &Structure) -> Option<(u64, usize, usize, Option<(u64, u32, u32)>)>
             s.resource.as_raw() as usize,
             s.range.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize),
             s.span.as_ref().map(|p| p.chunks()),
+            // What a top level built over this bottom holds of its OMM arrays: part of
+            // the identity, so a swap of them alone still rebuilds the live table.
+            s.omms.as_ref().map_or(0, |o| Arc::as_ptr(o) as usize),
         )
     })
 }
@@ -970,6 +977,53 @@ fn put(m: &mut BTreeMap<u64, Structure>, at: u64, s: Structure) {
     let old = m.insert(at, s);
     if new != old.as_ref().and_then(bottom) {
         BOTTOMS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// `old`, unless `new` is the same allocation (then the new record keeps it alive).
+fn unless_same<T>(old: &Option<Arc<T>>, new: &Option<Arc<T>>) -> Option<Arc<T>> {
+    match (old, new) {
+        (Some(o), Some(n)) if Arc::ptr_eq(o, n) => None,
+        (Some(o), _) => Some(o.clone()),
+        _ => None,
+    }
+}
+
+/// Keeps replaced holds/spans alive until list `l`'s submission has run: a rebuild
+/// recorded on that list may still read what the replaced top level held, so releasing
+/// it at record time races the GPU. Dropping rides the list's own retire-at-finish.
+fn keep_until_run(l: &HostList, kept: Vec<(Option<Arc<Holds>>, Option<Arc<Span>>)>) {
+    if kept.is_empty() {
+        return;
+    }
+    // `defer_host` takes `Fn`, so the payload rides in a slot the closure takes
+    // from on its (single) run.
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(Some(kept)));
+    l.defer_host(move || {
+        let taken = kept.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(taken) = taken {
+            crate::host::retire(taken);
+        }
+    });
+}
+
+/// Maps `s` at `at` like [`put`], but a top level replacing the top level mapped there
+/// keeps what the old one held (its bottom levels' holds and spans) on list `l` until
+/// that list has run: the rebuild has not run yet, and the old contents may be read by
+/// builds recorded ahead of it.
+fn put_on(l: &HostList, m: &mut BTreeMap<u64, Structure>, at: u64, s: Structure) {
+    let kept = if s.top {
+        m.get(&at)
+            .filter(|o| o.top)
+            .map(|o| (unless_same(&o.holds, &s.holds), unless_same(&o.span, &s.span)))
+    } else {
+        None
+    };
+    put(m, at, s);
+    if let Some(kept) = kept
+        && (kept.0.is_some() || kept.1.is_some())
+    {
+        keep_until_run(l, vec![kept]);
     }
 }
 
@@ -1058,7 +1112,7 @@ static LIVE: Mutex<Option<(u64, Arc<Live>)>> = Mutex::new(None);
 /// since, else made here (the map is locked for the reading of its entries only).
 fn live() -> Arc<Live> {
     let mut kept = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let (at, table, offsets, mut buffers, leases, spans, ranges) = {
+    let (at, table, offsets, mut buffers, leases, spans, ranges, mut omms) = {
         let m = map_read();
         let at = BOTTOMS.load(Ordering::Relaxed);
         if let Some((made_at, live)) = kept.as_ref()
@@ -1087,20 +1141,48 @@ fn live() -> Arc<Live> {
                 )
             });
         let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, count);
-        (at, table, offsets, buffers, leases, spans, ranges)
+        // The OMM arrays of the bottom levels alive: what a top level built over them
+        // holds of theirs (collected here, under the same read, not through live_parts).
+        let omms: Vec<Arc<Omms>> = m
+            .as_ref()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .filter(|s| !s.top)
+            .filter_map(|s| s.omms.clone())
+            .collect();
+        (at, table, offsets, buffers, leases, spans, ranges, omms)
     };
     // (in the order of the title addresses: the map's)
     buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
     buffers.dedup_by_key(|r| r.as_raw() as usize);
+    omms.sort_unstable_by_key(|o| Arc::as_ptr(o) as usize);
+    omms.dedup_by_key(|o| Arc::as_ptr(o) as usize);
     let live = Arc::new(Live {
         table,
         offsets,
         ranges: Arc::new(ranges),
-        holds: Arc::new(Holds { buffers, leases, spans }),
+        holds: Arc::new(Holds { buffers, leases, spans, omms }),
     });
     TABLES.fetch_add(1, Ordering::Relaxed);
     *kept = Some((at, live.clone()));
     live
+}
+
+/// The OMM array buffers one bottom level's build named (one per linked geometry):
+/// held together so a structure keeps every array its geometry descriptions point at
+/// for as long as the structure stands ([`Structure::omms`], [`Holds::omms`]).
+struct Omms(Vec<ID3D12Resource>);
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for Omms {}
+// SAFETY: as above.
+unsafe impl Sync for Omms {}
+
+impl Omms {
+    /// The arrays `links` names, if any link is present.
+    fn of(links: &[Option<crate::rt_omm_bake::OmmLink>]) -> Option<Arc<Omms>> {
+        let arrays: Vec<ID3D12Resource> = links.iter().flatten().map(|l| l.array.clone()).collect();
+        (!arrays.is_empty()).then(|| Arc::new(Omms(arrays)))
+    }
 }
 
 /// What a top level holds of the bottom levels alive when it was built ([`Live`]): the buffers
@@ -1117,6 +1199,11 @@ struct Holds {
     leases: Vec<Arc<Lease>>,
     #[allow(dead_code)]
     spans: Vec<Arc<Span>>,
+    /// The OMM array buffers of the bottom levels alive when the top level was built:
+    /// kept so no array it may name is released while it stands (their VAs ride in the
+    /// bottom levels' geometry descriptions).
+    #[allow(dead_code)]
+    omms: Vec<Arc<Omms>>,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Holds {}
@@ -1790,27 +1877,30 @@ fn shown_built(
     span: &Option<Arc<Span>>,
     holds: &Option<Arc<Holds>>,
 ) {
+    let mut before: Vec<(Option<Arc<Holds>>, Option<Arc<Span>>)> = Vec::new();
+    let mut in_place = false;
     {
         let mut s = heap_slots();
         if let Some(s) = s.as_mut()
             && s.built.get(&dest).is_some_and(|b| b.gpu == gpu)
         {
             // Built in place: the slots show this buffer already, and keep what it holds now
-            // (the bottom levels of before go once the submissions running now have finished;
-            // a list that binds the slots keeps them too, `heap_structures`).
+            // (the bottom levels of before go once this list has run; a list that binds the
+            // slots keeps them too, `heap_structures`).
             let shown = s.built.get_mut(&dest).into_iter().chain(
                 s.by_handle.values_mut().filter(|(t, _)| *t == dest).filter_map(|(_, now)| now.as_mut()),
             );
             for now in shown.filter(|n| n.gpu == gpu) {
-                if let Some(old) = std::mem::replace(&mut now.holds, holds.clone()) {
-                    crate::host::retire(old);
-                }
-                if let Some(old) = std::mem::replace(&mut now.span, span.clone()) {
-                    crate::host::retire(old);
-                }
+                let old_holds = std::mem::replace(&mut now.holds, holds.clone());
+                let old_span = std::mem::replace(&mut now.span, span.clone());
+                before.push((old_holds, old_span));
             }
-            return;
+            in_place = true;
         }
+    }
+    if in_place {
+        keep_until_run(l, before);
+        return;
     }
     let shown = Shown { resource: resource.clone(), gpu, span: span.clone(), holds: holds.clone() };
     l.defer_host(move || {
@@ -2297,6 +2387,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         let (from_gpu, top, holds) = (from.gpu, from.top, from.holds.clone());
         let (build_flags, geom_sig) = (from.build_flags, from.geom_sig);
         let omm_arrays = from.omm_arrays.clone();
+        let omms = from.omms.clone();
         // A compacted structure takes updates as its source did (D3D12 keeps in it what an
         // update needs while ALLOW_UPDATE is set, and an update's output needs its input's
         // bytes: the title updates it in place, in the range of the compacted size) and is not
@@ -2378,7 +2469,8 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         l.keep(&resource);
         keep_span(l, &from_span);
         keep_span(l, &span);
-        put(
+        put_on(
+            l,
             m,
             dest,
             Structure {
@@ -2398,6 +2490,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 compacted,
                 updated,
                 omm_arrays,
+                omms,
             },
         );
         if !top {
@@ -3245,10 +3338,19 @@ fn record_jobs(
         })
         .sum();
     let mut passes = false;
+    // Whether an all-resources barrier has ordered this list after the title's own
+    // writes: our decode and instance passes read title memory (packed indices,
+    // skinned positions, instance descriptions) the title's shaders may have just
+    // written earlier on this list.
+    let mut after_title_writes = false;
     let mut written: Vec<ID3D12Resource> = Vec::new();
     if decoded > 0
         && let Some(out) = buffer(decoded, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing decoded inputs")
     {
+        // SAFETY: an open list; an all-resources UAV barrier orders every buffer the
+        // title may have written at once.
+        unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
+        after_title_writes = true;
         // SAFETY: a live buffer.
         let base = unsafe { out.GetGPUVirtualAddress() };
         let mut at = 0u64;
@@ -3359,6 +3461,12 @@ fn record_jobs(
         let array_gpu = ready.copies.gpu + array.at;
         // SAFETY: an open list, live buffers.
         unsafe {
+            if first_instance && !after_title_writes && !repeated_array {
+                // No decode pass ordered us after the title's writes on this list yet:
+                // the instance descriptions are the title's, just written.
+                l.list.ResourceBarrier(&[uav_barrier()]);
+                after_title_writes = true;
+            }
             if first_instance || repeated_array {
                 // Order before any prior dispatch on this list that read the array, or
                 // when two TLAS builds in the same batch target the same array offset.
@@ -3616,6 +3724,10 @@ fn record_jobs(
                     prepared.note_aborted();
                 }
             }
+            // The arrays this structure names from here on, kept with it (the links
+            // themselves ride the list below; the record and top levels built over it
+            // keep the arrays through their holds).
+            let omms = chosen_omm.as_ref().and_then(|_| Omms::of(&omm_links));
             let desc_ptr = if let Some((pin, _, _, _)) = chosen_omm {
                 for link in omm_links.iter().flatten() {
                     l.keep(&link.array);
@@ -3702,7 +3814,8 @@ fn record_jobs(
             }
             let (compacted, updated) =
                 if updating { (m.get(&job.dest).and_then(|s| s.compacted.clone()), slot) } else { (slot, None) };
-            put(
+            put_on(
+                l,
                 m,
                 job.dest,
                 Structure {
@@ -3722,6 +3835,7 @@ fn record_jobs(
                     compacted,
                     updated,
                     omm_arrays,
+                    omms,
                 },
             );
             descs.push((
