@@ -325,6 +325,11 @@ pub fn write(files: &Files, values: &mut Values, opt: &Opt, value: &str) -> std:
     // A file that is there but cannot be read is left as it is: written from nothing, it would
     // lose every other line.
     let text = read_existing(path)?.unwrap_or_default();
+    // The folder (`data\<title>`, before a Play or the game made it) is made first: without it
+    // the write fails with ERROR_PATH_NOT_FOUND ("os error 3") and the change is lost.
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     std::fs::write(path, with_value(&text, &opt.key, value))?;
     values.set(opt, value);
     Ok(())
@@ -431,6 +436,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(again, values);
         assert_eq!((again.get(wheel), again.get(gamma)), ("1", "default"));
+    }
+
+    #[test]
+    fn a_write_makes_the_folder_the_file_lives_in() {
+        // Before the game's first run there is no `data\<title>` yet: the change must land
+        // (it used to fail with os error 3, "Not saved" on the page).
+        let dir = std::env::temp_dir().join(format!("mothercore-options-folders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = Files { settings: dir.join("data").join("7952987A").join("settings.ini"), menu: dir.join("menu_style.ini"), controls: dir.join("controls.ini") };
+        let cat = parse(SAMPLE).unwrap();
+        let mut values = Values::read(&cat, &files);
+        let gamma = &cat.tabs[0].sections[0].opts[0];
+        write(&files, &mut values, gamma, "1.2").unwrap();
+        let again = Values::read(&cat, &files);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(again.get(gamma), "1.2");
     }
 
     #[test]
