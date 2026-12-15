@@ -1,11 +1,18 @@
 # Mothercore
 
-**A native x86-64 Windows compatibility layer and D3D12.X → D3D12 runtime.**
+**A native x86-64 Windows compatibility layer and D3D12.X → D3D12 runtime (`v0.3.1`).**
 
-Mothercore maps and executes x86-64 console binaries directly on your host CPU with zero CPU emulation, translates system and DirectStorage calls natively through its HLE layer, and compiles RDNA2 (GFX10) shaders to **100% native PC DXIL** (with automatic DXR 1.1 `RayQuery` hardware ray-tracing lifting) on DirectX 12.
+Mothercore maps and executes x86-64 console binaries directly on your host CPU with zero CPU emulation, translates system and DirectStorage calls natively through its HLE layer, and compiles RDNA2 (GFX10) shaders to **100% native PC DXIL** (with automatic DXR 1.1 `RayQuery` hardware ray-tracing lifting and zero HLSL replacement overrides by default) on DirectX 12.
+
+Runtime configuration uses native `MOTHERCORE_*` environment variables (see [Environment Variables](docs/environment-variables.md)), CLI flags on `mothercore.exe`, and the embedded Cyber-Glass Launcher / `F10` Settings Menu.
 
 > [!NOTE]
 > **This repository contains source code only — no third-party binaries, assets, or copyrighted content are included.** You must supply your own legally obtained files.
+
+**Verification & Reference Runs:**
+- Pre-benchmark verification checklist & reference runs (`LOOP_LIMIT = 0`, zero dropped pipeline/RT draws, zero forced fence bypasses, Frame Generation off by default): [Pre-Benchmark Verification](docs/pre-benchmark-verification.md)
+- Runtime switches & CLI reference (`MOTHERCORE_*` only): [Environment Variables](docs/environment-variables.md)
+- Known crash offsets & diagnostics: [Troubleshooting & Crashes](docs/troubleshooting-and-crashes.md)
 
 ---
 
@@ -35,7 +42,9 @@ Mothercore maps and executes x86-64 console binaries directly on your host CPU w
 | **Storage** | SSD with 5+ GB free for shader & pipeline caches | NVMe SSD |
 
 > [!IMPORTANT]
-> **NVIDIA GPUs:** Set the NVIDIA driver shader heap size to **1024–2048 MiB** once via `mothercore.exe nv-profile --mb 1024` (or `launcher/nvidia-shader-heap.cmd` as Administrator) to prevent `0x887A0005` Device Lost errors under heavy shader workloads.
+> **NVIDIA GPUs:** Set the NVIDIA driver shader heap size to **1024–2048 MiB** once via `mothercore.exe nv-profile --mb 1024` (or `launcher/nvidia-shader-heap.cmd` as Administrator) to prevent `0x887A0005` Device Lost errors under heavy shader workloads. Mothercore and the reference benchmark never modify driver settings automatically — apply this profile on the host beforehand.
+
+You also need a complete GTA VI game directory (`game_scarlett_master.exe` alongside `appdata0.rpf`, the remaining `.rpf` archives, and `data/ttdb/graphics/ttdb_graphics.ttpf`). On 16 GB systems, configure a page file so the total RAM + page file commit limit is at least 40 GB.
 
 ---
 
@@ -94,21 +103,20 @@ The output binary is produced at `target\release\mothercore.exe`.
 
 ---
 
-## Security & Binary Verification (`v0.3.0`)
+## Security & Binary Verification (`v0.3.1`)
 
-Every release binary is built directly from this open-source repository with stripped debug symbols and zero embedded local paths.
+Every release binary is built directly from this open-source repository with stripped debug symbols and zero embedded local paths. Place `mothercore.exe` in a writable folder (avoid `Program Files`).
 
 | Check | Result |
 |---|---|
-| **Release Binary** | `mothercore.exe` (`v0.3.0`, 34.09 MB) |
-| **SHA-256** | `e768e1e495ce0cad64ae060dc0c8c6bc2d5ba5d8010895cc43d2a05fb5bf0788` |
-| **Windows Defender (`MpCmdRun`)** | Clean — **0 threats detected** |
-| **VirusTotal** | [View VirusTotal Report](https://www.virustotal.com/gui/file/e768e1e495ce0cad64ae060dc0c8c6bc2d5ba5d8010895cc43d2a05fb5bf0788) |
+| **Release Binary** | `mothercore.exe` (`v0.3.1`, 31,937,024 bytes) |
+| **SHA-256** | `6b0f187c22df7c021d874032319019268e597d0dd774f4c8e7862a8f759e05d5` |
 
-Verify locally in PowerShell:
+Verify locally in PowerShell before launching:
 ```powershell
 (Get-FileHash .\mothercore.exe -Algorithm SHA256).Hash.ToLower()
 ```
+Confirm the hash matches exactly. On first launch, let the Cyber-Glass Launcher fetch the required **DirectX 12 Agility SDK** (`D3D12/D3D12Core.dll`) and optional upscaler/frame-generation DLLs (`fsr/`, `dlss/`), or place them manually beside `mothercore.exe`.
 
 ---
 
@@ -124,6 +132,22 @@ Verify locally in PowerShell:
 | `crates/mothercore-shader` | GFX10 decoder, SSA IR, Auto-RayQuery lifter, and native PC DXIL emitter |
 | `crates/mothercore-formats` | Texture layouts, AVX2 SIMD BCPack, and audio decoders (zero external dependencies) |
 | `crates/mothercore-pipeline` | Content-addressed disk cache and converter traits |
+
+---
+
+## Reporting Issues
+
+1. Check [Troubleshooting & Crashes](docs/troubleshooting-and-crashes.md) first if you hit exit code `-2147483645` (`0x80000003`) — `crashes.log` (`data/7952987A/crashes.log`, opened via *Tools > Saves* in the launcher) prints the exact `+0x...` offset.
+2. Bundle your logs using *Tools > Make zip* in the launcher or `.\mothercore.exe zip-logs` (collects `play.log`, `crashes.log`, `options.ini`, `controls.ini`, and `settings.ini`) — or attach `play.zip` / `crashes.log` directly. Review the archive before sharing.
+3. **On GPU hangs or device removal (`0x887A0005` / `0x887A0006`):** Relaunch with `MOTHERCORE_D3D12_DRED=1` so the log records the command each list stopped at and the faulting GPU address. If the title's 30-second hang watchdog triggers (`+0x23cf683`), set `MOTHERCORE_STACKS_AT_KILL=1` to capture thread stacks.
+4. **Open tracking:** Issue #8 (`0x80000003` at title `+0x1330a44`) remains open pending full logs.
+
+---
+
+## Versioning
+
+- **Current stable release:** `v0.3.1`
+- **`v0.3.2`:** Not created yet.
 
 ---
 
