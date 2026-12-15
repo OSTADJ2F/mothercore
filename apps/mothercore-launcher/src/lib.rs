@@ -11,6 +11,7 @@ mod services;
 mod settings;
 mod system;
 mod texts;
+mod theme;
 mod theme_fx;
 mod tray;
 mod ui;

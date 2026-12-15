@@ -1,6 +1,7 @@
 //! Mothercore Cyber-Glass visual assets, textures, and refined 60 FPS animations.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, pos2, vec2};
+use crate::theme as t;
 
 pub const HERO_W: usize = 720;
 pub const HERO_H: usize = 380;
@@ -16,15 +17,6 @@ const PROMO_RGBA: &[u8] = include_bytes!("../assets/promo_card.rgba");
 const LOGO_RGBA: &[u8] = include_bytes!("../assets/logo_64.rgba");
 const ICON_RGBA: &[u8] = include_bytes!("../assets/logo_32.rgba");
 
-pub const CYAN: Color32 = Color32::from_rgb(56, 232, 255);
-pub const CORAL: Color32 = Color32::from_rgb(242, 108, 91);
-pub const CORAL_HOVER: Color32 = Color32::from_rgb(255, 128, 110);
-pub const CORAL_DOWN: Color32 = Color32::from_rgb(206, 82, 68);
-pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
-pub const GLASS_BG: Color32 = Color32::from_rgb(17, 26, 39);
-pub const GLASS_BORDER: Color32 = Color32::from_rgb(36, 54, 74);
-/// The neutral of a badge that is information, not a state (the green and cyan ones are states).
-pub const SLATE: Color32 = Color32::from_rgb(170, 190, 212);
 
 /// `s` cut to fit `max_w` in `font`, with an ellipsis where it was cut.
 pub fn fit_text(ui: &egui::Ui, s: &str, font: &FontId, max_w: f32) -> String {
@@ -89,8 +81,8 @@ fn cover_uv(rect: Rect, img_w: f32, img_h: f32, y_bias: f32) -> Rect {
 pub fn paint_logo_emblem(ui: &egui::Ui, tex: &TextureHandle, center: Pos2, size: f32, t: f64) {
     let p = ui.painter();
     let pulse = (t * 1.8).sin() as f32 * 0.5 + 0.5;
-    p.circle_filled(center, size * 0.55 + pulse * 1.5, Color32::from_rgba_unmultiplied(56, 232, 255, (10.0 + pulse * 10.0) as u8));
-    p.circle_stroke(center, size * 0.53, Stroke::new(1.0, Color32::from_rgba_unmultiplied(56, 232, 255, (42.0 + pulse * 36.0) as u8)));
+    p.circle_filled(center, size * 0.55 + pulse * 1.5, t::alpha(t::cyan(), (10.0 + pulse * 10.0) as u8));
+    p.circle_stroke(center, size * 0.53, Stroke::new(1.0, t::alpha(t::cyan(), (42.0 + pulse * 36.0) as u8)));
     let rect = Rect::from_center_size(center, vec2(size, size));
     p.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 }
@@ -109,7 +101,7 @@ pub fn paint_pulse_dot(ui: &egui::Ui, center: Pos2, color: Color32, t: f64) {
 pub fn paint_animated_stripe(ui: &egui::Ui, t: f64) {
     let rect = ui.max_rect();
     let p = ui.painter();
-    p.rect_filled(rect, 0.0, Color32::from_rgb(24, 38, 54));
+    p.rect_filled(rect, 0.0, t::card());
     let w = rect.width();
     if w <= 1.0 {
         return;
@@ -126,7 +118,7 @@ pub fn paint_animated_stripe(ui: &egui::Ui, t: f64) {
             pos2((cx + hw).min(rect.right()), rect.bottom()),
         );
         if seg.width() > 0.0 {
-            p.rect_filled(seg, 0.0, Color32::from_rgba_unmultiplied(56, 232, 255, alpha));
+            p.rect_filled(seg, 0.0, t::alpha(t::cyan(), alpha));
         }
     }
 }
@@ -151,11 +143,11 @@ pub fn paint_play_button(
     // Subtle outer glow
     if enabled && !ending {
         let glow_alpha = if hover { 34 + (pulse * 14.0) as u8 } else { 14 + (pulse * 12.0) as u8 };
-        p.rect_filled(rect.expand(3.0), CornerRadius::same(9), Color32::from_rgba_unmultiplied(242, 108, 91, glow_alpha));
+        p.rect_filled(rect.expand(3.0), CornerRadius::same(9), t::alpha(t::accent(), glow_alpha));
     }
 
     let fill = if !enabled {
-        Color32::from_rgb(36, 46, 60)
+        t::field_down()
     } else if ending {
         if down {
             Color32::from_rgb(48, 22, 26)
@@ -165,11 +157,11 @@ pub fn paint_play_button(
             Color32::from_rgb(52, 22, 28)
         }
     } else if down {
-        CORAL_DOWN
+        t::accent_down()
     } else if hover {
-        CORAL_HOVER
+        t::accent_hover()
     } else {
-        CORAL
+        t::accent()
     };
 
     p.rect_filled(rect, CornerRadius::same(6), fill);
@@ -199,15 +191,15 @@ pub fn paint_play_button(
     }
 
     let border = if ending {
-        Stroke::new(1.0, Color32::from_rgb(242, 92, 92))
+        Stroke::new(1.0, t::bad())
     } else if enabled {
         Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 220, 212, if hover { 130 } else { 72 }))
     } else {
-        Stroke::new(1.0, GLASS_BORDER)
+        Stroke::new(1.0, t::card_line())
     };
     p.rect_stroke(rect, CornerRadius::same(6), border, StrokeKind::Inside);
 
-    let text_color = if enabled { Color32::WHITE } else { Color32::from_rgb(120, 134, 152) };
+    let text_color = if enabled { Color32::WHITE } else { t::dim() };
     let font_main = FontId::new(18.0, FontFamily::Name("cond".into()));
     let font_sub = FontId::new(9.5, FontFamily::Name("semibold".into()));
 
@@ -215,7 +207,7 @@ pub fn paint_play_button(
         let left = rect.left() + 18.0;
         let cy = rect.center().y;
         if ending {
-            p.rect_filled(Rect::from_center_size(pos2(left + 6.0, cy), vec2(11.0, 11.0)), CornerRadius::same(2), CORAL);
+            p.rect_filled(Rect::from_center_size(pos2(left + 6.0, cy), vec2(11.0, 11.0)), CornerRadius::same(2), t::accent());
         } else {
             p.add(Shape::convex_polygon(
                 vec![pos2(left, cy - 7.5), pos2(left + 12.5, cy), pos2(left, cy + 7.5)],
@@ -230,7 +222,7 @@ pub fn paint_play_button(
         let left = rect.center().x - (12.0 + 10.0 + tw) * 0.5;
         let cy = rect.center().y;
         if ending {
-            p.rect_filled(Rect::from_center_size(pos2(left + 6.0, cy), vec2(10.0, 10.0)), CornerRadius::same(1), CORAL);
+            p.rect_filled(Rect::from_center_size(pos2(left + 6.0, cy), vec2(10.0, 10.0)), CornerRadius::same(1), t::accent());
         } else {
             p.add(Shape::convex_polygon(
                 vec![pos2(left, cy - 7.0), pos2(left + 12.0, cy), pos2(left, cy + 7.0)],
@@ -277,13 +269,13 @@ pub fn paint_hero_banner(ui: &mut egui::Ui, tex: &Textures, version: &str, hw_li
 
         // 1. Background hero artwork (cover-fit)
         let uv = cover_uv(rect, HERO_W as f32, HERO_H as f32, 0.44);
-        clip.image(tex.hero.id(), rect, uv, Color32::WHITE);
+        clip.image(tex.hero.id(), rect, uv, t::hero_tint());
 
         // 2. Subtle breathing reactor core aura
         let pulse = (t * 2.0).sin() as f32 * 0.5 + 0.5;
         let core_pos = pos2(rect.left() + rect.width() * 0.50, rect.top() + rect.height() * 0.48);
-        clip.circle_filled(core_pos, 84.0 + pulse * 18.0, Color32::from_rgba_unmultiplied(56, 232, 255, (12.0 + pulse * 14.0) as u8));
-        clip.circle_filled(core_pos, 40.0 + pulse * 10.0, Color32::from_rgba_unmultiplied(56, 232, 255, (18.0 + pulse * 20.0) as u8));
+        clip.circle_filled(core_pos, 84.0 + pulse * 18.0, t::alpha(t::cyan(), (12.0 + pulse * 14.0) as u8));
+        clip.circle_filled(core_pos, 40.0 + pulse * 10.0, t::alpha(t::cyan(), (18.0 + pulse * 20.0) as u8));
 
         // 3. Refined drifting micro-sparks
         for i in 0..14 {
@@ -298,9 +290,9 @@ pub fn paint_hero_banner(ui: &mut egui::Ui, tex: &Textures, version: &str, hw_li
             let is_coral = i % 4 == 0;
             let alpha = (fade * if is_coral { 130.0 } else { 155.0 }) as u8;
             let col = if is_coral {
-                Color32::from_rgba_unmultiplied(242, 108, 91, alpha)
+                t::alpha(t::accent(), alpha)
             } else {
-                Color32::from_rgba_unmultiplied(56, 232, 255, alpha)
+                t::alpha(t::cyan(), alpha)
             };
             let r = 1.2 + (i % 2) as f32 * 0.5;
             clip.circle_filled(pos2(x, y), r, col);
@@ -308,7 +300,7 @@ pub fn paint_hero_banner(ui: &mut egui::Ui, tex: &Textures, version: &str, hw_li
 
         // 4. Delicate holographic scanline
         let scan_y = rect.top() + (((t * 0.14) % 1.0) as f32) * rect.height();
-        clip.hline(rect.x_range(), scan_y, Stroke::new(1.0, Color32::from_rgba_unmultiplied(56, 232, 255, 22)));
+        clip.hline(rect.x_range(), scan_y, Stroke::new(1.0, t::alpha(t::cyan(), 22)));
 
         // 5. Smooth 16-step left-to-right scrim + subtle bottom fade for crisp readability
         let steps = 16;
@@ -320,19 +312,19 @@ pub fn paint_hero_banner(ui: &mut egui::Ui, tex: &Textures, version: &str, hw_li
             clip.rect_filled(
                 Rect::from_min_max(pos2(rect.left() + scrim_w * f0, rect.top()), pos2(rect.left() + scrim_w * f1, rect.bottom())),
                 0.0,
-                Color32::from_rgba_unmultiplied(10, 16, 25, a),
+                t::alpha(t::base(), a),
             );
         }
         clip.rect_filled(
             Rect::from_min_max(pos2(rect.left(), rect.bottom() - 48.0), rect.max),
             0.0,
-            Color32::from_rgba_unmultiplied(10, 16, 25, 115),
+            t::alpha(t::base(), 115),
         );
 
         // 6. Clean border & minimal corner ticks
-        p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, GLASS_BORDER), StrokeKind::Inside);
+        p.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, t::card_line()), StrokeKind::Inside);
         let tick = 10.0;
-        let tick_stroke = Stroke::new(1.5, Color32::from_rgba_unmultiplied(56, 232, 255, (120.0 + pulse * 60.0) as u8));
+        let tick_stroke = Stroke::new(1.5, t::alpha(t::cyan(), (120.0 + pulse * 60.0) as u8));
         p.line_segment([pos2(rect.left() + 1.0, rect.top() + tick), pos2(rect.left() + 1.0, rect.top() + 1.0)], tick_stroke);
         p.line_segment([pos2(rect.left() + 1.0, rect.top() + 1.0), pos2(rect.left() + tick, rect.top() + 1.0)], tick_stroke);
         p.line_segment([pos2(rect.right() - 1.0, rect.bottom() - tick), pos2(rect.right() - 1.0, rect.bottom() - 1.0)], tick_stroke);
@@ -342,11 +334,11 @@ pub fn paint_hero_banner(ui: &mut egui::Ui, tex: &Textures, version: &str, hw_li
         let left_x = rect.left() + 26.0;
         let tag_text = "NATIVE DXIL  ·  HW RAY TRACING  ·  DLSS & FSR";
         let tag_font = FontId::new(9.5, FontFamily::Name("semibold".into()));
-        let tag_w = ui.fonts_mut(|f| f.layout_no_wrap(tag_text.to_owned(), tag_font.clone(), CYAN).size().x) + 18.0;
+        let tag_w = ui.fonts_mut(|f| f.layout_no_wrap(tag_text.to_owned(), tag_font.clone(), t::cyan()).size().x) + 18.0;
         let tag_rect = Rect::from_min_size(pos2(left_x, rect.top() + 20.0), vec2(tag_w, 20.0));
-        p.rect_filled(tag_rect, CornerRadius::same(4), Color32::from_rgba_unmultiplied(14, 26, 40, 215));
-        p.rect_stroke(tag_rect, CornerRadius::same(4), Stroke::new(1.0, Color32::from_rgba_unmultiplied(56, 232, 255, 95)), StrokeKind::Inside);
-        p.text(tag_rect.center(), Align2::CENTER_CENTER, tag_text, tag_font, CYAN);
+        p.rect_filled(tag_rect, CornerRadius::same(4), t::alpha(t::card(), 215));
+        p.rect_stroke(tag_rect, CornerRadius::same(4), Stroke::new(1.0, t::alpha(t::cyan(), 95)), StrokeKind::Inside);
+        p.text(tag_rect.center(), Align2::CENTER_CENTER, tag_text, tag_font, t::cyan());
 
         let title_font = FontId::new(26.0, FontFamily::Name("cond".into()));
         let brand_rect = p.text(pos2(left_x, rect.top() + 50.0), Align2::LEFT_TOP, "MOTHERCORE", title_font.clone(), Color32::WHITE);
@@ -355,7 +347,7 @@ pub fn paint_hero_banner(ui: &mut egui::Ui, tex: &Textures, version: &str, hw_li
             Align2::LEFT_TOP,
             "// SYSTEM CORE",
             FontId::new(17.0, FontFamily::Name("cond".into())),
-            Color32::from_rgba_unmultiplied(56, 232, 255, 210),
+            t::alpha(t::cyan(), 210),
         );
 
         p.text(
@@ -363,14 +355,14 @@ pub fn paint_hero_banner(ui: &mut egui::Ui, tex: &Textures, version: &str, hw_li
             Align2::LEFT_TOP,
             format!("Version {version}  ·  DirectX 12.X Native Runtime"),
             FontId::new(12.5, FontFamily::Name("semibold".into())),
-            Color32::from_rgb(204, 222, 238),
+            t::text(),
         );
         clip.text(
             pos2(left_x, rect.top() + 104.0),
             Align2::LEFT_TOP,
             hw_line,
             FontId::new(11.5, FontFamily::Proportional),
-            Color32::from_rgb(138, 166, 192),
+            t::sub(),
         );
     }
 
@@ -395,12 +387,12 @@ pub fn paint_hero_banner(ui: &mut egui::Ui, tex: &Textures, version: &str, hw_li
         let resp = ui.interact(r, ui.scope_id().with("hero_fix"), Sense::click()).on_hover_text(play.missing_tip).on_hover_cursor(egui::CursorIcon::PointingHand);
         let hover = resp.hovered();
         let p = ui.painter();
-        let bg = if hover { Color32::from_rgba_unmultiplied(28, 44, 64, 235) } else { Color32::from_rgba_unmultiplied(15, 24, 37, 215) };
+        let bg = if hover { t::alpha(t::field(), 235) } else { t::alpha(t::base(), 215) };
         p.rect_filled(r, CornerRadius::same(6), bg);
-        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, if hover { CORAL } else { Color32::from_rgba_unmultiplied(242, 108, 91, 130) }), StrokeKind::Inside);
-        p.circle_filled(pos2(r.left() + 14.0, r.center().y), 3.5, CORAL);
-        p.text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, text, font, Color32::from_rgb(226, 238, 248));
-        paint_chevron(p, pos2(r.right() - 16.0, r.center().y), Color32::from_rgb(226, 238, 248));
+        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, if hover { t::accent() } else { t::alpha(t::accent(), 130) }), StrokeKind::Inside);
+        p.circle_filled(pos2(r.left() + 14.0, r.center().y), 3.5, t::accent());
+        p.text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, text, font, t::text());
+        paint_chevron(p, pos2(r.right() - 16.0, r.center().y), t::text());
         if resp.clicked() {
             action = HeroAction::Fix;
         }
@@ -436,41 +428,41 @@ pub fn paint_highlight_strip(
 
     // Left Card: Core Engine + Promo Artwork
     let left_rect = Rect::from_min_size(row_rect.min, vec2(card_w, card_h));
-    p.rect_filled(left_rect, CornerRadius::same(8), GLASS_BG);
+    p.rect_filled(left_rect, CornerRadius::same(8), t::card());
     let img_w = (card_w * 0.38).clamp(112.0, 160.0);
     let img_rect = Rect::from_min_size(left_rect.min + vec2(8.0, 8.0), vec2(img_w, card_h - 16.0));
     let img_clip = p.with_clip_rect(img_rect);
     img_clip.image(tex.promo.id(), img_rect, cover_uv(img_rect, PROMO_W as f32, PROMO_H as f32, 0.5), Color32::WHITE);
-    img_clip.circle_filled(img_rect.center(), 20.0 + pulse * 6.0, Color32::from_rgba_unmultiplied(56, 232, 255, (10.0 + pulse * 14.0) as u8));
-    p.rect_stroke(img_rect, CornerRadius::same(5), Stroke::new(1.0, Color32::from_rgba_unmultiplied(56, 232, 255, 55)), StrokeKind::Inside);
+    img_clip.circle_filled(img_rect.center(), 20.0 + pulse * 6.0, t::alpha(t::cyan(), (10.0 + pulse * 14.0) as u8));
+    p.rect_stroke(img_rect, CornerRadius::same(5), Stroke::new(1.0, t::alpha(t::cyan(), 55)), StrokeKind::Inside);
 
     let left_text_rect = Rect::from_min_max(pos2(img_rect.right() + 14.0, left_rect.top() + 8.0), pos2(left_rect.right() - 12.0, left_rect.bottom() - 8.0));
     let lclip = p.with_clip_rect(left_text_rect);
     let tx = left_text_rect.left();
-    lclip.text(pos2(tx, left_text_rect.top() + 4.0), Align2::LEFT_TOP, "CORE ENGINE", FontId::new(10.0, FontFamily::Name("semibold".into())), CYAN);
+    lclip.text(pos2(tx, left_text_rect.top() + 4.0), Align2::LEFT_TOP, "CORE ENGINE", FontId::new(10.0, FontFamily::Name("semibold".into())), t::cyan());
     lclip.text(pos2(tx, left_text_rect.top() + 22.0), Align2::LEFT_TOP, "100% Native DXIL", FontId::new(14.0, FontFamily::Name("semibold".into())), Color32::WHITE);
-    lclip.text(pos2(tx, left_text_rect.top() + 44.0), Align2::LEFT_TOP, "Auto RayQuery · Async FIFO", FontId::new(11.0, FontFamily::Proportional), Color32::from_rgb(154, 178, 202));
-    lclip.text(pos2(tx, left_text_rect.top() + 64.0), Align2::LEFT_TOP, "AVX2 BCPack · Pipeline Hold", FontId::new(11.0, FontFamily::Proportional), Color32::from_rgb(122, 148, 174));
-    p.rect_stroke(left_rect, CornerRadius::same(8), Stroke::new(1.0, GLASS_BORDER), StrokeKind::Inside);
+    lclip.text(pos2(tx, left_text_rect.top() + 44.0), Align2::LEFT_TOP, "Auto RayQuery · Async FIFO", FontId::new(11.0, FontFamily::Proportional), t::sub());
+    lclip.text(pos2(tx, left_text_rect.top() + 64.0), Align2::LEFT_TOP, "AVX2 BCPack · Pipeline Hold", FontId::new(11.0, FontFamily::Proportional), t::dim());
+    p.rect_stroke(left_rect, CornerRadius::same(8), Stroke::new(1.0, t::card_line()), StrokeKind::Inside);
 
     // Right Card: Live Hardware Telemetry
     let right_rect = Rect::from_min_size(pos2(left_rect.right() + gap, row_rect.top()), vec2(card_w, card_h));
-    p.rect_filled(right_rect, CornerRadius::same(8), GLASS_BG);
+    p.rect_filled(right_rect, CornerRadius::same(8), t::card());
     let right_inner = Rect::from_min_max(pos2(right_rect.left() + 16.0, right_rect.top() + 8.0), pos2(right_rect.right() - 14.0, right_rect.bottom() - 8.0));
     let rclip = p.with_clip_rect(right_inner);
     let rx = right_inner.left();
-    rclip.text(pos2(rx, right_inner.top() + 4.0), Align2::LEFT_TOP, "SYSTEM HARDWARE", FontId::new(10.0, FontFamily::Name("semibold".into())), CYAN);
+    rclip.text(pos2(rx, right_inner.top() + 4.0), Align2::LEFT_TOP, "SYSTEM HARDWARE", FontId::new(10.0, FontFamily::Name("semibold".into())), t::cyan());
     rclip.text(pos2(rx, right_inner.top() + 22.0), Align2::LEFT_TOP, gpu_name, FontId::new(14.0, FontFamily::Name("semibold".into())), Color32::WHITE);
-    rclip.text(pos2(rx, right_inner.top() + 44.0), Align2::LEFT_TOP, specs_line, FontId::new(11.0, FontFamily::Proportional), Color32::from_rgb(154, 178, 202));
+    rclip.text(pos2(rx, right_inner.top() + 44.0), Align2::LEFT_TOP, specs_line, FontId::new(11.0, FontFamily::Proportional), t::sub());
 
     // Feature badges aligned to bottom of inner card
     let by = right_inner.bottom() - 22.0;
     let badge_font = FontId::new(9.5, FontFamily::Name("semibold".into()));
     let badges = [
-        ("DX12.X", EMERALD),
-        (if dlss_ready { "DLSS / RT" } else { "FSR / RT" }, CYAN),
+        ("DX12.X", t::good()),
+        (if dlss_ready { "DLSS / RT" } else { "FSR / RT" }, t::cyan()),
         // Neutral: the coral of a badge beside the blue and green ones read as an error.
-        ("F9 HUD · F10 MENU", SLATE),
+        ("F9 HUD · F10 MENU", t::sub()),
     ];
     let mut bx = rx;
     for (label, col) in badges {
@@ -484,7 +476,7 @@ pub fn paint_highlight_strip(
         p.text(br.center(), Align2::CENTER_CENTER, label, badge_font.clone(), col);
         bx += bw + 6.0;
     }
-    p.rect_stroke(right_rect, CornerRadius::same(8), Stroke::new(1.0, GLASS_BORDER), StrokeKind::Inside);
+    p.rect_stroke(right_rect, CornerRadius::same(8), Stroke::new(1.0, t::card_line()), StrokeKind::Inside);
 
     ui.add_space(6.0);
 }

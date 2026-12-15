@@ -17,41 +17,7 @@ use crate::texts::{Lang, fmt, text, text_in};
 use crate::update::{self, Progress, Release};
 use crate::{deps, mods, optiscaler, options, play, services};
 
-mod ui_colors {
-    use eframe::egui::Color32;
-    pub const BASE: Color32 = Color32::from_rgb(10, 16, 25);
-    pub const SIDE: Color32 = Color32::from_rgb(13, 21, 32);
-    pub const PAGE: Color32 = Color32::from_rgb(16, 25, 37);
-    pub const CARD: Color32 = Color32::from_rgb(20, 32, 48);
-    pub const CARD_LINE: Color32 = Color32::from_rgb(38, 57, 80);
-    pub const FIELD: Color32 = Color32::from_rgb(26, 40, 58);
-    pub const FIELD_HOVER: Color32 = Color32::from_rgb(34, 52, 75);
-    pub const FIELD_DOWN: Color32 = Color32::from_rgb(20, 32, 48);
-    pub const FIELD_LINE: Color32 = Color32::from_rgb(50, 74, 102);
-    pub const FIELD_OFF: Color32 = Color32::from_rgb(20, 30, 44);
-    pub const TEXT: Color32 = Color32::from_rgb(236, 243, 250);
-    pub const SUB: Color32 = Color32::from_rgb(144, 168, 192);
-    pub const DIM: Color32 = Color32::from_rgb(102, 124, 148);
-    pub const WHITE: Color32 = Color32::from_rgb(255, 255, 255);
-    pub const LINE: Color32 = Color32::from_rgb(32, 48, 68);
-    pub const ACCENT: Color32 = Color32::from_rgb(242, 108, 91);
-    pub const ACCENT_HOVER: Color32 = Color32::from_rgb(255, 128, 110);
-    pub const CYAN: Color32 = Color32::from_rgb(56, 232, 255);
-    pub const CYAN_HOVER: Color32 = Color32::from_rgb(96, 242, 255);
-    pub const OFF: Color32 = Color32::from_rgb(42, 56, 74);
-    pub const FOCUS: Color32 = Color32::from_rgb(56, 232, 255);
-    pub const GOOD: Color32 = Color32::from_rgb(52, 211, 153);
-    pub const WARN: Color32 = Color32::from_rgb(245, 196, 66);
-    pub const BAD: Color32 = Color32::from_rgb(242, 92, 92);
-    pub const NAV_HOVER: Color32 = Color32::from_rgb(19, 30, 46);
-    pub const NAV_SEL: Color32 = Color32::from_rgb(23, 37, 55);
-    pub const NAV_TEXT: Color32 = Color32::from_rgb(204, 219, 234);
-    pub const NAV_ICON: Color32 = Color32::from_rgb(176, 196, 216);
-    pub const NAV_HINT: Color32 = Color32::from_rgb(124, 148, 174);
-    pub const BANNER_TEXT: Color32 = Color32::from_rgb(208, 224, 240);
-    pub const KEYCAP: Color32 = Color32::from_rgb(64, 90, 118);
-}
-use ui_colors as c;
+use crate::theme as c;
 
 /// Point sizes of `launcher.ps1` as pixels at 96 DPI (egui scales by the screen's own).
 fn pt(points: f32) -> f32 {
@@ -133,56 +99,11 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
     ctx.set_fonts(defs);
 }
 
-/// One selectable colour scheme for the window's widgets (`theme` in the launcher's own
-/// settings): Mothercore's navy and coral, or the near-black violet-grey of the Dora launcher.
-/// Only egui's widget colours follow the choice; the panels and cards painted by hand keep
-/// Mothercore's colours either way, so the two schemes differ in fields, buttons and lists.
-struct Palette {
-    page: Color32,
-    card: Color32,
-    field: Color32,
-    field_hover: Color32,
-    field_down: Color32,
-    field_line: Color32,
-    card_line: Color32,
-    text: Color32,
-    accent: Color32,
-    focus: Color32,
-}
-
-fn palette(theme: &str) -> Palette {
-    if theme == "dora" {
-        Palette {
-            page: Color32::from_rgb(24, 23, 32),
-            card: Color32::from_rgb(29, 28, 39),
-            field: Color32::from_rgb(36, 35, 48),
-            field_hover: Color32::from_rgb(45, 44, 60),
-            field_down: Color32::from_rgb(29, 28, 39),
-            field_line: Color32::from_rgb(62, 59, 82),
-            card_line: Color32::from_rgb(52, 50, 68),
-            text: Color32::from_rgb(233, 231, 242),
-            accent: Color32::from_rgb(124, 108, 220),
-            focus: Color32::from_rgb(167, 152, 255),
-        }
-    } else {
-        Palette {
-            page: c::PAGE,
-            card: c::CARD,
-            field: c::FIELD,
-            field_hover: c::FIELD_HOVER,
-            field_down: c::FIELD_DOWN,
-            field_line: c::FIELD_LINE,
-            card_line: c::CARD_LINE,
-            text: c::TEXT,
-            accent: c::ACCENT,
-            focus: c::FOCUS,
-        }
-    }
-}
-
-/// The dark style: the window's colours on egui's widgets (text fields, lists, scroll bars).
+/// The dark style: the scheme's colours on egui's widgets (text fields, lists, scroll bars);
+/// the hand-painted panels, cards and hero read the same scheme from crate::theme.
 pub fn style(ctx: &egui::Context, theme: &str) {
-    let p = palette(theme);
+    crate::theme::set(theme);
+    let p = c::current();
     ctx.global_style_mut(|s| {
         let v = &mut s.visuals;
         *v = egui::Visuals::dark();
@@ -191,7 +112,7 @@ pub fn style(ctx: &egui::Context, theme: &str) {
         v.extreme_bg_color = p.field;
         v.override_text_color = Some(p.text);
         v.selection.bg_fill = p.accent;
-        v.selection.stroke = Stroke::new(1.0, c::WHITE);
+        v.selection.stroke = Stroke::new(1.0, c::white());
         v.widgets.inactive.weak_bg_fill = p.field;
         v.widgets.inactive.bg_fill = p.field;
         v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.field_line);
@@ -637,20 +558,20 @@ impl App {
             Ask::YesNo => (self.t("b_yes"), Some(self.t("b_no"))),
         };
         let (mark, color) = match d.kind {
-            Kind::Info => ("i", c::CYAN),
-            Kind::Question => ("?", c::CYAN),
-            Kind::Warning => ("!", c::WARN),
-            Kind::Error => ("!", c::ACCENT),
+            Kind::Info => ("i", c::cyan()),
+            Kind::Question => ("?", c::cyan()),
+            Kind::Warning => ("!", c::warn()),
+            Kind::Error => ("!", c::accent()),
         };
         let mut answer = None;
-        let frame = egui::Frame::new().fill(c::CARD).stroke(Stroke::new(1.0, c::CARD_LINE)).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(20));
+        let frame = egui::Frame::new().fill(c::card()).stroke(Stroke::new(1.0, c::card_line())).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(20));
         let shown = egui::Modal::new(egui::Id::unique("dialog")).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
             let w = (ctx.content_rect().width() - 120.0).clamp(280.0, 560.0);
             ui.set_width(w);
             ui.horizontal_top(|ui| {
                 ui.label(RichText::new(mark).font(head_font(22.0)).color(color));
                 ui.add_space(10.0);
-                ui.add(egui::Label::new(RichText::new(&d.text).font(body()).color(c::TEXT)).wrap());
+                ui.add(egui::Label::new(RichText::new(&d.text).font(body()).color(c::text())).wrap());
             });
             ui.add_space(16.0);
             // As tall as the buttons (a layout of its own would take the height left).
@@ -1604,13 +1525,13 @@ fn head(ui: &mut egui::Ui, s: &str, first: bool) {
     ui.add_space(4.0);
     let text = s.to_uppercase();
     let font = cond(11.5);
-    let tw = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), c::CYAN).size().x);
+    let tw = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), c::cyan()).size().x);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(120.0), 20.0), Sense::hover());
     let p = ui.painter();
-    p.text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, text, font, c::CYAN);
+    p.text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, text, font, c::cyan());
     let line_x = rect.left() + tw + 12.0;
     if line_x < rect.right() {
-        p.hline(line_x..=rect.right(), rect.center().y, Stroke::new(1.0, c::LINE));
+        p.hline(line_x..=rect.right(), rect.center().y, Stroke::new(1.0, c::line()));
     }
     ui.add_space(4.0);
 }
@@ -1624,8 +1545,8 @@ fn card(ui: &mut egui::Ui, title: &str, note: &str, enabled: bool, control: impl
 /// where the language has it: [`App::more`]) behind `why`, a link that opens it.
 fn card_why(ui: &mut egui::Ui, title: &str, note: &str, more: &str, why: &str, enabled: bool, control: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(c::CARD)
-        .stroke(Stroke::new(1.0, c::CARD_LINE))
+        .fill(c::card())
+        .stroke(Stroke::new(1.0, c::card_line()))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(16, 11))
         .show(ui, |ui| {
@@ -1634,9 +1555,9 @@ fn card_why(ui: &mut egui::Ui, title: &str, note: &str, more: &str, why: &str, e
                 ui,
                 |ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(title).font(title_font()).color(if enabled { c::TEXT } else { c::DIM }));
+                        ui.label(RichText::new(title).font(title_font()).color(if enabled { c::text() } else { c::dim() }));
                         if !note.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(note).font(desc()).color(c::SUB)).wrap());
+                            ui.add(egui::Label::new(RichText::new(note).font(desc()).color(c::sub())).wrap());
                         }
                         if !more.is_empty() {
                             why_link(ui, title, why, more);
@@ -1655,10 +1576,10 @@ fn card_why(ui: &mut egui::Ui, title: &str, note: &str, more: &str, why: &str, e
 fn why_link(ui: &mut egui::Ui, title: &str, why: &str, more: &str) {
     let id = egui::Id::unique(("why", title));
     let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    let tw = ui.fonts_mut(|f| f.layout_no_wrap(why.to_owned(), desc(), c::CYAN).size().x);
+    let tw = ui.fonts_mut(|f| f.layout_no_wrap(why.to_owned(), desc(), c::cyan()).size().x);
     let (rect, resp) = ui.allocate_exact_size(vec2(tw + 22.0, 22.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let color = if resp.hovered() { c::CYAN_HOVER } else if open { c::SUB } else { c::CYAN };
+    let color = if resp.hovered() { c::cyan_hover() } else if open { c::sub() } else { c::cyan() };
     paint_text(ui, pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, why, desc(), color);
     // A chevron after the words: down to open, up to close.
     let (cx, cy, dy) = (rect.left() + tw + 11.0, rect.center().y, if open { 2.0 } else { -2.0 });
@@ -1669,7 +1590,7 @@ fn why_link(ui: &mut egui::Ui, title: &str, why: &str, more: &str) {
         ui.data_mut(|d| d.insert_temp(id, !open));
     }
     if open {
-        ui.add(egui::Label::new(RichText::new(more).font(desc()).color(c::SUB)).wrap());
+        ui.add(egui::Label::new(RichText::new(more).font(desc()).color(c::sub())).wrap());
     }
 }
 
@@ -1677,7 +1598,7 @@ fn why_link(ui: &mut egui::Ui, title: &str, why: &str, more: &str) {
 fn toggle(ui: &mut egui::Ui, value: &mut bool, on: &str, off: &str) -> bool {
     let enabled = ui.is_enabled();
     let word = if *value { on } else { off };
-    let word_w = ui.fonts_mut(|f| f.layout_no_wrap(on.to_owned(), body(), c::TEXT).size().x.max(f.layout_no_wrap(off.to_owned(), body(), c::TEXT).size().x));
+    let word_w = ui.fonts_mut(|f| f.layout_no_wrap(on.to_owned(), body(), c::text()).size().x.max(f.layout_no_wrap(off.to_owned(), body(), c::text()).size().x));
     let (rect, resp) = ui.allocate_exact_size(vec2(44.0 + 12.0 + word_w + 4.0, 30.0), Sense::click());
     let mut changed = false;
     if resp.clicked() {
@@ -1688,36 +1609,36 @@ fn toggle(ui: &mut egui::Ui, value: &mut bool, on: &str, off: &str) -> bool {
     let hover = resp.hovered();
     let p = ui.painter();
     if !enabled {
-        p.rect_filled(sw, CornerRadius::same(11), c::FIELD_OFF);
-        p.rect_stroke(sw, CornerRadius::same(11), Stroke::new(1.5, c::CARD_LINE), StrokeKind::Inside);
+        p.rect_filled(sw, CornerRadius::same(11), c::field_off());
+        p.rect_stroke(sw, CornerRadius::same(11), Stroke::new(1.5, c::card_line()), StrokeKind::Inside);
     } else if *value {
-        p.rect_filled(sw.expand(1.5), CornerRadius::same(12), Color32::from_rgba_unmultiplied(56, 232, 255, 36));
-        p.rect_filled(sw, CornerRadius::same(11), if hover { c::CYAN_HOVER } else { c::CYAN });
+        p.rect_filled(sw.expand(1.5), CornerRadius::same(12), c::alpha(c::cyan(), 36));
+        p.rect_filled(sw, CornerRadius::same(11), if hover { c::cyan_hover() } else { c::cyan() });
     } else {
-        p.rect_stroke(sw, CornerRadius::same(11), Stroke::new(1.5, if hover { c::CYAN } else { c::FIELD_LINE }), StrokeKind::Inside);
+        p.rect_stroke(sw, CornerRadius::same(11), Stroke::new(1.5, if hover { c::cyan() } else { c::field_line() }), StrokeKind::Inside);
     }
     let d = 12.0;
     let x = if *value { sw.right() - 5.0 - d } else { sw.left() + 5.0 };
     let knob = if !enabled {
-        c::DIM
+        c::dim()
     } else if *value {
-        c::BASE
+        c::base()
     } else if hover {
-        c::TEXT
+        c::text()
     } else {
-        c::SUB
+        c::sub()
     };
     p.circle_filled(pos2(x + d / 2.0, sw.center().y), d / 2.0, knob);
     let color = if !enabled {
-        c::DIM
+        c::dim()
     } else if *value {
-        c::TEXT
+        c::text()
     } else {
-        c::SUB
+        c::sub()
     };
     paint_text(ui, pos2(sw.left() - 12.0, rect.center().y), Align2::RIGHT_CENTER, word, body(), color);
     if resp.has_focus() {
-        ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(4), Stroke::new(1.0, c::FOCUS), StrokeKind::Inside);
+        ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(4), Stroke::new(1.0, c::focus()), StrokeKind::Inside);
     }
     changed
 }
@@ -1747,9 +1668,9 @@ fn picker(ui: &mut egui::Ui, id: &str, values: &[String], labels: &[String], cur
 fn button(ui: &mut egui::Ui, s: &str, primary: bool, min_width: f32, height: f32) -> egui::Response {
     let enabled = ui.is_enabled();
     let (fill, stroke, color) = if primary {
-        (if enabled { c::ACCENT } else { c::OFF }, Stroke::NONE, if enabled { c::WHITE } else { c::DIM })
+        (if enabled { c::accent() } else { c::off() }, Stroke::NONE, if enabled { c::white() } else { c::dim() })
     } else {
-        (if enabled { c::FIELD } else { c::FIELD_OFF }, Stroke::new(1.0, c::FIELD_LINE), if enabled { c::TEXT } else { c::DIM })
+        (if enabled { c::field() } else { c::field_off() }, Stroke::new(1.0, c::field_line()), if enabled { c::text() } else { c::dim() })
     };
     let b = egui::Button::new(RichText::new(s).color(color).font(if primary { cond(17.0) } else { body() }))
         .fill(fill)
@@ -1766,9 +1687,9 @@ fn button(ui: &mut egui::Ui, s: &str, primary: bool, min_width: f32, height: f32
 /// One of a few choices as a small button: the one chosen outlined in the accent, as the Quality
 /// page's presets are.
 fn chip(ui: &mut egui::Ui, s: &str, selected: bool, min_width: f32, height: f32) -> egui::Response {
-    let b = egui::Button::new(RichText::new(s).font(body()).color(if selected { c::TEXT } else { c::SUB }))
-        .fill(c::FIELD)
-        .stroke(Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { c::ACCENT } else { c::FIELD_LINE }))
+    let b = egui::Button::new(RichText::new(s).font(body()).color(if selected { c::text() } else { c::sub() }))
+        .fill(c::field())
+        .stroke(Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { c::accent() } else { c::field_line() }))
         .corner_radius(CornerRadius::same(5))
         .min_size(vec2(min_width, height));
     ui.add(b)
@@ -1776,14 +1697,14 @@ fn chip(ui: &mut egui::Ui, s: &str, selected: bool, min_width: f32, height: f32)
 
 /// An information bar (`warn`: the warning's colour and glyph).
 fn banner(ui: &mut egui::Ui, s: &str, warn: bool) {
-    egui::Frame::new().fill(c::CARD).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin { left: 44, right: 16, top: 11, bottom: 11 }).show(ui, |ui| {
+    egui::Frame::new().fill(c::card()).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin { left: 44, right: 16, top: 11, bottom: 11 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.add(egui::Label::new(RichText::new(s).font(desc()).color(c::BANNER_TEXT)).wrap());
+        ui.add(egui::Label::new(RichText::new(s).font(desc()).color(c::banner_text())).wrap());
         let r = ui.min_rect();
         let outer = r.expand2(vec2(0.0, 11.0));
         let left = outer.left() - 44.0;
-        ui.painter().rect_filled(Rect::from_min_size(pos2(left, outer.top() + 6.0), vec2(3.0, outer.height() - 12.0)), 1.0, if warn { c::WARN } else { c::SUB });
-        paint_text(ui, pos2(left + 24.0, outer.center().y), Align2::CENTER_CENTER, if warn { "\u{E7BA}" } else { "\u{E946}" }, icon(11.0), if warn { c::WARN } else { c::SUB });
+        ui.painter().rect_filled(Rect::from_min_size(pos2(left, outer.top() + 6.0), vec2(3.0, outer.height() - 12.0)), 1.0, if warn { c::warn() } else { c::sub() });
+        paint_text(ui, pos2(left + 24.0, outer.center().y), Align2::CENTER_CENTER, if warn { "\u{E7BA}" } else { "\u{E946}" }, icon(11.0), if warn { c::warn() } else { c::sub() });
     });
     ui.add_space(4.0);
 }
@@ -1818,10 +1739,10 @@ impl App {
             crate::theme_fx::paint_logo_emblem(ui, &tex.logo, pos2(rect.left() + 36.0, cy), 38.0, t);
         }
         let text_x = rect.left() + 68.0;
-        paint_text(ui, pos2(text_x, cy - 9.0), Align2::LEFT_CENTER, "MOTHERCORE", cond(20.0), c::WHITE);
+        paint_text(ui, pos2(text_x, cy - 9.0), Align2::LEFT_CENTER, "MOTHERCORE", cond(20.0), c::white());
         let (sub, color) = match &self.check {
-            Check::New(r) => (format!("v{}  ·  {}", self.root.version, fmt(self.t("upd_banner"), &[&r.version_text()])), c::ACCENT),
-            _ => (format!("SYSTEM CORE  ·  v{}", self.root.version), c::CYAN),
+            Check::New(r) => (format!("v{}  ·  {}", self.root.version, fmt(self.t("upd_banner"), &[&r.version_text()])), c::accent()),
+            _ => (format!("SYSTEM CORE  ·  v{}", self.root.version), c::cyan()),
         };
         paint_text(ui, pos2(text_x, cy + 10.0), Align2::LEFT_CENTER, &sub, small(), color);
         // The language, then the status pill to its left (aligned to exact 30px height).
@@ -1854,31 +1775,31 @@ impl App {
         };
         let room = lang_rect.left() - 12.0 - (text_x + 300.0) - 60.0;
         let label = crate::theme_fx::fit_text(ui, &full, &strong(), room.max(120.0));
-        let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), strong(), c::TEXT).size().x);
+        let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), strong(), c::text()).size().x);
         let w = tw + if missing.is_some() { 62.0 } else { 44.0 };
         let pill = Rect::from_min_size(pos2(lang_rect.left() - 12.0 - w, cy - 15.0), vec2(w, 30.0));
         let resp = ui.interact(pill, ui.scope_id().with("pill"), if missing.is_some() { Sense::click() } else { Sense::hover() });
         let p = ui.painter();
         if let Some(m) = missing {
-            p.rect_filled(pill, CornerRadius::same(15), if resp.hovered() { c::ACCENT_HOVER } else { c::ACCENT });
-            p.circle_filled(pos2(pill.left() + 16.0, cy), 3.8, c::WHITE);
-            paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::WHITE);
-            crate::theme_fx::paint_chevron(ui.painter(), pos2(pill.right() - 18.0, cy), c::WHITE);
+            p.rect_filled(pill, CornerRadius::same(15), if resp.hovered() { c::accent_hover() } else { c::accent() });
+            p.circle_filled(pos2(pill.left() + 16.0, cy), 3.8, c::white());
+            paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::white());
+            crate::theme_fx::paint_chevron(ui.painter(), pos2(pill.right() - 18.0, cy), c::white());
             let tip = self.t(if matches!(m, Missing::Game(_)) { "missing_tip_game" } else { "missing_tip" });
             if resp.on_hover_text(format!("{full}\n{tip}")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.fix_setup();
             }
         } else {
-            p.rect_filled(pill, CornerRadius::same(15), c::CARD);
-            p.rect_stroke(pill, CornerRadius::same(15), Stroke::new(1.0, Color32::from_rgba_unmultiplied(52, 211, 153, 85)), StrokeKind::Inside);
-            crate::theme_fx::paint_pulse_dot(ui, pos2(pill.left() + 16.0, cy), c::GOOD, t);
-            paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::TEXT);
+            p.rect_filled(pill, CornerRadius::same(15), c::card());
+            p.rect_stroke(pill, CornerRadius::same(15), Stroke::new(1.0, c::alpha(c::good(), 85)), StrokeKind::Inside);
+            crate::theme_fx::paint_pulse_dot(ui, pos2(pill.left() + 16.0, cy), c::good(), t);
+            paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::text());
         }
     }
 
     fn nav(&mut self, ui: &mut egui::Ui, t: f64) {
         let rect = ui.max_rect();
-        ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, c::LINE));
+        ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, c::line()));
         let pulse = (t * 2.0).sin() as f32 * 0.5 + 0.5;
         for (n, (_, key, glyph)) in PAGES.iter().enumerate() {
             let r = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 12.0 + 44.0 * n as f32), vec2(rect.width() - 17.0, 40.0));
@@ -1889,56 +1810,56 @@ impl App {
             let sel = self.page == n;
             let p = ui.painter();
             if sel {
-                p.rect_filled(r, CornerRadius::same(6), c::NAV_SEL);
-                p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, Color32::from_rgba_unmultiplied(56, 232, 255, 45)), StrokeKind::Inside);
+                p.rect_filled(r, CornerRadius::same(6), c::nav_sel());
+                p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, c::alpha(c::cyan(), 45)), StrokeKind::Inside);
                 let bar = Rect::from_min_size(pos2(r.left() + 1.0, r.top() + 8.0), vec2(3.0, r.height() - 16.0));
-                p.rect_filled(bar.expand(1.5), CornerRadius::same(2), Color32::from_rgba_unmultiplied(56, 232, 255, (24.0 + pulse * 24.0) as u8));
-                p.rect_filled(bar, CornerRadius::same(2), c::CYAN);
+                p.rect_filled(bar.expand(1.5), CornerRadius::same(2), c::alpha(c::cyan(), (24.0 + pulse * 24.0) as u8));
+                p.rect_filled(bar, CornerRadius::same(2), c::cyan());
             } else if resp.hovered() {
-                p.rect_filled(r, CornerRadius::same(6), c::NAV_HOVER);
+                p.rect_filled(r, CornerRadius::same(6), c::nav_hover());
             }
-            paint_text(ui, pos2(r.left() + 24.0, r.center().y), Align2::CENTER_CENTER, &glyph.to_string(), icon(12.5), if sel { c::CYAN } else if resp.hovered() { c::TEXT } else { c::NAV_ICON });
-            paint_text(ui, pos2(r.left() + 46.0, r.center().y), Align2::LEFT_CENTER, self.t(key), head_font(11.0), if sel { c::WHITE } else if resp.hovered() { c::TEXT } else { c::NAV_TEXT });
-            paint_text(ui, pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, &format!("Ctrl+{}", n + 1), small(), c::NAV_HINT);
+            paint_text(ui, pos2(r.left() + 24.0, r.center().y), Align2::CENTER_CENTER, &glyph.to_string(), icon(12.5), if sel { c::cyan() } else if resp.hovered() { c::text() } else { c::nav_icon() });
+            paint_text(ui, pos2(r.left() + 46.0, r.center().y), Align2::LEFT_CENTER, self.t(key), head_font(11.0), if sel { c::white() } else if resp.hovered() { c::text() } else { c::nav_text() });
+            paint_text(ui, pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, &format!("Ctrl+{}", n + 1), small(), c::nav_hint());
         }
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, nav_w: f32, t: f64) {
         let rect = ui.max_rect();
         let cy = rect.center().y;
-        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::LINE));
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::line()));
         // Left-side status indicator clipped cleanly inside nav_w
         let status_clip = ui.painter().with_clip_rect(Rect::from_min_size(rect.min, vec2(nav_w - 8.0, rect.height())));
         let ok = self.setup.is_none();
         let dot_pos = pos2(rect.left() + 20.0, cy);
         if ok {
-            crate::theme_fx::paint_pulse_dot(ui, dot_pos, c::GOOD, t);
-            status_clip.text(pos2(dot_pos.x + 12.0, cy), Align2::LEFT_CENTER, "ALL SYSTEMS OPTIMAL", small(), c::SUB);
+            crate::theme_fx::paint_pulse_dot(ui, dot_pos, c::good(), t);
+            status_clip.text(pos2(dot_pos.x + 12.0, cy), Align2::LEFT_CENTER, "ALL SYSTEMS OPTIMAL", small(), c::sub());
         } else {
-            status_clip.circle_filled(dot_pos, 3.5, c::ACCENT);
-            status_clip.text(pos2(dot_pos.x + 12.0, cy), Align2::LEFT_CENTER, "SETUP REQUIRED", small(), c::ACCENT);
+            status_clip.circle_filled(dot_pos, 3.5, c::accent());
+            status_clip.text(pos2(dot_pos.x + 12.0, cy), Align2::LEFT_CENTER, "SETUP REQUIRED", small(), c::accent());
         }
         // While this folder's game runs, PLAY ends it instead (after a question).
         let ending = !self.running.1.is_empty();
         let play_label = if ending { self.t("end_game") } else { self.t("play") };
-        let play_w = (ui.fonts_mut(|f| f.layout_no_wrap(play_label.to_owned(), cond(17.0), c::TEXT).size().x) + 92.0).max(204.0);
+        let play_w = (ui.fonts_mut(|f| f.layout_no_wrap(play_label.to_owned(), cond(17.0), c::text()).size().x) + 92.0).max(204.0);
         let play_rect = Rect::from_min_size(pos2(rect.right() - 24.0 - play_w, cy - 21.0), vec2(play_w, 42.0));
         // Off, greyed, with the reason in its tooltip, while setup lacks something (the hero's PLAY
         // and Enter go by the same).
         let enabled = self.play_ready();
         let clicked = crate::theme_fx::paint_play_button(ui, play_rect, play_label, None, ending, enabled, t, "footer_play").on_hover_text(self.play_tip()).clicked();
         // The Enter keycap left of PLAY.
-        let kw = ui.fonts_mut(|f| f.layout_no_wrap("Enter".to_owned(), small(), c::SUB).size().x) + 16.0;
+        let kw = ui.fonts_mut(|f| f.layout_no_wrap("Enter".to_owned(), small(), c::sub()).size().x) + 16.0;
         let key = Rect::from_min_size(pos2(play_rect.left() - 12.0 - kw, cy - 11.0), vec2(kw, 22.0));
         let mut close = self.s.on("close_on_play");
         let cap = self.t("close_on_play");
         let toggle_x = rect.left() + nav_w + 24.0;
-        let cap_w = ui.fonts_mut(|f| f.layout_no_wrap(cap.to_owned(), body(), c::TEXT).size().x);
+        let cap_w = ui.fonts_mut(|f| f.layout_no_wrap(cap.to_owned(), body(), c::text()).size().x);
         let collides = toggle_x + 44.0 + 12.0 + cap_w + 12.0 > key.left();
         if !collides {
             let p = ui.painter();
             // Dim while PLAY is off: Enter does nothing then.
-            let (line, ink) = if enabled { (c::KEYCAP, c::SUB) } else { (c::LINE, c::DIM) };
+            let (line, ink) = if enabled { (c::keycap(), c::sub()) } else { (c::line(), c::dim()) };
             p.rect_stroke(key, CornerRadius::same(4), Stroke::new(1.0, line), StrokeKind::Inside);
             paint_text(ui, key.center(), Align2::CENTER_CENTER, "Enter", small(), ink);
         }
@@ -1951,14 +1872,14 @@ impl App {
         let sw = Rect::from_min_size(pos2(tr.left() + 3.0, cy - 11.0), vec2(42.0, 22.0));
         let p = ui.painter();
         if close {
-            p.rect_filled(sw.expand(1.5), CornerRadius::same(12), Color32::from_rgba_unmultiplied(56, 232, 255, 36));
-            p.rect_filled(sw, CornerRadius::same(11), if resp.hovered() { c::CYAN_HOVER } else { c::CYAN });
-            p.circle_filled(pos2(sw.right() - 11.0, cy), 6.0, c::BASE);
+            p.rect_filled(sw.expand(1.5), CornerRadius::same(12), c::alpha(c::cyan(), 36));
+            p.rect_filled(sw, CornerRadius::same(11), if resp.hovered() { c::cyan_hover() } else { c::cyan() });
+            p.circle_filled(pos2(sw.right() - 11.0, cy), 6.0, c::base());
         } else {
-            p.rect_stroke(sw, CornerRadius::same(11), Stroke::new(1.5, if resp.hovered() { c::CYAN } else { c::FIELD_LINE }), StrokeKind::Inside);
-            p.circle_filled(pos2(sw.left() + 11.0, cy), 6.0, if resp.hovered() { c::TEXT } else { c::SUB });
+            p.rect_stroke(sw, CornerRadius::same(11), Stroke::new(1.5, if resp.hovered() { c::cyan() } else { c::field_line() }), StrokeKind::Inside);
+            p.circle_filled(pos2(sw.left() + 11.0, cy), 6.0, if resp.hovered() { c::text() } else { c::sub() });
         }
-        paint_text(ui, pos2(sw.right() + 12.0, cy), Align2::LEFT_CENTER, cap, body(), c::TEXT);
+        paint_text(ui, pos2(sw.right() + 12.0, cy), Align2::LEFT_CENTER, cap, body(), c::text());
         self.s.set("close_on_play", if close { "on" } else { "off" });
         if clicked && ending {
             self.ask(self.t("m_end_game"), Kind::Question, Then::EndOnly(self.running.1.clone()));
@@ -2073,17 +1994,17 @@ impl App {
         let mut field = None;
         // Outlined in the accent while this is what setup lacks.
         let lacks_folder = matches!(self.setup, Some(Missing::Game(_)));
-        let line = if lacks_folder { c::ACCENT } else { c::CARD_LINE };
-        let folder = egui::Frame::new().fill(c::CARD).stroke(Stroke::new(1.0, line)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+        let line = if lacks_folder { c::accent() } else { c::card_line() };
+        let folder = egui::Frame::new().fill(c::card()).stroke(Stroke::new(1.0, line)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new(self.t("game_folder")).font(title_font()));
                 ui.add_space(14.0);
-                ui.label(RichText::new(self.t("browse_desc")).font(desc()).color(c::SUB));
+                ui.label(RichText::new(self.t("browse_desc")).font(desc()).color(c::sub()));
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let bw = ui.fonts_mut(|f| f.layout_no_wrap(self.t("browse").to_owned(), body(), c::TEXT).size().x) + 36.0;
+                let bw = ui.fonts_mut(|f| f.layout_no_wrap(self.t("browse").to_owned(), body(), c::text()).size().x) + 36.0;
                 field = Some(ui.add_sized(vec2(ui.available_width() - bw - 10.0, 32.0), egui::TextEdit::singleline(&mut dir).font(body()).align(Align2::LEFT_CENTER).margin(vec2(10.0, 6.0))));
                 browse = button(ui, self.t("browse"), false, bw, 32.0).clicked();
             });
@@ -2236,17 +2157,17 @@ impl App {
         }
         let busy = self.task.is_some();
         let mut get: Option<deps::Set> = None;
-        egui::Frame::new().fill(c::CARD).stroke(Stroke::new(1.0, c::CARD_LINE)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 6)).show(ui, |ui| {
+        egui::Frame::new().fill(c::card()).stroke(Stroke::new(1.0, c::card_line())).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let name_w = rows.iter().map(|r| ui.fonts_mut(|f| f.layout_no_wrap(self.t(r.0).to_owned(), body(), c::TEXT).size().x)).fold(0.0, f32::max) + 24.0;
+            let name_w = rows.iter().map(|r| ui.fonts_mut(|f| f.layout_no_wrap(self.t(r.0).to_owned(), body(), c::text()).size().x)).fold(0.0, f32::max) + 24.0;
             for (key, dot, value, tip, set) in &rows {
                 ui.horizontal(|ui| {
                     ui.set_min_height(28.0);
                     let (r, _) = ui.allocate_exact_size(vec2(14.0, 28.0), Sense::hover());
                     ui.painter().circle_filled(r.center(), 5.0, match dot {
-                        Dot::Good => c::GOOD,
-                        Dot::Warn => c::WARN,
-                        Dot::Bad => c::BAD,
+                        Dot::Good => c::good(),
+                        Dot::Warn => c::warn(),
+                        Dot::Bad => c::bad(),
                     });
                     let w = name_w.min(ui.available_width() * 0.45);
                     ui.allocate_ui_with_layout(vec2(w, 28.0), Layout::left_to_right(Align::Center), |ui| {
@@ -2268,7 +2189,7 @@ impl App {
                                 get = Some(*set);
                             }
                         }
-                        let resp = ui.add(egui::Label::new(RichText::new(value).font(body()).color(c::SUB)).truncate());
+                        let resp = ui.add(egui::Label::new(RichText::new(value).font(body()).color(c::sub())).truncate());
                         if !tip.is_empty() {
                             resp.on_hover_text(tip);
                         }
@@ -2355,14 +2276,14 @@ impl App {
         let fsr = play::has_fsr(self.root.layer.as_ref());
         ui.horizontal(|ui| {
             ui.add_space(0.0);
-            ui.label(RichText::new(self.t("grp_aa").to_uppercase()).font(cond(11.5)).color(c::SUB));
+            ui.label(RichText::new(self.t("grp_aa").to_uppercase()).font(cond(11.5)).color(c::sub()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 for (key, value, label) in [("pre_fps", "fsr performance", "v_fsr_performance"), ("pre_balanced", "fsr quality", "v_fsr_quality"), ("pre_best", "fsr native", "v_fsr_native")] {
                     let sel = self.s.get("upscaler") == value && self.s.get("fsr_version") == "newest" && self.s.get("sharpening") == "default";
                     let r = ui.add_enabled_ui(fsr, |ui| {
-                        egui::Button::new(RichText::new(self.t(key)).font(head_font(10.0)).color(if sel { c::TEXT } else { c::SUB }))
-                            .fill(c::FIELD)
-                            .stroke(Stroke::new(if sel { 1.5 } else { 1.0 }, if sel { c::ACCENT } else { c::FIELD_LINE }))
+                        egui::Button::new(RichText::new(self.t(key)).font(head_font(10.0)).color(if sel { c::text() } else { c::sub() }))
+                            .fill(c::field())
+                            .stroke(Stroke::new(if sel { 1.5 } else { 1.0 }, if sel { c::accent() } else { c::field_line() }))
                             .corner_radius(CornerRadius::same(5))
                             .min_size(vec2(60.0, 30.0))
                             .ui(ui)
@@ -2373,7 +2294,7 @@ impl App {
                         self.s.set("sharpening", "default");
                     }
                 }
-                ui.label(RichText::new(self.t("presets")).font(desc()).color(c::SUB));
+                ui.label(RichText::new(self.t("presets")).font(desc()).color(c::sub()));
             });
         });
         ui.add_space(4.0);
@@ -2537,7 +2458,7 @@ impl App {
                 return;
             }
             _ => {
-                ui.label(RichText::new("…").font(body()).color(c::SUB));
+                ui.label(RichText::new("…").font(body()).color(c::sub()));
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                 return;
             }
@@ -2560,9 +2481,9 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             for (n, tab) in cat.tabs.iter().enumerate() {
                 let sel = self.opts.tab == n;
-                let b = egui::Button::new(RichText::new(&tab.name).font(body()).color(if sel { c::WHITE } else { c::TEXT }))
-                    .fill(if sel { c::ACCENT } else { c::FIELD })
-                    .stroke(if sel { Stroke::NONE } else { Stroke::new(1.0, c::FIELD_LINE) })
+                let b = egui::Button::new(RichText::new(&tab.name).font(body()).color(if sel { c::white() } else { c::text() }))
+                    .fill(if sel { c::accent() } else { c::field() })
+                    .stroke(if sel { Stroke::NONE } else { Stroke::new(1.0, c::field_line()) })
                     .corner_radius(CornerRadius::same(5));
                 if ui.add(b).clicked() {
                     self.opts.tab = n;
@@ -2638,10 +2559,10 @@ impl App {
         self.toggle_card(ui, "mmcss", "mmcss", "mmcss_note", true);
         head(ui, self.t("grp_extra"), false);
         let mut extra = self.s.get("extra").to_owned();
-        egui::Frame::new().fill(c::CARD).stroke(Stroke::new(1.0, c::CARD_LINE)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+        egui::Frame::new().fill(c::card()).stroke(Stroke::new(1.0, c::card_line())).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(self.t("extra_title")).font(title_font()));
-            ui.add(egui::Label::new(RichText::new(self.t("extra")).font(desc()).color(c::SUB)).wrap());
+            ui.add(egui::Label::new(RichText::new(self.t("extra")).font(desc()).color(c::sub())).wrap());
             ui.add_space(6.0);
             ui.add_sized(vec2(ui.available_width(), 32.0), egui::TextEdit::singleline(&mut extra).font(body()).align(Align2::LEFT_CENTER).margin(vec2(10.0, 6.0)));
         });
@@ -2654,10 +2575,10 @@ impl App {
         let Some(layer) = self.root.layer.clone() else { return };
         let mut dir = paths::cache_dir(&layer.home, self.s.get("cache_dir")).display().to_string();
         let (mut browse, mut default, mut typed) = (false, false, None);
-        egui::Frame::new().fill(c::CARD).stroke(Stroke::new(1.0, c::CARD_LINE)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+        egui::Frame::new().fill(c::card()).stroke(Stroke::new(1.0, c::card_line())).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(self.t("cache_folder")).font(title_font()));
-            ui.add(egui::Label::new(RichText::new(self.t("cache_folder_note")).font(desc()).color(c::SUB)).wrap());
+            ui.add(egui::Label::new(RichText::new(self.t("cache_folder_note")).font(desc()).color(c::sub())).wrap());
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let field = ui.available_width() - 2.0 * bw - 20.0;
@@ -2736,7 +2657,7 @@ impl App {
         head(ui, self.t("grp_mods"), false);
         self.toggle_card(ui, "mods", "mods_load", "mods_load_note", true);
         let keys = ["b_open", "b_refresh"];
-        let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::TEXT).size().x) + 36.0).fold(100.0, f32::max);
+        let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::text()).size().x) + 36.0).fold(100.0, f32::max);
         let folders: Vec<String> = view.dirs.iter().map(|d| d.display().to_string()).collect();
         let note = fmt(self.t("mods_folders_note"), &[&folders.join("\n")]);
         let mut act = "";
@@ -2987,7 +2908,7 @@ impl App {
 
     fn page_tools(&mut self, ui: &mut egui::Ui) {
         let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_import", "b_tdr_raise", "b_tdr_reset"];
-        let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::TEXT).size().x) + 36.0).fold(120.0, f32::max);
+        let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::text()).size().x) + 36.0).fold(120.0, f32::max);
         let layer = self.root.layer.clone();
         head(ui, self.t("grp_files"), true);
         self.toggle_card(ui, "save_backup", "save_backup", "save_backup_note", true);
@@ -3162,15 +3083,15 @@ impl eframe::App for App {
         self.setup = self.missing();
         let enter = self.keys(&ctx);
         let nav_w = {
-            let widest = PAGES.iter().map(|p| ctx.fonts_mut(|f| f.layout_no_wrap(self.t(p.1).to_owned(), head_font(11.5), c::TEXT).size().x)).fold(0.0, f32::max);
-            let hint = ctx.fonts_mut(|f| f.layout_no_wrap("Ctrl+7".to_owned(), small(), c::TEXT).size().x);
+            let widest = PAGES.iter().map(|p| ctx.fonts_mut(|f| f.layout_no_wrap(self.t(p.1).to_owned(), head_font(11.5), c::text()).size().x)).fold(0.0, f32::max);
+            let hint = ctx.fonts_mut(|f| f.layout_no_wrap("Ctrl+7".to_owned(), small(), c::text()).size().x);
             (56.0 + widest + 18.0 + hint + 16.0).max(208.0)
         };
-        egui::Panel::top("header").exact_size(68.0).frame(egui::Frame::new().fill(c::BASE)).show(ui, |ui| self.header(ui, t));
-        egui::Panel::top("stripe").exact_size(2.0).frame(egui::Frame::new().fill(c::BASE)).show(ui, |ui| crate::theme_fx::paint_animated_stripe(ui, t));
-        egui::Panel::bottom("footer").exact_size(66.0).frame(egui::Frame::new().fill(c::BASE)).show(ui, |ui| self.footer(ui, &ctx, nav_w, t));
-        egui::Panel::left("nav").exact_size(nav_w).resizable(false).frame(egui::Frame::new().fill(c::SIDE)).show(ui, |ui| self.nav(ui, t));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(c::PAGE)).show(ui, |ui| {
+        egui::Panel::top("header").exact_size(68.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.header(ui, t));
+        egui::Panel::top("stripe").exact_size(2.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| crate::theme_fx::paint_animated_stripe(ui, t));
+        egui::Panel::bottom("footer").exact_size(66.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.footer(ui, &ctx, nav_w, t));
+        egui::Panel::left("nav").exact_size(nav_w).resizable(false).frame(egui::Frame::new().fill(c::side())).show(ui, |ui| self.nav(ui, t));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(c::page())).show(ui, |ui| {
             // Each page keeps its own place: the Display page scrolled down no longer leaves Quality half way.
             egui::ScrollArea::vertical().id_salt(("page", self.page)).auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 14, bottom: 16 }).show(ui, |ui| {
