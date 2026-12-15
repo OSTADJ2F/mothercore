@@ -38,13 +38,11 @@ Runtime configuration uses native `MOTHERCORE_*` environment variables (see [Env
 | **CPU** | 6-core / 12-thread x86-64 with AVX2 | 8-core / 16-thread+ modern x86-64 (Ryzen 5000/7000/9000 or Intel 12th–14th Gen+) |
 | **GPU** | DirectX 12 Ultimate (Mesh Shaders + DXR 1.1 + Enhanced Barriers):<br>NVIDIA RTX 20 series+, AMD RX 6000 series+, or Intel Arc | NVIDIA RTX 40 / 50 series or AMD RX 7000 / 9000 series |
 | **VRAM** | 8 GB (1080p / balanced settings) | 12–16 GB+ (1440p / 4K with hardware ray tracing) |
-| **RAM** | 16 GB RAM (with 40 GB+ total RAM + page file commit limit) | 32 GB+ RAM |
+| **RAM** | 16 GB RAM | 32 GB+ RAM |
 | **Storage** | SSD with 5+ GB free for shader & pipeline caches | NVMe SSD |
 
 > [!IMPORTANT]
 > **NVIDIA GPUs:** Set the NVIDIA driver shader heap size to **1024–2048 MiB** once via `mothercore.exe nv-profile --mb 1024` (or `launcher/nvidia-shader-heap.cmd` as Administrator) to prevent `0x887A0005` Device Lost errors under heavy shader workloads. Mothercore and the reference benchmark never modify driver settings automatically — apply this profile on the host beforehand.
-
-You also need a complete GTA VI game directory (`game_scarlett_master.exe` alongside `appdata0.rpf`, the remaining `.rpf` archives, and `data/ttdb/graphics/ttdb_graphics.ttpf`). On 16 GB systems, configure a page file so the total RAM + page file commit limit is at least 40 GB.
 
 ---
 
