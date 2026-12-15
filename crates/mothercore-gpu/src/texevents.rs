@@ -919,8 +919,11 @@ fn read_late(late: &Late, by_drain: bool) {
     });
     let counted = if by_drain { 0 } else { f.total };
     if !settle(Bytes::Read(detiled.then_some((buffer, offset)), counted)) {
-        // Released while it was read: the bytes may be anything.
+        // Released while it was read: the bytes may be anything. The
+        // counted bytes go back too, or the queue keeps carrying them
+        // until its next drain and thread uploads stay behind the drain.
         add(READ_RELEASED, 1);
+        with_queue(|q| q.bytes = q.bytes.saturating_sub(counted));
         return;
     }
     #[cfg(feature = "diagnostics")]
