@@ -199,6 +199,7 @@ fn core_reaches_scoped_only_at_known_sites() {
         ("emit/lower.rs", "self.indexed_read(c, m0, regs)"),
         ("emit/lower.rs", "Ok(x) => self.perm_constant(a, b, x),"),
         ("emit/lower.rs", "Err(sv) => self.perm_dynamic(a, b, sv),"),
+        ("emit/lower.rs", "let counted = super::super::counted::Counted::new(&p);"),
         ("emit/mod.rs", "pub use lower::rayquery::rt_tmin;"),
         ("emit/shader.rs", "self.m.pair_lanes(counter)?;"),
         ("emit/sites.rs", "mod plan;"),

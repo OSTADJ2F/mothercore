@@ -2080,8 +2080,8 @@ pub(super) mod tests {
         let mut v = sample(false);
         (v.tab, v.see) = (0, 80);
         let (w, _, px) = paint(&v, 1920, 1080).expect("painted");
-        // Inside the first tab, left of its name.
-        assert_eq!(px[(80 * w + 84) as usize], [255; 4]);
+        // Inside the first tab, left of its name: the active tab's accent colour, fully opaque.
+        assert_eq!(px[(80 * w + 84) as usize], [0x38, 0xE8, 0xFF, 255]);
     }
 
     /// A picture of the look in `MOTHERCORE_MENU_SHOT` (a .ppm file), to compare with Darner's.

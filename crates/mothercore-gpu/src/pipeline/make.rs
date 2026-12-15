@@ -2369,7 +2369,7 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
     match ram_gib {
         Some(gb) if gb <= 16 => 4,
         Some(gb) if gb <= 24 => 6,
-        Some(gb) if gb <= 32 => 16,
+        Some(gb) if gb <= 32 => 12,
         Some(gb) if gb <= 64 => 16,
         Some(_) => 24,
         None => 8,
@@ -2437,7 +2437,7 @@ fn parse_raise_in_hold(value: Option<&str>) -> bool {
     }
 }
 
-const RAISE_IN_HOLD_DEFAULT: bool = true;
+const RAISE_IN_HOLD_DEFAULT: bool = false;
 
 /// Whether a worker runs at normal priority for the pipeline it makes next.
 fn raised_now(holding: bool, raise_in_hold: bool) -> bool {

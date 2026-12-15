@@ -1127,8 +1127,8 @@ mod tests {
     #[test]
     fn a_long_path_keeps_its_end_in_the_note() {
         assert_eq!(shorten_tail("short", 10), "short");
-        let s = shorten_tail(r"C:\Users\someone\AppData\Local\Game\mothercore-settings-export.ini", 30);
-        assert_eq!(s.chars().count(), 30);
+        let s = shorten_tail(r"C:\Users\someone\AppData\Local\Game\mothercore-settings-export.ini", 40);
+        assert_eq!(s.chars().count(), 40);
         assert!(s.starts_with("...") && s.ends_with("mothercore-settings-export.ini"), "{s}");
     }
 }

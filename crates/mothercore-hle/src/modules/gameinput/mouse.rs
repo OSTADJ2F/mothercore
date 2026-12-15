@@ -46,7 +46,6 @@ pub fn controls_mode() -> ControlsMode {
     static MODE: OnceLock<ControlsMode> = OnceLock::new();
     *MODE.get_or_init(|| {
         let v = std::env::var("MOTHERCORE_CONTROLS")
-            .or_else(|_| std::env::var("DARNER_CONTROLS"))
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
@@ -1150,17 +1149,14 @@ fn store() -> &'static Mutex<LiveStore> {
     static STORE: OnceLock<Mutex<LiveStore>> = OnceLock::new();
     STORE.get_or_init(|| {
         let mut sens = std::env::var("MOTHERCORE_MOUSE_SENS")
-            .or_else(|_| std::env::var("DARNER_MOUSE_SENS"))
             .ok()
             .and_then(|s| s.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite() && *v > 0.05)
             .unwrap_or(1.0);
-        let mut invert_y = std::env::var("MOTHERCORE_MOUSE_INVERT_Y")
-            .or_else(|_| std::env::var("DARNER_MOUSE_INVERT_Y"))
-            .is_ok_and(|v| v.trim() == "1");
-        let mut wheel_inv = std::env::var("MOTHERCORE_WHEEL_SCROLL_INVERT")
-            .or_else(|_| std::env::var("DARNER_WHEEL_SCROLL_INVERT"))
-            .is_ok_and(|v| v.trim() == "1");
+        let mut invert_y =
+            std::env::var("MOTHERCORE_MOUSE_INVERT_Y").is_ok_and(|v| v.trim() == "1");
+        let mut wheel_inv =
+            std::env::var("MOTHERCORE_WHEEL_SCROLL_INVERT").is_ok_and(|v| v.trim() == "1");
         let mut auto_center = default_vehicle_auto_center();
         let mut enabled = controls_mode() != ControlsMode::Pad;
 
@@ -2055,7 +2051,6 @@ pub(crate) fn set_profile(p: Profile) -> Result<PathBuf, String> {
 
 fn default_vehicle_auto_center() -> AutoCenterMode {
     std::env::var("MOTHERCORE_VEHICLE_AUTO_CENTER")
-        .or_else(|_| std::env::var("DARNER_VEHICLE_AUTO_CENTER"))
         .ok()
         .and_then(|v| AutoCenterMode::parse(&v))
         // Mothercore's default since 1.7.0: the camera waits 1.5 s after the mouse moves it

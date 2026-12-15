@@ -928,7 +928,7 @@ fn dxc() -> Option<PathBuf> {
 /// 1.9.2602), so a player needs no dxc.exe; a changed source falls back to dxc.
 const SHIPPED_BAKE: &[u8] = include_bytes!("rt_omm_bake/bake.dxil");
 /// `fnv1a64` of the source [`SHIPPED_BAKE`] was compiled from.
-const SHIPPED_BAKE_SOURCE: u64 = 0x7741_70b9_eb5b_5c87;
+const SHIPPED_BAKE_SOURCE: u64 = 0xb3d8_5083_fd8d_18e3;
 
 fn ensure_pipeline(device: &ID3D12Device) {
     static TRIED: OnceLock<()> = OnceLock::new();

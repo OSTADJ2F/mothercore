@@ -2,7 +2,7 @@
 # `mothercore shader-manifest` (docs/shader-cache.md), never by hand: a damaged one keys every
 # program on the translator's sources again.
 format 1
-sources a2a7cabdf21ddcb387276910ac0f933aea3d263bf2e8ddbf71c271e282eee24e
+sources 06aafa07a369a976e351eb35abcd42c2592e1f256d8010f27a66616628ba8154
 baseline 290cb6fb8c87a80dccd8a0b58843ab64
 epoch 3
 profile amd 7eed4c4406b3c900dc1ce60a2217fbff diagnostics=0 wave=64 wave32=0 amd=1 rdna2=0 nvidia=0 wine=0 float=0 view_heap=2097151 view_title=1703934 single_return=0 bvh_fences=1 heap_first_lane=1 quad_live=1 coherent_views=0 loop_exit=1 join_edges=1 heap_nonuniform= no_live_quads= rt_omm=0 shader_opt=127 loop_limit=0 MOTHERCORE_AMD_WIDEN=- MOTHERCORE_BVH_FENCES=- MOTHERCORE_COHERENT_VIEWS=- MOTHERCORE_DEFER_DISCARDS=- MOTHERCORE_HEAP_FIRST_LANE=- MOTHERCORE_HEAP_NONUNIFORM=- MOTHERCORE_HOST_WAVE=- MOTHERCORE_JOIN_EDGES=- MOTHERCORE_LOOP_EXIT=- MOTHERCORE_LOOP_REPORT=- MOTHERCORE_MESH_COUNTS=- MOTHERCORE_MESH_EDGE_FLAGS=- MOTHERCORE_QUAD_LIVE=- MOTHERCORE_SHADER_LOOP_LIMIT=- MOTHERCORE_SHADER_OPT=- MOTHERCORE_WAVE32_PROGRAMS=-

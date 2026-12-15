@@ -8,8 +8,7 @@
 //! `mothercore_hle::settings` gives the `ask_*` functions here the variable's
 //! value where one is set, else the row's. What was asked is then taken
 //! first for all three ([`hdr_wanted`], [`nits_wanted`]); the variable is
-//! read here only with nothing asked (a value the settings do not take,
-//! the old `DARNER_*` names).
+//! read here only with nothing asked (a value the settings do not take).
 //!
 //! Ported from Darner (`host/hdr.rs`, GPL-3.0-or-later).
 
@@ -112,7 +111,6 @@ pub fn hdr_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     let env_on = *ON.get_or_init(|| {
         std::env::var("MOTHERCORE_HDR").is_ok_and(|v| asked_on(&v))
-            || std::env::var("DARNER_HDR").is_ok_and(|v| asked_on(&v))
     });
     hdr_wanted(HDR_ASKED.load(Ordering::Relaxed), env_on)
 }
@@ -145,7 +143,7 @@ pub fn paper_white() -> f32 {
     static NITS: OnceLock<f32> = OnceLock::new();
     let env = || {
         *NITS.get_or_init(|| {
-            let value = std::env::var("MOTHERCORE_HDR_PAPER_WHITE").or_else(|_| std::env::var("DARNER_HDR_PAPER_WHITE")).ok();
+            let value = std::env::var("MOTHERCORE_HDR_PAPER_WHITE").ok();
             env_paper_white(value.as_deref())
         })
     };
@@ -223,7 +221,7 @@ pub fn display_info() -> Option<[f32; 3]> {
             );
             return None;
         }
-        let env_max = std::env::var("MOTHERCORE_HDR_MAX_NITS").or_else(|_| std::env::var("DARNER_HDR_MAX_NITS")).ok();
+        let env_max = std::env::var("MOTHERCORE_HDR_MAX_NITS").ok();
         let override_max = nits_wanted(asked_nits(MAX_NITS_ASKED.load(Ordering::Relaxed)), env_max_nits(env_max.as_deref()));
         let min = if d.MinLuminance > 0.0 && d.MinLuminance.is_finite() {
             d.MinLuminance
