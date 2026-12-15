@@ -351,6 +351,23 @@ pub fn f10_changes_of(layer: &Layer, game_dir: &str, dlss: bool) -> Vec<(&'stati
     f10_changes(&read(WRITTEN), &read("settings.ini"), &read("menu_style.ini"), &controls, dlss)
 }
 
+/// Whether any file F10 writes (`settings.ini`, `menu_style.ini`, `controls.ini`) was touched
+/// after the launcher last saved `launcher_ini`: an F10 change ([`f10_changes`]) is taken only
+/// then, so a choice made in the launcher more recently is not overwritten by the older in-game
+/// state (that choice reaches `settings.ini` at the next Play instead, as [`to_write`] writes
+/// what the launcher changed). With no launcher ini yet there is nothing newer to protect; with
+/// no in-game file there is nothing to take.
+pub fn f10_newer_than(layer: &Layer, game_dir: &str, launcher_ini: &std::path::Path) -> bool {
+    let Some(id) = crate::paths::title_id(game_dir) else { return false };
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(saved) = modified(launcher_ini) else { return true };
+    let data = layer.home.join("data").join(id);
+    [data.join("settings.ini"), data.join("menu_style.ini"), crate::options::controls_path(layer)]
+        .iter()
+        .filter_map(|p| modified(p))
+        .any(|t| t > saved)
+}
+
 /// The ultra quality switch turned off: the options it put at `ultra` back to the title's own,
 /// in the `settings.ini` of `game_dir`'s title (nothing where its id is not known).
 pub fn ultra_off(layer: &Layer, game_dir: &str) -> std::io::Result<()> {
@@ -1001,6 +1018,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn f10_changes_are_taken_only_when_an_in_game_file_is_newer() {
+        use std::time::{Duration, SystemTime};
+        let dir = scratch("f10-mtime");
+        let home = dir.join("home");
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("MicrosoftGame.config"), "<TitleId>7952987A</TitleId>").unwrap();
+        let data = home.join("data").join("7952987A");
+        std::fs::create_dir_all(&data).unwrap();
+        let settings_ini = data.join("settings.ini");
+        std::fs::write(&settings_ini, "").unwrap();
+        let launcher_ini = dir.join("launcher.ini");
+        std::fs::write(&launcher_ini, "").unwrap();
+        let layer = Layer { exe: dir.join("mothercore.exe"), bin: dir.clone(), replace: None, home };
+        let game_dir = game.to_str().unwrap();
+        let set_modified = |p: &PathBuf, t: SystemTime| {
+            let f = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+            f.set_times(std::fs::FileTimes::new().set_modified(t)).unwrap();
+        };
+        let now = SystemTime::now();
+        // The launcher saved after the last in-game write: its choices win, nothing is taken.
+        // (Times an hour out, so no stray file of the machine's can fall between them.)
+        set_modified(&settings_ini, now - Duration::from_secs(3600));
+        set_modified(&launcher_ini, now + Duration::from_secs(7200));
+        assert!(!f10_newer_than(&layer, game_dir, &launcher_ini));
+        // F10 touched the in-game file after that: it is taken again.
+        set_modified(&settings_ini, now + Duration::from_secs(10800));
+        assert!(f10_newer_than(&layer, game_dir, &launcher_ini));
+        // No launcher ini yet: there is nothing newer to protect.
+        std::fs::remove_file(&launcher_ini).unwrap();
+        assert!(f10_newer_than(&layer, game_dir, &launcher_ini));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -16,8 +16,9 @@ pub fn version_of(text: &str) -> Option<(u32, u32, u32)> {
     p.next().is_none().then_some((a, b, c))
 }
 
-/// A version's place in order: its numbers, then a release (`u32::MAX`) after its test builds
-/// (`-test.N`: N). `v1.7.0` and `1.7.0-test.2`; anything else is `None`.
+/// A version's place in order: its numbers, then a release (`u32::MAX`) after its pre-releases
+/// (`-test.N`: N, `-rc.N`: 1000+N, so a release candidate stands between a test build and the
+/// release of the same numbers). `v1.7.0`, `1.7.0-test.2`, `v0.3.1-rc.4`; anything else is `None`.
 pub fn order_of(text: &str) -> Option<(u32, u32, u32, u32)> {
     let t = text.trim().trim_start_matches('v');
     let (base, suffix) = match t.split_once('-') {
@@ -32,7 +33,15 @@ pub fn order_of(text: &str) -> Option<(u32, u32, u32, u32)> {
     }
     let n = match suffix {
         None => u32::MAX,
-        Some(s) => s.strip_prefix("test.")?.parse().ok()?,
+        Some(s) => {
+            if let Some(n) = s.strip_prefix("test.") {
+                n.parse().ok()?
+            } else if let Some(n) = s.strip_prefix("rc.") {
+                n.parse::<u32>().ok()?.checked_add(1000)?
+            } else {
+                return None;
+            }
+        }
     };
     Some((a, b, c, n))
 }
@@ -222,6 +231,11 @@ mod tests {
     fn versions_and_tags() {
         assert_eq!(order_of("v1.7.0"), Some((1, 7, 0, u32::MAX)));
         assert_eq!(order_of("v1.7.0-test.2"), Some((1, 7, 0, 2)));
+        assert_eq!(order_of("v0.3.1-rc.4"), Some((0, 3, 1, 1004)));
+        assert!(order_of("v0.3.1-rc.4") < order_of("v0.3.1"));
+        assert!(order_of("v0.3.1-rc.4") > order_of("v0.3.1-test.9"));
+        assert!(order_of("v0.3.1-rc.1") > order_of("v0.3.0"));
+        assert_eq!(order_of("v1.7.0-rc"), None);
         assert!(order_of("v1.7.0-test.2") < order_of("1.7.0"));
         assert!(order_of("v1.7.0-test.1") > order_of("1.6.5"));
         assert_eq!(order_of("v1.7.0-linux.1"), None);

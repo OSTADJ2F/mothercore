@@ -12,6 +12,7 @@ mod settings;
 mod system;
 mod texts;
 mod theme_fx;
+mod tray;
 mod ui;
 mod update;
 
@@ -45,7 +46,8 @@ pub fn run_launcher(args: &[String]) -> eframe::Result<()> {
         Box::new(move |cc| {
             let app = ui::App::new(root, lang, page);
             ui::fonts(&cc.egui_ctx, app.chinese());
-            ui::style(&cc.egui_ctx);
+            let theme = app.theme().to_owned();
+            ui::style(&cc.egui_ctx, &theme);
             Ok(Box::new(app))
         }),
     )

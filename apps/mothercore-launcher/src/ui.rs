@@ -133,32 +133,80 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
     ctx.set_fonts(defs);
 }
 
+/// One selectable colour scheme for the window's widgets (`theme` in the launcher's own
+/// settings): Mothercore's navy and coral, or the near-black violet-grey of the Dora launcher.
+/// Only egui's widget colours follow the choice; the panels and cards painted by hand keep
+/// Mothercore's colours either way, so the two schemes differ in fields, buttons and lists.
+struct Palette {
+    page: Color32,
+    card: Color32,
+    field: Color32,
+    field_hover: Color32,
+    field_down: Color32,
+    field_line: Color32,
+    card_line: Color32,
+    text: Color32,
+    accent: Color32,
+    focus: Color32,
+}
+
+fn palette(theme: &str) -> Palette {
+    if theme == "dora" {
+        Palette {
+            page: Color32::from_rgb(24, 23, 32),
+            card: Color32::from_rgb(29, 28, 39),
+            field: Color32::from_rgb(36, 35, 48),
+            field_hover: Color32::from_rgb(45, 44, 60),
+            field_down: Color32::from_rgb(29, 28, 39),
+            field_line: Color32::from_rgb(62, 59, 82),
+            card_line: Color32::from_rgb(52, 50, 68),
+            text: Color32::from_rgb(233, 231, 242),
+            accent: Color32::from_rgb(124, 108, 220),
+            focus: Color32::from_rgb(167, 152, 255),
+        }
+    } else {
+        Palette {
+            page: c::PAGE,
+            card: c::CARD,
+            field: c::FIELD,
+            field_hover: c::FIELD_HOVER,
+            field_down: c::FIELD_DOWN,
+            field_line: c::FIELD_LINE,
+            card_line: c::CARD_LINE,
+            text: c::TEXT,
+            accent: c::ACCENT,
+            focus: c::FOCUS,
+        }
+    }
+}
+
 /// The dark style: the window's colours on egui's widgets (text fields, lists, scroll bars).
-pub fn style(ctx: &egui::Context) {
+pub fn style(ctx: &egui::Context, theme: &str) {
+    let p = palette(theme);
     ctx.global_style_mut(|s| {
         let v = &mut s.visuals;
         *v = egui::Visuals::dark();
-        v.panel_fill = c::PAGE;
-        v.window_fill = c::CARD;
-        v.extreme_bg_color = c::FIELD;
-        v.override_text_color = Some(c::TEXT);
-        v.selection.bg_fill = c::ACCENT;
+        v.panel_fill = p.page;
+        v.window_fill = p.card;
+        v.extreme_bg_color = p.field;
+        v.override_text_color = Some(p.text);
+        v.selection.bg_fill = p.accent;
         v.selection.stroke = Stroke::new(1.0, c::WHITE);
-        v.widgets.inactive.weak_bg_fill = c::FIELD;
-        v.widgets.inactive.bg_fill = c::FIELD;
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0, c::FIELD_LINE);
+        v.widgets.inactive.weak_bg_fill = p.field;
+        v.widgets.inactive.bg_fill = p.field;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.field_line);
         v.widgets.inactive.corner_radius = CornerRadius::same(5);
-        v.widgets.hovered.weak_bg_fill = c::FIELD_HOVER;
-        v.widgets.hovered.bg_fill = c::FIELD_HOVER;
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, c::FIELD_LINE);
+        v.widgets.hovered.weak_bg_fill = p.field_hover;
+        v.widgets.hovered.bg_fill = p.field_hover;
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.field_line);
         v.widgets.hovered.corner_radius = CornerRadius::same(5);
-        v.widgets.active.weak_bg_fill = c::FIELD_DOWN;
-        v.widgets.active.bg_fill = c::FIELD_DOWN;
-        v.widgets.active.bg_stroke = Stroke::new(1.0, c::FOCUS);
+        v.widgets.active.weak_bg_fill = p.field_down;
+        v.widgets.active.bg_fill = p.field_down;
+        v.widgets.active.bg_stroke = Stroke::new(1.0, p.focus);
         v.widgets.active.corner_radius = CornerRadius::same(5);
-        v.widgets.open.weak_bg_fill = c::FIELD;
-        v.widgets.open.bg_stroke = Stroke::new(1.0, c::FOCUS);
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, c::CARD_LINE);
+        v.widgets.open.weak_bg_fill = p.field;
+        v.widgets.open.bg_stroke = Stroke::new(1.0, p.focus);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.card_line);
         s.spacing.item_spacing = vec2(8.0, 4.0);
         s.spacing.button_padding = vec2(12.0, 6.0);
         s.spacing.interact_size = vec2(40.0, 32.0);
@@ -301,6 +349,18 @@ pub struct App {
     lang: Lang,
     s: Settings,
     saved: Settings,
+    /// The last write of `launcher.ini` failed and was already said once; cleared by the
+    /// next write that lands.
+    save_failed: bool,
+    /// The `theme` the widget colours were last set from; the style is put again only when the
+    /// saved choice changes.
+    theme_applied: String,
+    /// The tray icon while the window is hidden and the game runs (`tray`); None whenever the
+    /// window is shown.
+    tray: Option<crate::tray::Tray>,
+    /// When the window hid to the tray; the game must be seen running before its end brings
+    /// the window back.
+    tray_since: Option<std::time::Instant>,
     /// What setup lacks, read once a frame (the header, the PLAY buttons and Enter go by it).
     setup: Option<Missing>,
     /// Where the Game page is to go next, once drawn.
@@ -365,6 +425,8 @@ struct ModsView {
     failures: Vec<mods::Failure>,
     /// OptiScaler in `bin`, as the launcher installed it.
     opti: optiscaler::State,
+    /// Curated mods waiting in `mods-available`, scanned with the list (not every frame).
+    available: Vec<mods::Available>,
 }
 
 impl App {
@@ -388,6 +450,10 @@ impl App {
         let has_nvidia = system::has_nvidia();
         let mut app = App {
             saved: s.clone(),
+            save_failed: false,
+            theme_applied: s.get("theme").to_owned(),
+            tray: None,
+            tray_since: None,
             s,
             lang,
             setup: None,
@@ -420,9 +486,15 @@ impl App {
     }
 
     /// The launcher's choices that F10 changed since the last Play ([`play::f10_changes`]), taken
-    /// where the launcher's pages offer the value, so that they show what the game will use.
+    /// where the launcher's pages offer the value, so that they show what the game will use. Only
+    /// when the files F10 writes were touched after this launcher last saved its own ini
+    /// ([`play::f10_newer_than`]): a choice made here more recently stays, and reaches
+    /// `settings.ini` at the next Play, instead of being silently overwritten by an older F10 state.
     fn take_f10_changes(&mut self) {
         let Some(layer) = self.root.layer.clone() else { return };
+        if !play::f10_newer_than(&layer, self.s.get("game_dir"), &self.root.ini()) {
+            return;
+        }
         let dlss = self.has_nvidia && play::has_dlss(Some(&layer));
         for (key, value) in play::f10_changes_of(&layer, self.s.get("game_dir"), dlss) {
             let (values, _) = self.choices(key);
@@ -436,6 +508,70 @@ impl App {
     /// Whether the launcher speaks Chinese, so that the fonts carry Han characters.
     pub fn chinese(&self) -> bool {
         matches!(self.lang, Lang::ZhCn | Lang::ZhTw)
+    }
+
+    /// The chosen colour scheme (`mothercore` or `dora`); anything else is Mothercore's.
+    pub fn theme(&self) -> &str {
+        match self.s.get("theme") {
+            "dora" => "dora",
+            _ => "mothercore",
+        }
+    }
+
+    /// Hides the window to the tray instead of closing it when the game starts (`tray` with
+    /// `close_on_play`): the icon stands in while the game runs.
+    fn tray_hide(&mut self, ctx: &egui::Context) {
+        if self.tray.is_none() {
+            let words = (self.t("t_tray_show").to_owned(), self.t("t_tray_launch").to_owned(), self.t("t_tray_exit").to_owned());
+            self.tray = Some(crate::tray::start(words));
+        }
+        self.tray_since = Some(std::time::Instant::now());
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    /// Brings the window back from the tray and puts its icon away.
+    fn tray_show(&mut self, ctx: &egui::Context) {
+        if let Some(t) = self.tray.take() {
+            crate::tray::gone(&t.cmd);
+        }
+        self.tray_since = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// The tray's asks (Show, Launch, Exit), read once a frame while the window is hidden;
+    /// and the game ending brings the window back on its own.
+    fn tray_poll(&mut self, ctx: &egui::Context) {
+        if self.tray.is_none() {
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        let acts: Vec<crate::tray::Act> = match &self.tray {
+            Some(t) => std::iter::from_fn(|| t.act.try_recv().ok()).collect(),
+            None => Vec::new(),
+        };
+        for a in acts {
+            match a {
+                crate::tray::Act::Show => self.tray_show(ctx),
+                crate::tray::Act::Launch => {
+                    self.tray_show(ctx);
+                    self.play(ctx, 0);
+                }
+                crate::tray::Act::Exit => {
+                    if let Some(t) = self.tray.take() {
+                        crate::tray::gone(&t.cmd);
+                    }
+                    self.tray_since = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        if self.tray.is_some()
+            && self.tray_since.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(3))
+            && !paths::game_running()
+        {
+            self.tray_show(ctx);
+        }
     }
 
     fn lang_of(code: &str) -> Lang {
@@ -457,6 +593,26 @@ impl App {
 
     fn say_then(&mut self, text: impl Into<String>, kind: Kind, then: Then) {
         self.dialogs.push_back(Dialog { text: text.into(), kind, ask: Ask::Ok, yes: then, no: Then::Nothing });
+    }
+
+    /// Writes the settings now, leaving `saved` behind them only once the write landed: a
+    /// failed write is retried while the two differ and said once, not every frame. True
+    /// when the file on disk now holds these settings.
+    fn save_settings(&mut self) -> bool {
+        match self.s.save(&self.root.ini()) {
+            Ok(()) => {
+                self.saved = self.s.clone();
+                self.save_failed = false;
+                true
+            }
+            Err(e) => {
+                if !self.save_failed {
+                    self.save_failed = true;
+                    self.say(fmt(self.t("m_save_failed"), &[&e.to_string(), &self.root.ini().display().to_string()]), Kind::Error);
+                }
+                false
+            }
+        }
     }
 
     /// A question: `yes` follows a Yes, nothing a No.
@@ -602,10 +758,12 @@ impl App {
                 }
             }
             Then::Relaunch => {
-                let _ = self.s.save(&self.root.ini());
-                self.saved = self.s.clone();
-                let _ = std::process::Command::new(self.root.dir.join(paths::LAUNCHER_EXE)).current_dir(&self.root.dir).spawn();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                // The new process reads this file: relaunch only once it holds the settings,
+                // or it would come up on the old ones (and the write's failure goes unsaid).
+                if self.save_settings() {
+                    let _ = std::process::Command::new(self.root.dir.join(paths::LAUNCHER_EXE)).current_dir(&self.root.dir).spawn();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
         }
     }
@@ -830,8 +988,7 @@ impl App {
         }
         // Kept at once: a launcher closed by force or by a crash would ask about it again.
         self.s.set("crash_seen", crash.when.to_string());
-        let _ = self.s.save(&self.root.ini());
-        self.saved = self.s.clone();
+        self.save_settings();
         let mut what = crash.what.clone();
         if what.chars().count() > 300 {
             what = what.chars().take(300).collect::<String>() + "...";
@@ -1136,11 +1293,12 @@ impl App {
             self.say_then(fmt(self.t("m_rebar"), &[self.t("rebar_tip")]), Kind::Info, Then::Play(7));
             return;
         }
-        let _ = self.s.save(&self.root.ini());
-        self.saved = self.s.clone();
+        self.save_settings();
         match play::start(&self.s, &layer) {
             Ok(()) => {
-                if self.s.on("close_on_play") {
+                if self.s.on("close_on_play") && self.s.on("tray") {
+                    self.tray_hide(ctx);
+                } else if self.s.on("close_on_play") {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
@@ -1537,15 +1695,19 @@ fn toggle(ui: &mut egui::Ui, value: &mut bool, on: &str, off: &str) -> bool {
 
 /// A list of choices (250 wide); true when it changed.
 fn picker(ui: &mut egui::Ui, id: &str, values: &[String], labels: &[String], current: &mut String, width: f32) -> bool {
-    let index = values.iter().position(|v| v == current).unwrap_or(0);
-    let shown = labels.get(index).cloned().unwrap_or_default();
-    let mut picked = index;
+    // A value the choices do not offer (an older build's, or DLSS on a card whose DLL is not
+    // here right now) is shown as itself and kept: only a pick the player makes replaces it.
+    // Falling back to the first choice here silently rewrote a saved DLSS choice to the FSR
+    // default on the first frame the Quality page was shown.
+    let index = values.iter().position(|v| v == current);
+    let shown = index.and_then(|i| labels.get(i).cloned()).unwrap_or_else(|| current.clone());
+    let mut picked = index.unwrap_or(usize::MAX);
     egui::ComboBox::from_id_salt(id).width(width).height(400.0).selected_text(RichText::new(shown).font(body())).show_ui(ui, |ui| {
         for (i, l) in labels.iter().enumerate() {
             ui.selectable_value(&mut picked, i, RichText::new(l).font(body()));
         }
     });
-    if (picked != index || values.get(index) != Some(current)) && picked < values.len() {
+    if picked != usize::MAX && values.get(picked).is_some_and(|v| v != current) {
         *current = values[picked].clone();
         return true;
     }
@@ -1614,11 +1776,7 @@ impl App {
         card_why(ui, self.t(title), if note.is_empty() { "" } else { self.t(note) }, self.more(note), self.t("why"), enabled, |ui| {
             changed = picker(ui, key, &values, &labels, &mut cur, 250.0);
         });
-        if changed || !values.contains(&cur) {
-            // An unknown value (an older one, a DLSS choice on another card) is the first.
-            if !values.contains(&cur) && !values.is_empty() {
-                cur = values[0].clone();
-            }
+        if changed {
             self.s.set(key, cur);
         }
         changed
@@ -2115,14 +2273,14 @@ impl App {
         // cap, or once Custom is clicked: the number is shown by one control at a time, not by a
         // chip and a field both.
         let mut rate = play::frame_rate(self.s.get("frame_rate"));
-        let mut custom = self.rate_custom || (rate != 30 && rate != 60);
+        let mut custom = self.rate_custom || ![30, 40, 60].contains(&rate);
         let custom_label = self.t("rate_custom");
         card_why(ui, self.t("rate"), self.t("rate_note"), self.more("rate_note"), self.t("why"), true, |ui| {
             // Right to left: the chips stay where they are as the field comes and goes.
             if chip(ui, custom_label, custom, 0.0, 32.0).clicked() {
                 custom = true;
             }
-            for v in [60, 30] {
+            for v in [60, 40, 30] {
                 if chip(ui, &v.to_string(), rate == v && !custom, 44.0, 32.0).clicked() {
                     rate = v;
                     custom = false;
@@ -2190,31 +2348,71 @@ impl App {
             });
         });
         ui.add_space(4.0);
-        self.picker_card(ui, "upscaler", "upscaler", "upscaler_note", true);
-        let uses_fsr = fsr && self.s.get("upscaler") != "game taa";
-        // Mothercore's upscaler at PLAY (`play::menu_choices`): DLSS where its DLL is here, else the
-        // same mode by FSR; FSR where its DLLs are. Frame generation needs one of them: its inputs
-        // come with the upscaler's dispatch. DLSS alone is enough (1.7.7: it asked for FSR).
+        // One card for the upscaler: the family as chips, then that family's quality in the
+        // dropdown (the mode word carries across a family switch), and below only the options
+        // that belong to the chosen family. "game taa" is the title's own anti-aliasing with no
+        // upscaler at all, so it has no quality dropdown and no upscaler options under it.
         let dlss = play::has_dlss(self.root.layer.as_ref());
         let chosen = self.s.get("upscaler").to_owned();
+        let family = if chosen.starts_with("dlss ") { "dlss" } else if chosen.starts_with("fsr ") { "fsr" } else { "game taa" };
+        // "game taa" has no mode word (its tail is "taa", not a quality), so a family switch
+        // from it starts at native instead of writing an invalid "fsr taa"/"dlss taa".
+        let mode = if family == "game taa" {
+            "native".to_owned()
+        } else {
+            chosen.split_once(' ').map_or("native", |(_, m)| m).to_owned()
+        };
         let upscaled = if chosen.starts_with("dlss ") { dlss || fsr } else { chosen.starts_with("fsr ") && fsr };
+        let (all_values, all_labels) = self.choices("upscaler");
+        let fam_prefix = format!("{family} ");
+        let fam_values: Vec<String> = all_values.iter().filter(|v| v.starts_with(&fam_prefix)).cloned().collect();
+        let fam_labels: Vec<String> = all_values.iter().zip(&all_labels).filter(|(v, _)| v.starts_with(&fam_prefix)).map(|(_, l)| l.clone()).collect();
+        let has_nvidia = self.has_nvidia;
+        let taa_label = self.t("v_game_taa").to_owned();
+        let mut quality = chosen.clone();
+        card(ui, self.t("upscaler"), self.t("upscaler_note"), true, |ui| {
+            ui.horizontal(|ui| {
+                if has_nvidia && chip(ui, "DLSS", family == "dlss", 76.0, 32.0).clicked() {
+                    quality = format!("dlss {mode}");
+                }
+                if chip(ui, "FSR", family == "fsr", 76.0, 32.0).clicked() {
+                    quality = format!("fsr {mode}");
+                }
+                if chip(ui, &taa_label, family == "game taa", 110.0, 32.0).clicked() {
+                    quality = "game taa".to_owned();
+                }
+            });
+            if family != "game taa" && !fam_values.is_empty() {
+                ui.add_space(6.0);
+                picker(ui, "upscaler", &fam_values, &fam_labels, &mut quality, 250.0);
+            }
+        });
+        if quality != chosen {
+            self.s.set("upscaler", quality);
+        }
         // FSR 4 is AMD's: on any other card the newest is FSR 3.1 whatever is chosen, so there
         // the card says that, off, in place of a choice that does nothing. (The saved choice is
         // left alone: it counts again on an AMD card.) A card not read yet keeps the choice.
-        if self.hw.as_ref().is_none_or(|h| system::is_amd(&h.gpu)) {
-            self.picker_card(ui, "fsr_version", "fsr_version", "fsr_version_note", uses_fsr);
-        } else {
-            let (values, labels) = self.choices("fsr_version");
-            let mut effective = "3.1".to_owned();
-            card(ui, self.t("fsr_version"), self.t("fsr_version_other"), false, |ui| {
-                picker(ui, "fsr_version", &values, &labels, &mut effective, 250.0);
-            });
+        if family == "fsr" {
+            if self.hw.as_ref().is_none_or(|h| system::is_amd(&h.gpu)) {
+                self.picker_card(ui, "fsr_version", "fsr_version", "fsr_version_note", fsr);
+            } else {
+                let (values, labels) = self.choices("fsr_version");
+                let mut effective = "3.1".to_owned();
+                card(ui, self.t("fsr_version"), self.t("fsr_version_other"), false, |ui| {
+                    picker(ui, "fsr_version", &values, &labels, &mut effective, 250.0);
+                });
+            }
         }
-        self.picker_card(ui, "sharpening", "sharpening", "sharpening_note", upscaled);
-        self.picker_card(ui, "frame_generation", "framegen", "framegen_note", upscaled);
+        // Sharpening and frame generation belong to the upscaler's dispatch: with the game's own
+        // anti-aliasing there is nothing for them to attach to, so they are not shown at all.
+        if family != "game taa" {
+            self.picker_card(ui, "sharpening", "sharpening", "sharpening_note", upscaled);
+            self.picker_card(ui, "frame_generation", "framegen", "framegen_note", upscaled);
+        }
         // DLSS frame generation's backend: Streamline only on an NVIDIA card with it fetched and
         // DLSS's frames asked for; otherwise the picker is off and Mothercore's own is used.
-        if self.has_nvidia {
+        if self.has_nvidia && self.s.get("frame_generation").starts_with("dlss") {
             let usable = play::streamline_usable(&self.s, self.root.layer.as_ref());
             self.picker_card(ui, "fg_backend", "fg_backend", "fg_backend_note", usable);
         }
@@ -2498,12 +2696,13 @@ impl App {
                 let dirs = mods::dirs(&layer);
                 let list = mods::list(&dirs);
                 let log = std::fs::read(layer.home.join("logs").join("play.log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-                let v = ModsView { failures: mods::failures(&log), dirs, list, opti: optiscaler::state(&layer.bin) };
+                let v = ModsView { failures: mods::failures(&log), dirs, list, opti: optiscaler::state(&layer.bin), available: mods::available(&mods::available_dir(&layer)) };
                 self.mods_view = Some(v.clone());
                 v
             }
         };
         self.optiscaler_cards(ui, &layer, &view.opti);
+        self.available_cards(ui, &layer, &view.list, &view.available);
         head(ui, self.t("grp_mods"), false);
         self.toggle_card(ui, "mods", "mods_load", "mods_load_note", true);
         let keys = ["b_open", "b_refresh"];
@@ -2559,6 +2758,40 @@ impl App {
                 self.say(self.t("m_close_game"), Kind::Warning);
             } else if let Err(e) = mods::set_on(m, on) {
                 self.say(fmt(self.t("m_mod_rename"), &[&m.path().display().to_string(), &e.to_string()]), Kind::Warning);
+            }
+            self.mods_view = None;
+        }
+    }
+
+    /// Curated mods waiting in `mods-available` beside the mods folder: each can be installed
+    /// with one click (its `.dll`/`.asi` files are copied into the mods folder, replacing
+    /// nothing), and is then toggled like any mod there. Nothing is downloaded here.
+    fn available_cards(&mut self, ui: &mut egui::Ui, layer: &paths::Layer, installed: &[mods::Mod], found: &[mods::Available]) {
+        if found.is_empty() {
+            return;
+        }
+        head(ui, self.t("grp_mods_available"), false);
+        let mut pending: Option<usize> = None;
+        for (i, a) in found.iter().enumerate() {
+            let done = mods::is_installed(a, installed);
+            let note = if done {
+                self.t("m_mod_installed").to_owned()
+            } else {
+                fmt(self.t("m_mod_files"), &[&a.files.len().to_string()])
+            };
+            card(ui, &a.name, &note, true, |ui| {
+                if !done && button(ui, self.t("m_mod_install"), false, 110.0, 32.0).clicked() {
+                    pending = Some(i);
+                }
+            });
+        }
+        if let Some(i) = pending
+            && let Some(a) = found.get(i)
+        {
+            if paths::game_running() {
+                self.say(self.t("m_close_game"), Kind::Warning);
+            } else if let Err(e) = mods::install(a, &mods::main_dir(layer)) {
+                self.say(fmt(self.t("m_mod_install_failed"), &[&a.name, &e.to_string()]), Kind::Warning);
             }
             self.mods_view = None;
         }
@@ -2713,6 +2946,20 @@ impl App {
         self.cache_folder_card(ui, bw);
         self.tdr_card(ui, bw);
         head(ui, self.t("grp_launcher"), false);
+        let theme_now = self.theme().to_owned();
+        let (theme_title, theme_note) = (self.t("t_theme").to_owned(), self.t("t_theme_note").to_owned());
+        let set_theme = &mut self.s;
+        card(ui, &theme_title, &theme_note, true, |ui| {
+            ui.horizontal(|ui| {
+                if chip(ui, "Mothercore", theme_now == "mothercore", 120.0, 32.0).clicked() {
+                    set_theme.set("theme", "mothercore");
+                }
+                if chip(ui, "Dora", theme_now == "dora", 120.0, 32.0).clicked() {
+                    set_theme.set("theme", "dora");
+                }
+            });
+        });
+        self.toggle_card(ui, "tray", "t_tray", "t_tray_note", true);
         card(ui, self.t("t_reset"), self.t("t_reset_note"), true, |ui| {
             if button(ui, self.t("b_reset"), false, bw, 32.0).clicked() {
                 act = "reset";
@@ -2825,12 +3072,19 @@ use egui::Widget as _;
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // The chosen theme, put on egui's widgets when it changes (the start does it in lib.rs).
+        let want = self.s.get("theme").to_owned();
+        if want != self.theme_applied {
+            style(&ctx, &want);
+            self.theme_applied = want;
+        }
         if self.textures.is_none() {
             self.textures = Some(crate::theme_fx::Textures::load(&ctx));
         }
         let t = ctx.input(|i| i.time);
         self.first_frames(&ctx);
         self.poll(&ctx);
+        self.tray_poll(&ctx);
         // What setup lacks, read once for this frame: the header, both PLAY buttons and Enter go by it.
         self.setup = self.missing();
         let enter = self.keys(&ctx);
@@ -2875,8 +3129,7 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         if self.s != self.saved {
-            let _ = self.s.save(&self.root.ini());
-            self.saved = self.s.clone();
+            self.save_settings();
         }
     }
 }
@@ -2923,7 +3176,7 @@ mod tests {
     fn app_in(dir: &std::path::Path) -> (App, egui::Context) {
         let ctx = egui::Context::default();
         fonts(&ctx, false);
-        style(&ctx);
+        style(&ctx, "mothercore");
         (App::new(Root::at(dir), Some("en".to_owned()), None), ctx)
     }
 

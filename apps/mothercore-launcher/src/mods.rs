@@ -115,6 +115,81 @@ pub fn set_on(m: &Mod, on: bool) -> std::io::Result<()> {
     std::fs::rename(&from, &to)
 }
 
+/// One curated mod waiting in `<mothercore-root>\mods-available`: a folder of payload files, or a
+/// single `.dll`/`.asi` in that folder. Nothing is downloaded by the launcher: a mod appears here
+/// when its files were put there (by the user, or by an installer), and installing only copies
+/// them into the mods folder, never over a file already there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Available {
+    /// The folder name, or the file name for a single-file mod, as shown in the launcher.
+    pub name: String,
+    /// The payload files to copy (`x.asi`, ...), in name order.
+    pub files: Vec<PathBuf>,
+}
+
+/// The folder curated mods wait in: beside the mods folder (`<mothercore-root>\mods-available`).
+pub fn available_dir(layer: &Layer) -> PathBuf {
+    main_dir(layer).parent().map(|p| p.join("mods-available")).unwrap_or_else(|| layer.home.join("mods-available"))
+}
+
+/// The curated mods in `dir`: each subfolder holding at least one `.dll`/`.asi`, and each such
+/// file directly in `dir`, by name. A folder that is not there, or holds no payload, has none.
+pub fn available(dir: &Path) -> Vec<Available> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<Available> = Vec::new();
+    for e in entries.flatten() {
+        let path = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&path)
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.is_file() && p.file_name().is_some_and(|n| is_mod_name(&n.to_string_lossy())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            files.sort();
+            if !files.is_empty() {
+                out.push(Available { name, files });
+            }
+        } else if is_mod_name(&name) {
+            out.push(Available { name, files: vec![path] });
+        }
+    }
+    out.sort_by_key(|a| a.name.to_ascii_lowercase());
+    out
+}
+
+/// Copies `a`'s payload files into `into` (created if needed), replacing nothing: if any target
+/// file, or its `.off`, is already there, the copy is refused before anything is written.
+pub fn install(a: &Available, into: &Path) -> std::io::Result<()> {
+    for f in &a.files {
+        let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        if into.join(&name).exists() || into.join(format!("{name}{OFF}")).exists() {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} is already there", into.join(&name).display())));
+        }
+    }
+    std::fs::create_dir_all(into)?;
+    for f in &a.files {
+        if let Some(name) = f.file_name() {
+            std::fs::copy(f, into.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether every payload file of `a` is already among `installed` (on or turned off).
+pub fn is_installed(a: &Available, installed: &[Mod]) -> bool {
+    !a.files.is_empty()
+        && a.files.iter().all(|f| {
+            f.file_name().is_some_and(|n| {
+                let n = n.to_string_lossy();
+                installed.iter().any(|m| m.name.eq_ignore_ascii_case(&*n))
+            })
+        })
+}
+
 /// A mod that did not load in a game, as `play.log` says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -288,5 +363,32 @@ mod tests {
         assert_eq!(failure_of(&m(r"C:\x", "other.asi"), &f).map(|f| f.code), Some(126), "by name where no path is given");
         assert_eq!(failure_of(&m(r"C:\x", "good.asi"), &f), None);
         assert_eq!(failure_of(&Mod { on: false, ..m(r"C:\x", "other.asi") }, &f), None, "turned off since");
+    }
+
+    #[test]
+    fn curated_mods_are_found_and_installed_without_replacing_anything() {
+        let d = scratch("available");
+        let avail = d.join("mods-available");
+        std::fs::create_dir_all(avail.join("cool-mod")).unwrap();
+        std::fs::write(avail.join("cool-mod").join("x.asi"), b"mod").unwrap();
+        std::fs::write(avail.join("cool-mod").join("readme.txt"), b"not a payload").unwrap();
+        std::fs::write(avail.join("single.dll"), b"one").unwrap();
+        std::fs::create_dir_all(avail.join("empty")).unwrap();
+        let found = available(&avail);
+        let names: Vec<&str> = found.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["cool-mod", "single.dll"]);
+        assert_eq!(found[0].files.len(), 1);
+        let into = d.join("mods");
+        std::fs::create_dir_all(&into).unwrap();
+        std::fs::write(into.join("x.asi.off"), b"keep").unwrap();
+        // An `.off` of the same name is already there: refused, and nothing copied.
+        assert!(install(&found[0], &into).is_err());
+        assert!(!into.join("x.asi").exists());
+        std::fs::remove_file(into.join("x.asi.off")).unwrap();
+        install(&found[0], &into).unwrap();
+        assert_eq!(std::fs::read(into.join("x.asi")).unwrap(), b"mod");
+        assert!(is_installed(&found[0], &list(&[into.clone()])));
+        assert!(!is_installed(&found[1], &list(&[into])));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

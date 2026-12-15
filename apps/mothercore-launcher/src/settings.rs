@@ -2,6 +2,7 @@
 //! order and format, so that an update keeps every choice). A line `key = value`; unknown keys
 //! are dropped, a key missing takes its default.
 
+use std::io::Write;
 use std::path::Path;
 
 /// `prompts_version` of a file written since the button icons' default became `auto` (1.7.4):
@@ -62,6 +63,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("memory_check", "on"),
     ("close_on_play", "on"),
     ("last_tab", "game"),
+    ("theme", "mothercore"),
+    ("tray", "off"),
     ("nv_heap", "ask"),
     ("nv_heap_crash", "0"),
     ("update_check", "on"),
@@ -128,7 +131,13 @@ impl Settings {
     }
 
     pub fn load(path: &Path) -> Settings {
-        std::fs::read_to_string(path).map(|t| Settings::parse(&t)).unwrap_or_default()
+        // Bytes decoded lossily, never all-or-nothing: a file with a stray non-UTF-8 byte
+        // (an editor saved it in Windows-1252) keeps every readable key instead of falling
+        // back to the defaults and losing every choice at once. A missing file defaults.
+        match std::fs::read(path) {
+            Ok(bytes) => Settings::parse(&String::from_utf8_lossy(&bytes)),
+            Err(_) => Settings::default(),
+        }
     }
 
     pub fn text(&self) -> String {
@@ -143,7 +152,19 @@ impl Settings {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        std::fs::write(path, self.text())
+        // Written beside the file, flushed to disk, then renamed over it: a crash or a killed
+        // launcher mid-write leaves the previous file whole instead of a truncated one (which
+        // the next start would read as defaults, losing every choice).
+        let tmp = path.with_extension("ini.tmp");
+        {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(self.text().as_bytes())?;
+            file.sync_all()?;
+        }
+        std::fs::rename(&tmp, path).or_else(|e| {
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(&tmp, path).map_err(|_| e)
+        })
     }
 
     /// The choices back to their defaults, but the game folder (`game_dir`) and what
@@ -199,5 +220,37 @@ mod tests {
         assert_eq!(s.get("crash_seen"), "42");
         assert_eq!(s.get("ui_language"), "pt");
         assert_eq!(s.get("game_dir"), "C:\\g");
+    }
+
+    #[test]
+    fn load_tolerates_non_utf8_bytes_without_losing_the_keys() {
+        let dir = std::env::temp_dir().join(format!("mothercore-settings-lossy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("launcher.ini");
+        // A Windows-1252 byte in a comment, the keys themselves plain ASCII.
+        let mut bytes = b"; caf\xe9\r\nupscaler = dlss quality\r\n".to_vec();
+        bytes.extend_from_slice(b"frame_rate = 120\r\n");
+        std::fs::write(&path, &bytes).unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.get("upscaler"), "dlss quality");
+        assert_eq!(s.get("frame_rate"), "120");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_writes_the_whole_file_and_leaves_no_temp_behind() {
+        let dir = std::env::temp_dir().join(format!("mothercore-settings-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("launcher.ini");
+        let mut s = Settings::default();
+        s.set("upscaler", "dlss ultra quality");
+        s.save(&path).unwrap();
+        assert!(!path.with_extension("ini.tmp").exists());
+        assert_eq!(Settings::load(&path).get("upscaler"), "dlss ultra quality");
+        // A second save replaces the file rather than failing or appending.
+        s.set("upscaler", "fsr quality");
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).get("upscaler"), "fsr quality");
+        let _ = std::fs::remove_file(&path);
     }
 }
