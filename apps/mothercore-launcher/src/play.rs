@@ -174,6 +174,17 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     (file, menu)
 }
 
+/// What a Play writes to `settings.ini` and to `menu_style.ini`: [`menu_choices`], and with the
+/// Ultra quality switch on its levels. Ultra only while the switch is on: turned off, [`ultra_off`]
+/// put the options back once, so that a level chosen on the Game options page (or in F10) stays.
+pub fn file_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
+    let (mut file, menu) = menu_choices(s, layer);
+    if s.on("quality_ultra") {
+        file.extend(ultra_values(true, ""));
+    }
+    (file, menu)
+}
+
 /// The title's quality options that have an `ultra` level (settings.ini's [untested] page), as
 /// the launcher's experimental ultra quality sets them.
 pub const ULTRA_KEYS: &[&str] = &[
@@ -599,6 +610,30 @@ pub fn set_ini_values(path: &Path, values: &Values) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
+/// The variable the game takes each choice [`menu_choices`] writes to its files by, for a Play with
+/// no title id to find those files by (`upscaler_mode` goes as `MOTHERCORE_UPSCALER_SCALE`, in
+/// [`environment`]; `texture_upgrades_a_frame` is the title's own option, with no variable).
+const FILE_VARIABLES: &[(&str, &str)] = &[
+    ("language", "MOTHERCORE_LANGUAGE"),
+    ("resolution", "MOTHERCORE_RESOLUTION"),
+    ("upscaler", "MOTHERCORE_UPSCALER"),
+    ("frame_rate", "MOTHERCORE_FRAME_RATE"),
+    ("output", "MOTHERCORE_HDR"),
+    ("upscaler_sharpening", "MOTHERCORE_SHARPENING"),
+    ("exposure", "MOTHERCORE_EXPOSURE"),
+    ("frame_generation", "MOTHERCORE_FRAME_GENERATION"),
+    ("frame_generator", "MOTHERCORE_FRAME_GENERATOR"),
+    ("texture_detail", "MOTHERCORE_TEXTURE_DETAIL"),
+    ("first_person", "MOTHERCORE_FIRST_PERSON"),
+    ("vsync", "MOTHERCORE_VSYNC"),
+    ("display_mode", "MOTHERCORE_DISPLAY_MODE"),
+    ("prompts", "MOTHERCORE_PROMPTS"),
+    ("controls", "MOTHERCORE_CONTROLS"),
+    ("ds_triggers", "MOTHERCORE_DS_TRIGGERS"),
+    ("perf_overlay", "MOTHERCORE_PERF_OVERLAY"),
+    ("fg_backend", "MOTHERCORE_FG_BACKEND"),
+];
+
 /// The environment `mothercore.exe` starts with, in order (a later name replaces an earlier one, the
 /// case of names ignored).
 pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str) -> Vec<(String, String)> {
@@ -656,24 +691,6 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     if !files_written {
         // No title id to find the game's files by: the choices as variables.
         let (file, menu) = menu_choices(s, Some(layer));
-        let names = [
-            ("language", "MOTHERCORE_LANGUAGE"),
-            ("resolution", "MOTHERCORE_RESOLUTION"),
-            ("upscaler", "MOTHERCORE_UPSCALER"),
-            ("frame_rate", "MOTHERCORE_FRAME_RATE"),
-            ("output", "MOTHERCORE_HDR"),
-            ("upscaler_sharpening", "MOTHERCORE_SHARPENING"),
-            ("exposure", "MOTHERCORE_EXPOSURE"),
-            ("frame_generation", "MOTHERCORE_FRAME_GENERATION"),
-            ("frame_generator", "MOTHERCORE_FRAME_GENERATOR"),
-            ("texture_detail", "MOTHERCORE_TEXTURE_DETAIL"),
-            ("first_person", "MOTHERCORE_FIRST_PERSON"),
-            ("display_mode", "MOTHERCORE_DISPLAY_MODE"),
-            ("prompts", "MOTHERCORE_PROMPTS"),
-            ("controls", "MOTHERCORE_CONTROLS"),
-            ("ds_triggers", "MOTHERCORE_DS_TRIGGERS"),
-            ("perf_overlay", "MOTHERCORE_PERF_OVERLAY"),
-        ];
         for (k, v) in file.iter().chain(menu.iter()) {
             if *k == "upscaler_mode" {
                 let scale = match v.as_str() {
@@ -689,7 +706,7 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
                 continue;
             }
             if v != "default"
-                && let Some((_, name)) = names.iter().find(|(n, _)| n == k)
+                && let Some((_, name)) = FILE_VARIABLES.iter().find(|(n, _)| n == k)
             {
                 set(&mut e, name, v.clone());
             }
@@ -750,9 +767,11 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     for piece in s.get("extra").split(';') {
         let Some((name, value)) = piece.split_once('=') else { continue };
         let name = name.trim();
-        let ok = name.len() > 11
-            && name[..11].eq_ignore_ascii_case("MOTHERCORE_")
-            && name[11..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        // `split_at_checked`: a name of other text (typed by hand, in the player's language) may
+        // have a letter across its 11th byte, which `name[..11]` would panic on.
+        let ok = name.split_at_checked(11).is_some_and(|(prefix, rest)| {
+            prefix.eq_ignore_ascii_case("MOTHERCORE_") && !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        });
         if ok {
             set(&mut e, &name.to_ascii_uppercase(), value.trim().to_owned());
         }
@@ -795,7 +814,7 @@ pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
     }
     let id = crate::paths::title_id(s.get("game_dir"));
     if let Some(id) = &id {
-        let (file, menu) = menu_choices(s, Some(layer));
+        let (file, menu) = file_choices(s, Some(layer));
         let data = layer.home.join("data").join(id);
         // The saves as they are before this start (a save cut short, a script gone wrong).
         if s.on("save_backup")
@@ -804,12 +823,6 @@ pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
             eprintln!("saves not backed up: {e}");
         }
         let ini = data.join("settings.ini");
-        let mut file = file;
-        // Ultra only while the switch is on: turned off, [`ultra_off`] put the options back once,
-        // so that a level chosen on the Game options page (or in F10) stays.
-        if s.on("quality_ultra") {
-            file.extend(ultra_values(true, ""));
-        }
         // Only what the launcher's pages changed since the last Play (or what the file lacks):
         // a change made in F10 since then stays.
         let menu_ini = data.join("menu_style.ini");
@@ -1016,6 +1029,18 @@ mod tests {
         let now = "[untested]\r\ntree_quality = ultra\r\nwater_quality = high\r\nmirror_quality = default\r\n";
         assert_eq!(ultra_values(false, now), vec![("tree_quality", "default".to_owned())]);
         assert!(ultra_values(false, "").is_empty());
+    }
+
+    #[test]
+    fn the_ultra_levels_are_what_a_play_writes_only_while_the_switch_is_on() {
+        let mut s = Settings::default();
+        let (off, menu) = file_choices(&s, None);
+        assert!(!off.iter().any(|(k, _)| ULTRA_KEYS.contains(k)));
+        assert_eq!((off, menu.clone()), menu_choices(&s, None));
+        s.set("quality_ultra", "on");
+        let (on, same_menu) = file_choices(&s, None);
+        assert!(ULTRA_KEYS.iter().all(|k| on.contains(&(*k, "ultra".to_owned()))), "{on:?}");
+        assert_eq!(same_menu, menu);
     }
 
     #[test]
@@ -1333,4 +1358,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn an_extra_variable_named_in_other_text_is_left_out_and_the_rest_taken() {
+        // The 11th byte of these names is inside a letter: cut there, they would panic.
+        let d = scratch("env-text");
+        let mut s = Settings::default();
+        s.set("extra", "MOTHERCOR😀X=1; ＭＯＴＨＥＲ=2; МОТHERCORE_Y=3; MOTHERCORE_Z=4; MOTHERCORE_É=5");
+        let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
+        let get = |k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("MOTHERCORE_Z"), Some("4"));
+        assert_eq!(e.iter().filter(|(n, _)| !n.is_ascii()).count(), 0);
+        assert_eq!(e.iter().filter(|(n, _)| matches!(n.as_str(), "MOTHERCORE_Y" | "MOTHERCORE_É")).count(), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn without_a_title_id_every_choice_the_game_takes_by_variable_is_one() {
+        // No title id, no game files to write: the choices go by variable. Each key a Play writes
+        // has its variable but `texture_upgrades_a_frame` (the title's own option: no variable).
+        let d = scratch("env-fallback");
+        let mut s = Settings::default();
+        for (k, v) in [("vsync", "on"), ("fg_backend", "streamline"), ("frame_generation", "dlss 2x"), ("upscaler", "fsr quality"), ("window_mode", "windowed"), ("hdr", "on"), ("perf_panel", "on"), ("ds_triggers", "on"), ("first_person", "on")] {
+            s.set(k, v);
+        }
+        let layer = layer_in(&d, true, true);
+        let streamline = d.join("bin").join("streamline");
+        std::fs::create_dir_all(&streamline).unwrap();
+        std::fs::write(streamline.join("sl.interposer.dll"), b"x").unwrap();
+        let e = environment(&s, &layer, false, "20260101-000000");
+        let get = |k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("MOTHERCORE_VSYNC"), Some("on"));
+        assert_eq!(get("MOTHERCORE_FG_BACKEND"), Some("streamline"));
+        let (file, menu) = menu_choices(&s, Some(&layer));
+        let without: Vec<&str> = file
+            .iter()
+            .chain(menu.iter())
+            .map(|(k, _)| *k)
+            .filter(|k| !matches!(*k, "upscaler_mode" | "texture_upgrades_a_frame") && !FILE_VARIABLES.iter().any(|(n, _)| n == k))
+            .collect();
+        assert!(without.is_empty(), "no variable for {without:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

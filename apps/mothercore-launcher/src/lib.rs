@@ -116,11 +116,14 @@ fn dry_run(root: &paths::Root) -> i32 {
         return 1;
     }
     if let Some(id) = paths::title_id(s.get("game_dir")) {
-        let (file, menu) = play::menu_choices(&s, Some(layer));
+        // What a Play writes, in the three files it writes it to (the Ultra quality levels and the
+        // mouse included).
+        let (file, menu) = play::file_choices(&s, Some(layer));
+        let controls = play::controls_choices(&s);
         let data = layer.home.join("data").join(&id);
-        for (name, values) in [("settings.ini", &file), ("menu_style.ini", &menu)] {
+        for (path, values) in [(data.join("settings.ini"), &file), (data.join("menu_style.ini"), &menu), (options::controls_path(layer), &controls)] {
             for (k, v) in values {
-                println!("{}: {k} = {v}", data.join(name).display());
+                println!("{}: {k} = {v}", path.display());
             }
         }
     }
