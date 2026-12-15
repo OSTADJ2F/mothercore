@@ -3310,6 +3310,7 @@ pub(crate) struct HostList {
     /// A device-local buffer constant buffer views of the list read, filled by copies on the card ([`HostList::card_constants`]):
     /// the buffer, the bytes used, and whether it is in the constant buffer
     /// state (it decays to the common state when a submission has run).
+    /// Given back to a small spare pool when the list clears ([`CONST_SPARE`]).
     card_constants: Mutex<Option<(ID3D12Resource, u64, bool)>>,
     /// What those copies read: the host copy (its pointer) and the title
     /// addresses (from, to), for the order between the host queues
@@ -4123,6 +4124,21 @@ impl<T> Spare<T> {
         Some(self.kept.remove(at).0)
     }
 
+    /// A kept thing of at least `size` bytes, the smallest such: a buffer
+    /// kept for a big ask does not go to a small one.
+    fn take_at_least(&mut self, size: u64) -> Option<(T, u64)> {
+        let at = self
+            .kept
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, s))| *s >= size)
+            .min_by_key(|(_, (_, s))| *s)
+            .map(|(i, _)| i)?;
+        let (thing, kept) = self.kept.remove(at);
+        self.bytes -= kept;
+        Some((thing, kept))
+    }
+
     /// Keeps `thing` (`size` bytes) unless that takes the kept bytes past
     /// `most`: then it comes back.
     fn give(&mut self, thing: T, size: u64, most: u64) -> Option<T> {
@@ -4137,6 +4153,57 @@ impl<T> Spare<T> {
 
 /// Scratch chunks no list holds.
 static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
+
+/// The size of one list-constants buffer ([`HostList::card_constants_at`]).
+const CARD_CONSTANTS_SIZE: u64 = 1 << 20;
+/// The most bytes of list-constant buffers kept while no list holds them.
+const CONST_SPARE_MOST: u64 = 32 << 20;
+/// List-constant buffers no list holds: a list gives its buffer back when
+/// it is cleared (every submission of it has run, so nothing reads it),
+/// and the next list to ask takes one instead of making its own. The
+/// lists' buffers together then stay near what is in flight, not one per
+/// list that ever asked.
+static CONST_SPARE: Mutex<Spare<ID3D12Resource>> = Mutex::new(Spare::new());
+/// The most bytes of indirect-argument buffers kept while no list holds
+/// them.
+const INDIRECT_SPARE_MOST: u64 = 64 << 20;
+/// Indirect-argument buffers no list holds, given back at a list's clear
+/// as [`CONST_SPARE`] is ([`HostList::indirect_scratch`]).
+static INDIRECT_SPARE: Mutex<Spare<ID3D12Resource>> = Mutex::new(Spare::new());
+
+/// Puts `buffer` (`size` bytes) back among `spare`'s kept buffers, freed
+/// outside the lock past `most`.
+fn give_spare(spare: &Mutex<Spare<ID3D12Resource>>, buffer: ID3D12Resource, size: u64, most: u64) {
+    let freed = {
+        let mut spare = spare.lock().unwrap_or_else(|e| e.into_inner());
+        spare.give(buffer, size, most)
+    };
+    drop(freed);
+}
+
+#[cfg(test)]
+mod spare_tests {
+    use super::Spare;
+
+    #[test]
+    fn take_at_least_takes_the_smallest_that_fits() {
+        let mut spare: Spare<u32> = Spare::new();
+        assert!(spare.give(1, 64, 1024).is_none());
+        assert!(spare.give(2, 256, 1024).is_none());
+        assert!(spare.give(3, 128, 1024).is_none());
+        assert_eq!(spare.take_at_least(100), Some((3, 128)));
+        assert_eq!(spare.take_at_least(100), Some((2, 256)));
+        assert_eq!(spare.take_at_least(100), None);
+        assert_eq!(spare.take(64), Some(1));
+    }
+
+    #[test]
+    fn give_past_the_most_comes_back() {
+        let mut spare: Spare<u32> = Spare::new();
+        assert!(spare.give(1, 10, 10).is_none());
+        assert_eq!(spare.give(2, 1, 10), Some(2));
+    }
+}
 
 /// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
@@ -12041,10 +12108,16 @@ impl HostList {
         self.rt_write.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
-        if let Some(c) = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            // Every submission of the list has run: the buffer is free, and
-            // in the common state again.
-            (c.1, c.2) = (0, false);
+        let constants = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((buffer, _, _)) = constants {
+            // Every submission of the list has run: the buffer is free for
+            // the next list to ask, within the spare bound.
+            give_spare(&CONST_SPARE, buffer, CARD_CONSTANTS_SIZE, CONST_SPARE_MOST);
+        }
+        let indirect = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((buffer, cap)) = indirect {
+            // Every submission of the list has run, as for the constants.
+            give_spare(&INDIRECT_SPARE, buffer, cap, INDIRECT_SPARE_MOST);
         }
         self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.pix_depth.store(0, Ordering::Relaxed);
@@ -12712,7 +12785,6 @@ impl HostList {
         address: u64,
         len: u64,
     ) -> Option<(ID3D12Resource, u64)> {
-        const SIZE: u64 = 1 << 20;
         let host = host()?;
         let offset = shadow.offset_in(address)?;
         if len == 0 || shadow.left(address) < len {
@@ -12721,13 +12793,19 @@ impl HostList {
         let room = len.next_multiple_of(256);
         let mut c = self.card_constants.lock().unwrap_or_else(|e| e.into_inner());
         if c.is_none() {
-            let buffer = host.uav_buffer(Pool::Bind, SIZE)?;
-            name(&buffer, || "list constants on the card".into());
+            let buffer = match CONST_SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(CARD_CONSTANTS_SIZE) {
+                Some(buffer) => buffer,
+                None => {
+                    let buffer = host.uav_buffer(Pool::Bind, CARD_CONSTANTS_SIZE)?;
+                    name(&buffer, || "list constants on the card".into());
+                    buffer
+                }
+            };
             *c = Some((buffer, 0, false));
         }
         let (buffer, used, readable) = c.as_mut()?;
         let buffer: &ID3D12Resource = buffer;
-        if *used + room > SIZE {
+        if *used + room > CARD_CONSTANTS_SIZE {
             return None;
         }
         let at = *used;
@@ -13217,19 +13295,29 @@ impl HostList {
             .saturating_mul(2)
             .max(needed)
             .next_multiple_of(64 << 10);
-        // A piece of a heap of ours (`crate::heaps`): a clamp writes a place
-        // of it before the execution it is for fetches there.
-        let host = host()?;
-        let buffer = crate::heaps::buffer(
-            &host.device,
-            crate::heaps::Kind::Card,
-            Pool::Bind,
-            alloc,
-            D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-        )
-        .or_else(|| host.uav_buffer(Pool::Bind, alloc))?;
-        name(&buffer, || format!("indirect arguments {alloc:#x}"));
+        // A buffer another list finished with, big enough for this one:
+        // sparing the allocation, which the first clamp of a recording
+        // would otherwise pay again.
+        let pooled = INDIRECT_SPARE.lock().unwrap_or_else(|e| e.into_inner()).take_at_least(needed);
+        let (buffer, alloc) = match pooled {
+            Some((buffer, cap)) => (buffer, cap),
+            None => {
+                // A piece of a heap of ours (`crate::heaps`): a clamp writes a place
+                // of it before the execution it is for fetches there.
+                let host = host()?;
+                let buffer = crate::heaps::buffer(
+                    &host.device,
+                    crate::heaps::Kind::Card,
+                    Pool::Bind,
+                    alloc,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                )
+                .or_else(|| host.uav_buffer(Pool::Bind, alloc))?;
+                name(&buffer, || format!("indirect arguments {alloc:#x}"));
+                (buffer, alloc)
+            }
+        };
         let old = slot.replace((buffer.clone(), alloc));
         drop(slot);
         if let Some((old_buf, _)) = old {
