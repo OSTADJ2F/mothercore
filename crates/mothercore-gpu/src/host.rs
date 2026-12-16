@@ -15030,6 +15030,9 @@ struct Meter {
     plots: Plots,
     /// The ten-second lines' counts ([`crate::telemetry`]).
     ten: crate::telemetry::TenSeconds,
+    /// The opt-in `ENGINE_PERF_DIAG=1` stage timings and spike lines
+    /// ([`crate::telemetry::FrameDiag`]); inert when the variable is unset.
+    diag: crate::telemetry::FrameDiag,
 }
 
 impl Meter {
@@ -15047,6 +15050,7 @@ impl Meter {
             intervals: Vec::new(),
             caption: None,
             plots: Plots::new(),
+            diag: crate::telemetry::FrameDiag::new(now),
         }
     }
 
@@ -15091,8 +15095,20 @@ impl Meter {
     /// Counts a frame at `now`, also allowing the meter's interval boundaries
     /// to be tested without depending on how long the test machine takes.
     fn frame_at(&mut self, hwnd: HWND, now: std::time::Instant) {
-        if let Some(before) = self.presented.replace(now) {
+        let before = self.presented.replace(now);
+        let interval_ms = before.map(|before| {
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
+            now.duration_since(before).as_secs_f64() * 1000.0
+        });
+        if crate::telemetry::diag_enabled() {
+            let stages = crate::telemetry::take_stages();
+            let frame_ms = interval_ms.unwrap_or(0.0);
+            if self.diag.frame(now, frame_ms, stages) {
+                tracing::warn!("{}", crate::telemetry::spike_line(frame_ms, stages));
+            }
+            if let Some(line) = self.diag.summary(now) {
+                tracing::info!("{line}");
+            }
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "mothercore_gpu::frame", token = crate::frame::current(), "present: counted");

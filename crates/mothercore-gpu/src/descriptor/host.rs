@@ -158,6 +158,15 @@ pub(crate) struct HostHeap {
 /// the draws' buffer-view pass can ask without taking heap locks.
 struct SlotHolds(Box<[std::sync::atomic::AtomicU64]>);
 
+/// `ENGINE_PERF_DIAG=1` only: times the making-stripe lock was already
+/// held when a slot's freeing asked for it ([`HostHeap::buffer_slot_freeing`]),
+/// reset by each spike line that reads it.
+static SLOT_STRIPE_WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn slot_stripe_waits() -> u64 {
+    SLOT_STRIPE_WAITS.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl SlotHolds {
     fn for_slots(count: u32) -> Self {
         let words = count.div_ceil(64) as usize;
@@ -1557,7 +1566,21 @@ impl HostHeap {
         if index >= self.count {
             return;
         }
-        let _stripe = self.made_locks[self.stripes.at(index)].0.lock().unwrap_or_else(|e| e.into_inner());
+        let stripe_lock = &self.made_locks[self.stripes.at(index)].0;
+        let _stripe = if crate::telemetry::diag_enabled() {
+            // Diagnostic probe: a failed `try_lock` is the contention this
+            // counts; the lock is then taken exactly as before.
+            match stripe_lock.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    SLOT_STRIPE_WAITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    stripe_lock.lock().unwrap_or_else(|e| e.into_inner())
+                }
+            }
+        } else {
+            stripe_lock.lock().unwrap_or_else(|e| e.into_inner())
+        };
         if self.buffers.lock().unwrap_or_else(|e| e.into_inner()).contains(&index) {
             self.held.mark(index);
         }

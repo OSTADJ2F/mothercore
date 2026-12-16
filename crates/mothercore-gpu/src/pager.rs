@@ -603,6 +603,9 @@ impl Locked {
             return;
         }
         self.set_budget(top);
+        if crate::telemetry::diag_enabled() {
+            DIAG_ELASTIC_RAISES.fetch_add(1, Relaxed);
+        }
         if !ELASTIC_SAID.swap(true, Relaxed) {
             tracing::info!(
                 asked_mb = budget >> 20,
@@ -1246,9 +1249,17 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
     drop(t);
     if done {
         DENIAL_RUN.set((0, 0));
+        if crate::telemetry::diag_enabled() {
+            DIAG_YIELD_STREAK.store(0, Relaxed);
+        }
     } else if yield_soon {
         // Denied again and again while the pool stays full: hand the core
         // to the threads that free memory instead of spinning on it.
+        if crate::telemetry::diag_enabled() {
+            DIAG_YIELDS.fetch_add(1, Relaxed);
+            let streak = DIAG_YIELD_STREAK.fetch_add(1, Relaxed) + 1;
+            DIAG_YIELD_STREAK_MAX.fetch_max(streak, Relaxed);
+        }
         std::thread::yield_now();
     }
     done
@@ -1258,6 +1269,22 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
 /// stands still, every further denial on a thread is it asking a full
 /// pool for what is not there.
 static FREES_LANDED: AtomicU64 = AtomicU64::new(0);
+
+/// `ENGINE_PERF_DIAG=1` spike counters: `yield_now` calls and their longest
+/// streak since the last spike line, and elastic budget raises. Touched
+/// only while the variable is set.
+static DIAG_YIELDS: AtomicU64 = AtomicU64::new(0);
+static DIAG_YIELD_STREAK: AtomicU64 = AtomicU64::new(0);
+static DIAG_YIELD_STREAK_MAX: AtomicU64 = AtomicU64::new(0);
+static DIAG_ELASTIC_RAISES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn diag_counts() -> (u64, u64, u64) {
+    (
+        DIAG_YIELDS.load(Relaxed),
+        DIAG_YIELD_STREAK_MAX.swap(0, Relaxed),
+        DIAG_ELASTIC_RAISES.load(Relaxed),
+    )
+}
 
 /// Denials in a row (with no free landing between them) a thread takes
 /// before it starts yielding its core. A short run, like the title

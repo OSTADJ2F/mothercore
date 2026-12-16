@@ -821,6 +821,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         return;
     }
     let _timed = crate::framewaits::call(crate::framewaits::Call::Execute);
+    let _diag = crate::telemetry::StageTimer::start(crate::telemetry::Stage::DrawRec);
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
@@ -1293,7 +1294,10 @@ extern "system" fn present(
     // Drain queues whose fence/memory waits are already satisfied; if any
     // queue is still waiting, settle in-flight GPU work so satisfied waits
     // complete before Present. No queue runs past an unmet wait here.
-    release_held_at_present();
+    {
+        let _diag = crate::telemetry::StageTimer::start(crate::telemetry::Stage::FenceWait);
+        release_held_at_present();
+    }
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     if cfg!(feature = "diagnostics") && frame.is_power_of_two() {
         let (draws, dispatches) = crate::list::take_counts();

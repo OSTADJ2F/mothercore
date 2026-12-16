@@ -909,13 +909,19 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             super::created::note_drawn(&p.key);
         }
     }
-    if p.made.get().is_none() {
-        let _ = pipeline_wait_budget();
-        let _ = quad_variant_waits();
-        start(p, REQUESTED);
-        // A worker making it below normal (the lowest for the rest after a
-        // `drawn` hold) is raised before the wait is weighed ([`boost_maker`]).
-        boost_maker(p);
+    // The common case: made already, so one `OnceLock` read and done. The
+    // first-use path below runs once and keeps its full wait.
+    if let Some(made) = p.made.get() {
+        return made.as_ref();
+    }
+    let _ = pipeline_wait_budget();
+    let _ = quad_variant_waits();
+    start(p, REQUESTED);
+    // A worker making it below normal (the lowest for the rest after a
+    // `drawn` hold) is raised before the wait is weighed ([`boost_maker`]).
+    boost_maker(p);
+    {
+        let _diag = crate::telemetry::StageTimer::start(crate::telemetry::Stage::PsoWait);
         wait_for(p, frame);
     }
     p.made.get()?.as_ref()
@@ -1372,8 +1378,19 @@ pub(crate) fn use_counts(frames: u64) -> [u64; 2] {
 
 /// The one pipeline with `p`'s key.
 pub(crate) fn shared(p: Pending) -> Arc<Pending> {
-    let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    shared.get_or_insert_with(HashMap::new).entry(p.key.clone()).or_insert_with(|| Arc::new(p)).clone()
+    let mut shared = {
+        let _diag = crate::telemetry::StageTimer::start(crate::telemetry::Stage::PsoWait);
+        SHARED.lock().unwrap_or_else(|e| e.into_inner())
+    };
+    let all = shared.get_or_insert_with(HashMap::new);
+    // A hit clones only the `Arc`; the key string is cloned only on a miss,
+    // where the new entry needs its own copy.
+    if let Some(existing) = all.get(&p.key) {
+        return existing.clone();
+    }
+    let arc = Arc::new(p);
+    all.insert(arc.key.clone(), arc.clone());
+    arc
 }
 
 /// Hands `p` to the workers unless it is queued or made, or one of its
