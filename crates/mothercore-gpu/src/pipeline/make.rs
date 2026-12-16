@@ -2859,11 +2859,6 @@ fn say_drained() {
     }
 }
 
-/// Breakable-glass alpha prepass pixel shader that crashes AMD's `amdxc64`
-/// shader compiler on RX 9060 XT / 9070 XT (RDNA 3/4). Skipped automatically
-/// on AMD GPUs unless `MOTHERCORE_AMD_GLASS_PREPASS=1`.
-const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
-
 /// Parses `MOTHERCORE_LEAVE_OUT` hashes (with an optional `0x` prefix) and invalid entries.
 fn parse_leave_out(value: Option<&str>) -> (Vec<String>, Vec<String>) {
     let mut hashes = Vec::new();
@@ -2906,22 +2901,9 @@ fn leave_out() -> &'static [String] {
     })
 }
 
-fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
-    static KEEP: OnceLock<bool> = OnceLock::new();
-    if *KEEP.get_or_init(|| std::env::var_os("MOTHERCORE_AMD_GLASS_PREPASS").is_some_and(|v| v == "1")) {
-        return false;
-    }
-    static IS_AMD: OnceLock<bool> = OnceLock::new();
-    let is_amd = *IS_AMD.get_or_init(|| crate::host::host().is_some_and(|h| h.is_amd()));
-    is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
-}
-
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in MOTHERCORE_LEAVE_OUT");
-    }
-    if amd_glass_left_out(shaders) {
-        return Some("AMD amdxc64 breakable-glass prepass crash workaround (MOTHERCORE_AMD_GLASS_PREPASS=1 keeps it)");
     }
     None
 }
@@ -4651,7 +4633,22 @@ mod tests {
 
 #[cfg(test)]
 mod leave_out_tests {
-    use super::parse_leave_out;
+    use std::sync::{Arc, OnceLock};
+
+    use super::{left_out, parse_leave_out, Shader};
+
+    #[test]
+    fn glass_prepass_is_not_skipped_automatically_on_amd() {
+        let shader = Arc::new(Shader {
+            stage: "pixel",
+            hash: "cad3ecfdcdcf2a7d".to_owned(),
+            cull: false,
+            container: Default::default(),
+            translated: OnceLock::new(),
+            quad: OnceLock::new(),
+        });
+        assert_eq!(left_out(&[shader]), None);
+    }
 
     #[test]
     fn parses_prefixed_and_unprefixed_hashes_case_insensitively() {
