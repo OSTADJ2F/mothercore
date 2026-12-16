@@ -1337,6 +1337,16 @@ impl Module {
                             }
                         }
                         if let (true, Some(v)) = (same, one) {
+                            // A join of one value is that value, but not where the two
+                            // index heap handles of different kinds (as for REUSE below).
+                            if kinds_apart(&index_kinds, p, v) {
+                                continue;
+                            }
+                            // The value now indexes the join's handles too: a later join of
+                            // it whose handles are of the other kind sees that.
+                            if let V::Inst(i) = v {
+                                index_kinds[i as usize] |= index_kinds[p as usize];
+                            }
                             repl[p as usize] = Some(v);
                             again = true;
                             changed = true;
@@ -2991,6 +3001,69 @@ mod tests {
         // All of one kind: one value.
         let [a, b, c] = three_handle_indices([true, true, true]);
         assert!(a == b && b == c);
+    }
+
+    /// Builds two heap handles over two joins of one value `x` (each join
+    /// takes `x` from both arms of a branch), the handles' non-uniform
+    /// marks given by `flags`; returns the handles' index arguments and
+    /// `x` itself once [`FOLD`] has run.
+    fn two_handles_over_joins_of_one_index(flags: [bool; 2]) -> (V, V, V) {
+        let mut m = Module::default();
+        let (i32t, void) = (m.int(32), m.void());
+        let main_ty = m.func_ty(void, vec![]);
+        m.ptr(main_ty);
+        m.function("main", main_ty, None, true);
+        let tid_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        m.ptr(tid_ty);
+        let tid = m.function("dx.op.threadIdInGroup.i32", tid_ty, Some(Attr::ReadNone), false);
+        let bool_t = m.int(1);
+        let heap_ty = m.func_ty(i32t, vec![i32t, i32t, bool_t, bool_t]);
+        m.ptr(heap_ty);
+        let heap = m.function("dx.op.createHandleFromHeap", heap_ty, Some(Attr::ReadNone), false);
+        let sink_ty = m.func_ty(void, vec![i32t, i32t, i32t]);
+        m.ptr(sink_ty);
+        let sink = m.function("dx.op.sink", sink_ty, Some(Attr::NoUnwind), false);
+        let b = m.new_block();
+        let (k95, k0, k1, k218) = (m.i32(95), m.i32(0), m.i32(1), m.i32(218));
+        let x = m.call(b, tid, vec![k95, k0]);
+        let y = m.call(b, tid, vec![k95, k1]);
+        let cond = m.cmp(b, pred::IULT, x, y);
+        let (then, other, join) = (m.new_block(), m.new_block(), m.new_block());
+        m.terminate(b, Term::CondBr(cond, then, other));
+        m.terminate(then, Term::Br(join));
+        m.terminate(other, Term::Br(join));
+        let no = m.bool(false);
+        let mut handles = Vec::new();
+        for flag in flags {
+            let index = m.phi(join, i32t);
+            m.set_phi(index, vec![(x, then), (x, other)]);
+            let flag = m.bool(flag);
+            handles.push(m.call(join, heap, vec![k218, index, no, flag]));
+        }
+        m.call(join, sink, vec![k0, handles[0], handles[1]]);
+        m.terminate(join, Term::Ret);
+        m.optimise(FOLD);
+        let index = |m: &Module, h: V| {
+            let V::Inst(i) = h else { panic!() };
+            let Op::Call(_, args) = &m.insts[i as usize].op else { panic!() };
+            args[1]
+        };
+        (index(&m, handles[0]), index(&m, handles[1]), x)
+    }
+
+    #[test]
+    fn a_join_folds_only_into_indices_of_its_own_heap_kind() {
+        // Of two kinds: one join becomes `x`, the other stays, so the two indices differ.
+        for flags in [[false, true], [true, false]] {
+            let (a, b, x) = two_handles_over_joins_of_one_index(flags);
+            assert_ne!(a, b, "{flags:?}");
+            assert_ne!(a == x, b == x, "{flags:?}: exactly one join folds");
+        }
+        // Of one kind: both are `x`.
+        for flags in [[false, false], [true, true]] {
+            let (a, b, x) = two_handles_over_joins_of_one_index(flags);
+            assert!(a == x && b == x, "{flags:?}");
+        }
     }
 
     #[test]
