@@ -2170,7 +2170,28 @@ impl App {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.add_space(10.0);
-            if button(ui, "+  Select game", false, 232.0, 34.0).clicked() && self.folder_rx.is_none() {
+            ui.add_space(6.0);
+        ui.label(RichText::new("Bench profile").font(small()).color(c::dim()));
+        let bench = self.s.get("bench_mode").to_owned();
+        ui.horizontal(|ui| {
+            if chip(ui, "Off", bench == "off", 72.0, 30.0).clicked() {
+                self.s.set("bench_mode", "off");
+            }
+            if chip(ui, "Series S", bench == "series-s", 72.0, 30.0).clicked() {
+                self.s.set("bench_mode", "series-s");
+            }
+            if chip(ui, "Series X", bench == "series-x", 72.0, 30.0).clicked() {
+                self.s.set("bench_mode", "series-x");
+            }
+        });
+        if button(ui, "Find game", false, 232.0, 34.0).clicked() && self.folder_rx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::paths::find_game());
+            });
+            self.folder_rx = Some((rx, "game_dir"));
+        }
+        if button(ui, "+  Select game", false, 232.0, 34.0).clicked() && self.folder_rx.is_none() {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let start = self.s.get("game_dir").to_owned();
                 let title = self.t("browse_desc").to_owned();
@@ -2237,6 +2258,14 @@ impl App {
         self.page_controls(ui);
         self.page_options(ui);
         self.page_advanced(ui);
+        {
+            let mut args = self.s.get("custom_args").to_owned();
+            card(ui, "Custom launch args", "Extra mothercore.exe arguments, split on whitespace.", true, |ui| {
+                if ui.add(egui::TextEdit::singleline(&mut args).desired_width(f32::INFINITY)).changed() {
+                    self.s.set("custom_args", &args);
+                }
+            });
+        }
         self.page_tools(ui, 1);
     }
 
@@ -2300,6 +2329,7 @@ impl App {
                 });
                 card(ui, "Memory", "", true, |ui| {
                     row(ui, "System RAM", &format!("{:.1} GB", hw.ram_gb), c::text());
+                    row(ui, "Pagefile", &format!("{:.1} of {:.1} GB free", hw.pagefile_avail_gb, hw.pagefile_total_gb), c::text());
                     row(ui, "Shader cache", &format!("{} pipelines · {} MB", self.cache_files, self.cache_mb.unwrap_or(0)), c::text());
                 });
                 let (setup_txt, setup_col) = match self.setup {
@@ -3989,6 +4019,19 @@ impl eframe::App for App {
         if PAGES[self.page].0 != "mods" {
             self.mods_view = None;
         }
+        // Ctrl+Alt+P toggles play (Dora's hotkey): ends the game when one is running.
+        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.alt && !i.modifiers.shift && i.key_pressed(egui::Key::P))
+            && self.task.is_none()
+            && self.dialogs.is_empty()
+            && self.folder_rx.is_none()
+            && !ctx.text_edit_focused()
+        {
+            if !self.running.1.is_empty() {
+                self.ask(self.t("m_end_game"), Kind::Question, Then::EndOnly(self.running.1.clone()));
+            } else if self.play_ready() {
+                self.play(&ctx, 0);
+            }
+        }
         // Enter is PLAY's key: it does nothing while PLAY is off (setup lacks something).
         if enter && self.play_ready() {
             self.play(&ctx, 0);
@@ -4121,7 +4164,7 @@ mod tests {
         std::fs::write(dir.join("bin").join("dlss").join("nvngx_dlss.dll"), b"x").unwrap();
         let (mut app, _ctx) = app_in(&dir);
         app.has_nvidia = true;
-        app.hw = Some(Hardware { gpu: "NVIDIA GeForce RTX 5070".into(), vram_gb: 12.0, screen_w: 2560, screen_h: 1440, hz: 240, ram_gb: 32.0, driver: None, rebar: None, bar: None, bar_none: false });
+        app.hw = Some(Hardware { gpu: "NVIDIA GeForce RTX 5070".into(), vram_gb: 12.0, screen_w: 2560, screen_h: 1440, hz: 240, ram_gb: 32.0, pagefile_total_gb: 48.0, pagefile_avail_gb: 40.0, driver: None, rebar: None, bar: None, bar_none: false });
         // Not a first start: the saved choice (here the default) stays.
         app.nv_default_pending = false;
         app.nvidia_default();

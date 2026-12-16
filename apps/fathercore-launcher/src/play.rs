@@ -802,16 +802,23 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
 
 /// The game's command line after `mothercore.exe`.
 pub fn arguments(s: &Settings) -> Vec<String> {
+    // Dora's Bench Mode: a launch-only console override that leaves the profile intact.
+    let bench = s.get("bench_mode");
+    let console = if bench == "series-s" || bench == "series-x" { bench } else { s.get("console") };
     let mut a = vec![
         "run".to_owned(),
         Path::new(s.get("game_dir").trim()).join(GAME_EXE).display().to_string(),
         "--execute".to_owned(),
         "--console".to_owned(),
-        s.get("console").to_owned(),
+        console.to_owned(),
     ];
     if let Some(mb) = stream_budget(s.get("stream_budget")) {
         a.push("--stream-budget".to_owned());
         a.push(mb.to_string());
+    }
+    // The user's own extra arguments, split on whitespace.
+    for arg in s.get("custom_args").split_whitespace() {
+        a.push(arg.to_owned());
     }
     a
 }

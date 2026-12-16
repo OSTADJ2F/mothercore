@@ -73,6 +73,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("update_tests", "off"),
     ("saves_import", "ask"),
     ("crash_seen", "0"),
+    ("custom_args", ""),
+    ("bench_mode", "off"),
 ];
 
 /// The keys a Reset puts back to their defaults: every choice of the pages (the game folder is
