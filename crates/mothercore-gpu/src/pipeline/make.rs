@@ -323,6 +323,23 @@ impl Pending {
         }
     }
 
+    /// The making panicked: the pipeline stands as not made (its draws are
+    /// dropped like an untranslatable one's), the described-shader state
+    /// the making left behind is forgotten, and waiters are answered. A
+    /// panic after the answer was already published changes nothing.
+    fn panicked(&self) {
+        forget_described();
+        tracing::error!(
+            pipeline = %self.key,
+            shaders = ?self.shaders,
+            "pipeline: its making panicked; it stands as not made"
+        );
+        let _ = self.made.set(None);
+        let (lock, done) = &DONE;
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        done.notify_all();
+    }
+
     /// Leaves a disk-warmed pipeline available to be queued by its first
     /// draw. An ask racing the warmup observes this change under QUEUE.
     pub(super) fn release_if_unasked(&self, keep_resident: bool) -> bool {
@@ -1301,7 +1318,7 @@ fn claim(p: &Pending) -> bool {
 /// ([`super::blobs::in_play`]).
 fn make_here(p: &Pending) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
-    super::blobs::in_play(|| p.make());
+    super::blobs::in_play(|| make_guarded(p));
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
     finished(p);
@@ -2237,6 +2254,15 @@ impl Queue {
 static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
 static AVAILABLE: Condvar = Condvar::new();
 
+/// Makes `p` under a panic guard: a panic in the driver's compiler or in
+/// translation must neither kill the making thread nor strand the draws
+/// waiting on this pipeline ([`Pending::panicked`]).
+fn make_guarded(p: &Pending) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.make())).is_err() {
+        p.panicked();
+    }
+}
+
 /// Queues `p`, or puts it ahead of the queued for a draw that asks. Queue
 /// changes and worker claims happen under the same lock.
 fn start(p: &Arc<Pending>, priority: u8) {
@@ -2247,7 +2273,7 @@ fn start(p: &Arc<Pending>, priority: u8) {
     }
     if !workers() {
         if p.queue_state.swap(MAKING, Ordering::Relaxed) == NOT_QUEUED {
-            p.make();
+            make_guarded(p);
         }
         return;
     }
@@ -2758,7 +2784,7 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
                 // returns: `lost` accounts for what follows for it.
                 let _making = Making::new(&p.maker, worker_id(slot));
                 let _compile = Compile::begin(slot, &p);
-                p.make();
+                make_guarded(&p);
             }
             BUSY.fetch_sub(1, Ordering::Relaxed);
             // Raised by a waiter: only the worker sets itself back, at its
