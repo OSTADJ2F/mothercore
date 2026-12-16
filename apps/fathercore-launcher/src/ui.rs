@@ -49,15 +49,13 @@ fn icon(points: f32) -> FontId {
 }
 
 /// The pages: id, text key, glyph.
-const PAGES: [(&str, &str, char); 8] = [
-    ("game", "tab_game", '\u{E7FC}'),
-    ("display", "tab_display", '\u{E7F4}'),
-    ("quality", "tab_quality", '\u{E91B}'),
-    ("controls", "tab_controls", '\u{E962}'),
-    ("options", "tab_options", '\u{E713}'),
-    ("advanced", "tab_advanced", '\u{E9E9}'),
+/// Dora's five tabs, in Dora's order (ids double as `last_tab` values).
+const PAGES: [(&str, &str, char); 5] = [
+    ("library", "tab_game", '\u{E7FC}'),
+    ("settings", "tab_options", '\u{E713}'),
     ("mods", "tab_mods", '\u{EA86}'),
-    ("tools", "tab_tools", '\u{E90F}'),
+    ("pcsetup", "tab_tools", '\u{E90F}'),
+    ("logs", "tab_display", '\u{E7F4}'),
 ];
 
 /// The system fonts the launcher draws with (Segoe UI, Bahnschrift, Segoe's icons), egui's own
@@ -383,6 +381,12 @@ pub struct App {
     textures: Option<crate::theme_fx::Textures>,
     /// A `Preload Shaders` run, in flight or finished, with its last progress.
     preload: Option<PreloadUi>,
+    /// Shader-cache file count/size and when they were last counted (the
+    /// Library numbers), and the Logs page's last-read log tail.
+    cache_files: u64,
+    cache_at: Option<std::time::Instant>,
+    log_tail: Vec<String>,
+    log_at: Option<std::time::Instant>,
 }
 
 /// A `Preload Shaders` run: the child, its last `PRELOAD_PROGRESS` counts, and its state.
@@ -498,6 +502,10 @@ impl App {
             scroll_to_memory: false,
             textures: None,
             preload: None,
+            cache_files: 0,
+            cache_at: None,
+            log_tail: Vec::new(),
+            log_at: None,
             root,
         };
         app.take_f10_changes();
@@ -1664,7 +1672,7 @@ impl App {
         let mut play = false;
         ctx.input(|i| {
             if i.modifiers.ctrl && !i.modifiers.alt {
-                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8];
+                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5];
                 for (n, k) in keys.iter().enumerate() {
                     if i.key_pressed(*k) {
                         self.page = n;
@@ -2014,6 +2022,379 @@ impl App {
         }
     }
 
+    /// Dora's top bar: the mark and wordmark, the divider, the five tabs, then the
+    /// version and the language picker on the right.
+    fn topbar(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        let cy = rect.center().y;
+        let mark = Rect::from_min_size(pos2(rect.left() + 18.0, cy - 18.0), vec2(36.0, 36.0));
+        ui.painter().rect_filled(mark, CornerRadius::same(8), c::accent());
+        paint_text(ui, mark.center(), Align2::CENTER_CENTER, "F", head_font(20.0), c::white());
+        let mark_r = ui.interact(mark, ui.id().with("fc_mark"), egui::Sense::click());
+        if mark_r.clicked() {
+            if self.setup.is_some() {
+                self.fix_setup();
+            } else {
+                self.page = 0;
+            }
+        }
+        mark_r.on_hover_text(match self.setup {
+            Some(m) => self.missing_text(m),
+            None => self.t("ready").to_owned(),
+        });
+        paint_text(
+            ui,
+            pos2(rect.left() + 62.0, cy),
+            Align2::LEFT_CENTER,
+            "Fathercore",
+            FontId::new(16.0, FontFamily::Name("semibold".into())),
+            c::text(),
+        );
+        ui.painter().vline(rect.left() + 160.0, rect.y_range(), Stroke::new(1.0, c::line()));
+        let tabs: [(&str, f32); 5] = [
+            ("Library", 100.0),
+            ("Settings", 112.0),
+            ("Mods", 108.0),
+            ("PC Setup", 88.0),
+            ("Logs", 84.0),
+        ];
+        let mut x = rect.left() + 176.0;
+        for (n, (label, w)) in tabs.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
+            let active = self.page == n;
+            let resp = ui.interact(r, ui.id().with(("fc_tab", n)), egui::Sense::click());
+            if !active && resp.hovered() {
+                ui.painter().rect_filled(r, CornerRadius::ZERO, c::nav_hover());
+            }
+            paint_text(
+                ui,
+                r.center(),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::new(14.0, FontFamily::Name("semibold".into())),
+                if active { c::text() } else { c::sub() },
+            );
+            if active {
+                let u = Rect::from_min_size(pos2(r.left() + 10.0, r.bottom() - 2.0), vec2(r.width() - 20.0, 2.0));
+                ui.painter().rect_filled(u, CornerRadius::ZERO, c::accent());
+            }
+            if resp.clicked() {
+                self.page = n;
+            }
+            x += w + 4.0;
+        }
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c::line()));
+        let ver_text = match &self.check {
+            Check::New(r) => (
+                format!("v{} · {}", self.root.version, fmt(self.t("upd_banner"), &[&r.version_text()])),
+                c::accent(),
+            ),
+            _ => (format!("v{}", self.root.version), c::dim()),
+        };
+        paint_text(
+            ui,
+            pos2(rect.right() - 20.0 - 118.0 - 16.0, cy),
+            Align2::RIGHT_CENTER,
+            &ver_text.0,
+            small(),
+            ver_text.1,
+        );
+        let mut lang_value = self.lang.code().to_owned();
+        let langs: Vec<String> = Lang::ALL.iter().map(|l| l.code().to_owned()).collect();
+        let names: Vec<String> = Lang::ALL.iter().map(|l| l.name().to_owned()).collect();
+        let lang_rect = Rect::from_min_size(pos2(rect.right() - 20.0 - 118.0, cy - 13.0), vec2(118.0, 26.0));
+        let mut changed = false;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(lang_rect), |ui| {
+            changed = picker(ui, "ui_language", &langs, &names, &mut lang_value, 114.0);
+        })
+        .response
+        .on_hover_text(self.t("lang_tip"));
+        if changed {
+            self.s.set("ui_language", &lang_value);
+            self.lang = App::lang_of(&lang_value);
+            if matches!(self.lang, Lang::ZhCn | Lang::ZhTw) {
+                fonts(ui.ctx(), true);
+            }
+            self.lang_arg = None;
+        }
+    }
+
+    /// Dora's left sidebar, as the build list: the selected game, its console
+    /// profile, the change-game button and the shader-cache numbers.
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let dir = self.s.get("game_dir");
+        let name = if dir.is_empty() {
+            "No game selected".to_owned()
+        } else {
+            paths::GAME_EXE.to_owned()
+        };
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            egui::Frame::new()
+                .fill(c::nav_sel())
+                .stroke(Stroke::new(1.0, c::line()))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_min_width(206.0);
+                    ui.label(RichText::new(name).font(body()).color(c::text()).strong());
+                    let sub = if dir.is_empty() {
+                        "Pick the game folder to begin".to_owned()
+                    } else {
+                        dir.to_owned()
+                    };
+                    ui.label(RichText::new(sub).font(desc()).color(c::sub()));
+                    ui.add_space(4.0);
+                    match self.setup {
+                        Some(m) => {
+                            ui.label(RichText::new(self.missing_text(m)).font(small()).color(c::accent()));
+                        }
+                        None => {
+                            ui.label(RichText::new(self.t("ready")).font(small()).color(c::good()));
+                        }
+                    }
+                });
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            let series = self.s.get("console").to_owned();
+            if chip(ui, "Series S", series == "series-s", 112.0, 32.0).clicked() {
+                self.s.set("console", "series-s");
+            }
+            if chip(ui, "Series X", series == "series-x", 112.0, 32.0).clicked() {
+                self.s.set("console", "series-x");
+            }
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            if button(ui, "+  Select game", false, 232.0, 34.0).clicked() && self.folder_rx.is_none() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let start = self.s.get("game_dir").to_owned();
+                let title = self.t("browse_desc").to_owned();
+                std::thread::spawn(move || {
+                    let _ = tx.send(paths::pick_folder(&title, &start, false));
+                });
+                self.folder_rx = Some((rx, "game_dir"));
+            }
+        });
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            egui::Frame::new()
+                .fill(c::card())
+                .stroke(Stroke::new(1.0, c::card_line()))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_min_width(206.0);
+                    ui.label(RichText::new("SHADER CACHE").font(cond(11.5)).color(c::dim()));
+                    ui.label(RichText::new(format!("{} pipelines", self.cache_files)).font(body()).color(c::text()));
+                    ui.label(RichText::new(format!("{} MB on disk", self.cache_mb.unwrap_or(0))).font(desc()).color(c::sub()));
+                });
+        });
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            ui.label(RichText::new(format!("v{}", self.root.version)).font(small()).color(c::dim()));
+        });
+    }
+
+    /// Counts the on-disk shader cache (files and megabytes) for the sidebar and
+    /// the Library numbers. Cheap enough at this size to run every few seconds.
+    fn refresh_cache_stats(&mut self) {
+        fn walk(dir: &std::path::Path, count: &mut u64) {
+            if *count > 300_000 {
+                return;
+            }
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, count);
+                } else {
+                    *count += 1;
+                }
+            }
+        }
+        let Some(layer) = self.root.layer.clone() else {
+            self.cache_files = 0;
+            self.cache_mb = Some(0);
+            return;
+        };
+        let dir = paths::cache_dir(&layer.home, self.s.get("cache_dir"));
+        let mut count = 0u64;
+        walk(&dir, &mut count);
+        self.cache_files = count;
+        self.cache_mb = Some(paths::folder_mb(&dir));
+    }
+
+    /// Dora's Settings tab: every option page in one scroll, then the launcher's
+    /// own files/launcher groups from Tools.
+    fn page_settings(&mut self, ui: &mut egui::Ui) {
+        self.page_display(ui);
+        self.page_quality(ui);
+        self.page_controls(ui);
+        self.page_options(ui);
+        self.page_advanced(ui);
+        self.page_tools(ui, 1);
+    }
+
+    /// Dora's PC Setup tab: what the PC has (from the hardware probe), then the
+    /// memory/cache diagnostics from Tools.
+    fn page_pcsetup(&mut self, ui: &mut egui::Ui) {
+        fn row(ui: &mut egui::Ui, cap: &str, val: &str, col: egui::Color32) {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(cap.to_owned()).font(desc()).color(c::dim()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(val.to_owned()).font(body()).color(col));
+                });
+            });
+        }
+        fn drive_of(p: &str) -> String {
+            let b = p.as_bytes();
+            if b.len() >= 2 && b[1] == b':' {
+                p[..2].to_owned()
+            } else {
+                "—".into()
+            }
+        }
+        ui.label(RichText::new("PC Setup").font(head_font(22.0)).color(c::text()));
+        ui.label(
+            RichText::new("What the PC has, and whether the game's runtime pieces are there.")
+                .font(desc())
+                .color(c::sub()),
+        );
+        ui.add_space(8.0);
+        if button(ui, "Refresh", false, 120.0, 32.0).clicked() {
+            self.hw = Some(system::hardware(self.root.layer.as_ref()));
+        }
+        ui.add_space(8.0);
+        match &self.hw {
+            None => {
+                card(ui, "Collecting hardware info…", "", true, |ui| {
+                    ui.label(RichText::new("One moment — the probe is still running.").font(desc()).color(c::dim()));
+                });
+            }
+            Some(hw) => {
+                let driver = hw
+                    .driver
+                    .as_ref()
+                    .map(|d| format!("{} · {}", d.version, d.month_year()))
+                    .unwrap_or_else(|| "—".into());
+                let driver_col = if hw.driver.as_ref().is_some_and(|d| d.age_days() > 180) {
+                    c::warn()
+                } else {
+                    c::text()
+                };
+                let (rebar, rebar_col) = match hw.rebar {
+                    Some(true) => ("Enabled", c::good()),
+                    _ => ("Not detected", c::sub()),
+                };
+                card(ui, "GPU and display", "", true, |ui| {
+                    row(ui, "Adapter", &hw.gpu, c::text());
+                    row(ui, "VRAM", &format!("{:.1} GB", hw.vram_gb), c::text());
+                    row(ui, "Driver", &driver, driver_col);
+                    row(ui, "Display", &format!("{}×{} @ {} Hz", hw.screen_w, hw.screen_h, hw.hz), c::text());
+                    row(ui, "Resizable BAR", rebar, rebar_col);
+                });
+                card(ui, "Memory", "", true, |ui| {
+                    row(ui, "System RAM", &format!("{:.1} GB", hw.ram_gb), c::text());
+                    row(ui, "Shader cache", &format!("{} pipelines · {} MB", self.cache_files, self.cache_mb.unwrap_or(0)), c::text());
+                });
+                let (setup_txt, setup_col) = match self.setup {
+                    Some(m) => (self.missing_text(m), c::warn()),
+                    None => ("All pieces present".to_owned(), c::good()),
+                };
+                let game_drive = drive_of(&self.s.get("game_dir"));
+                let cache_drive = self
+                    .root
+                    .layer
+                    .as_ref()
+                    .map(|l| drive_of(&paths::cache_dir(&l.home, self.s.get("cache_dir")).display().to_string()))
+                    .unwrap_or_else(|| "—".into());
+                card(ui, "Runtime and storage", "", true, |ui| {
+                    row(ui, "Runtime", &setup_txt, setup_col);
+                    row(ui, "Game drive", &game_drive, c::sub());
+                    row(ui, "Cache drive", &cache_drive, c::sub());
+                });
+            }
+        }
+        self.page_tools(ui, 2);
+    }
+
+    /// Dora's Logs tab: the tail of the run log, then the Tools file actions.
+    fn page_logs(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Logs").font(head_font(22.0)).color(c::text()));
+        ui.label(
+            RichText::new("The end of logs\\play.log — the game writes it while it runs.")
+                .font(desc())
+                .color(c::sub()),
+        );
+        ui.add_space(8.0);
+        let mut open = false;
+        ui.horizontal(|ui| {
+            if button(ui, "Refresh", false, 110.0, 32.0).clicked() {
+                self.log_at = None;
+            }
+            if button(ui, "Open log folder", false, 150.0, 32.0).clicked() {
+                open = true;
+            }
+        });
+        if open {
+            if let Some(l) = self.root.layer.clone() {
+                let d = l.home.join("logs");
+                let _ = std::fs::create_dir_all(&d);
+                paths::open(&d.display().to_string());
+            }
+        }
+        if self.log_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1)) {
+            self.log_at = Some(std::time::Instant::now());
+            self.log_tail = match &self.root.layer {
+                Some(l) => {
+                    let p = l.home.join("logs").join("play.log");
+                    match std::fs::read_to_string(&p) {
+                        Ok(s) => {
+                            let lines: Vec<String> = s.lines().map(|x| x.to_owned()).collect();
+                            let n = lines.len();
+                            if n > 200 {
+                                lines[n - 200..].to_vec()
+                            } else {
+                                lines
+                            }
+                        }
+                        Err(_) => Vec::new(),
+                    }
+                }
+                None => Vec::new(),
+            };
+        }
+        ui.add_space(8.0);
+        egui::Frame::new()
+            .fill(c::page())
+            .stroke(Stroke::new(1.0, c::line()))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, false]).show(ui, |ui| {
+                    if self.log_tail.is_empty() {
+                        ui.label(RichText::new("No log yet — play once and the run log appears here.").font(desc()).color(c::dim()));
+                    } else {
+                        let text = self.log_tail.join("\n");
+                        ui.label(RichText::new(text).font(egui::FontId::monospace(11.0)).color(c::sub()));
+                    }
+                });
+            });
+        let path_txt = self
+            .root
+            .layer
+            .as_ref()
+            .map(|l| l.home.join("logs").join("play.log").display().to_string())
+            .unwrap_or_default();
+        ui.label(RichText::new(path_txt).font(small()).color(c::dim()));
+        self.page_tools(ui, 0);
+    }
+
     fn nav(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         let p = ui.painter();
@@ -2083,11 +2464,56 @@ impl App {
         let ending = !self.running.1.is_empty();
         let play_label = if ending { self.t("end_game") } else { self.t("play") };
         let play_w = 148.0_f32;
-        let play_rect = Rect::from_min_size(pos2(rect.right() - 24.0 - play_w, cy - 19.0), vec2(play_w, 38.0));
+        let play_rect = Rect::from_min_size(pos2(rect.right() - 24.0 - 38.0 - play_w, cy - 19.0), vec2(play_w, 38.0));
         let enabled = self.play_ready();
         let clicked = crate::theme_fx::paint_play_pill(ui, play_rect, play_label, ending, enabled, "footer_play")
             .on_hover_text(self.play_tip())
             .clicked();
+
+        // Dora's split pill: the chevron carries the same actions behind one menu.
+        let chev_rect = Rect::from_min_size(pos2(play_rect.right() + 2.0, play_rect.top()), vec2(36.0, 38.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(chev_rect), |ui| {
+            ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+                ui.menu_button(egui::RichText::new("\u{25BE}").color(c::white()).font(head_font(20.0)), |ui| {
+                    let preload_running = matches!(self.preload.as_ref().map(|p| &p.state), Some(PreloadState::Running));
+                    if ui.add_enabled(!preload_running && self.play_ready(), egui::Button::new("Preload Shaders")).clicked() {
+                        ui.close();
+                        self.start_preload();
+                    }
+                    if ending {
+                        if ui.button(self.t("end_game")).clicked() {
+                            ui.close();
+                            self.ask(self.t("m_end_game"), Kind::Question, Then::EndOnly(self.running.1.clone()));
+                        }
+                    } else if ui.button(self.t("play")).clicked() {
+                        ui.close();
+                        self.play(ctx, 0);
+                    }
+                    ui.separator();
+                    if ui.selectable_label(self.s.get("console") == "series-s", "Series S").clicked() {
+                        self.s.set("console", "series-s");
+                        ui.close();
+                    }
+                    if ui.selectable_label(self.s.get("console") == "series-x", "Series X").clicked() {
+                        self.s.set("console", "series-x");
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Open logs folder").clicked() {
+                        ui.close();
+                        if let Some(l) = self.root.layer.clone() {
+                            let d = l.home.join("logs");
+                            let _ = std::fs::create_dir_all(&d);
+                            paths::open(&d.display().to_string());
+                        }
+                    }
+                    if ui.button("Logs & diagnostics").clicked() {
+                        ui.close();
+                        self.page = 4;
+                    }
+                });
+            });
+        });
 
         let mut close = self.s.on("close_on_play");
         let cap = self.t("close_on_play");
@@ -2178,12 +2604,49 @@ impl App {
                     }
                 }
                 crate::theme_fx::HomeAction::OpenMemory => {
-                    self.page = 2;
+                    self.page = 1;
                     self.scroll_to_memory = true;
                 }
                 crate::theme_fx::HomeAction::Fix => self.fix_setup(),
                 crate::theme_fx::HomeAction::None => {}
             }
+        }
+        // Dora's three numbers under the hero.
+        {
+            let session = self
+                .running
+                .0
+                .map(|t| {
+                    let s = t.elapsed().as_secs();
+                    format!("{}:{:02}", s / 60, s % 60)
+                })
+                .unwrap_or_else(|| "—".into());
+            let game_name = if self.s.get("game_dir").is_empty() {
+                "—".to_owned()
+            } else {
+                paths::GAME_EXE.to_owned()
+            };
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 16.0) / 3.0;
+                for (cap, val) in [
+                    ("SHADER CACHE", format!("{} · {} MB", self.cache_files, self.cache_mb.unwrap_or(0))),
+                    ("SESSION", session),
+                    ("GAME", game_name),
+                ] {
+                    egui::Frame::new()
+                        .fill(c::card())
+                        .stroke(Stroke::new(1.0, c::card_line()))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            ui.set_min_width(w - 28.0);
+                            ui.label(RichText::new(cap).font(cond(11.5)).color(c::dim()));
+                            ui.label(RichText::new(val).font(head_font(18.0)).color(c::text()));
+                        });
+                    ui.add_space(8.0);
+                }
+            });
+            ui.add_space(10.0);
         }
         {
             let preload_running = matches!(
@@ -3311,14 +3774,19 @@ impl App {
         }
     }
 
-    fn page_tools(&mut self, ui: &mut egui::Ui) {
+    fn page_tools(&mut self, ui: &mut egui::Ui, part: u8) {
         let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_import", "b_tdr_raise", "b_tdr_reset"];
         let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::text()).size().x) + 36.0).fold(120.0, f32::max);
         let layer = self.root.layer.clone();
         head(ui, self.t("grp_files"), true);
-        self.toggle_card(ui, "save_backup", "save_backup", "save_backup_note", true);
-        self.toggle_card(ui, "memory_check", "mem_check", "mem_check_note", true);
+        if part == 1 {
+            self.toggle_card(ui, "save_backup", "save_backup", "save_backup_note", true);
+        }
+        if part == 2 {
+            self.toggle_card(ui, "memory_check", "mem_check", "mem_check_note", true);
+        }
         let mut act = "";
+        if part == 0 {
         card(ui, self.t("t_logs"), self.t("t_logs_note"), true, |ui| {
             if button(ui, self.t("b_open"), false, bw, 32.0).clicked() {
                 act = "logs";
@@ -3329,6 +3797,8 @@ impl App {
                 act = "zip";
             }
         });
+        }
+        if part == 1 {
         card(ui, self.t("t_saves"), self.t("t_saves_note"), true, |ui| {
             if button(ui, self.t("b_open"), false, bw, 32.0).clicked() {
                 act = "saves";
@@ -3337,6 +3807,8 @@ impl App {
                 act = "import";
             }
         });
+        }
+        if part == 2 {
         card(ui, self.t("t_cache"), self.t("t_cache_note"), true, |ui| {
             if button(ui, self.t("b_clear"), false, bw, 32.0).clicked() {
                 act = "cache";
@@ -3344,6 +3816,8 @@ impl App {
         });
         self.cache_folder_card(ui, bw);
         self.tdr_card(ui, bw);
+        }
+        if part == 1 {
         head(ui, self.t("grp_launcher"), false);
         let theme_now = self.theme().to_owned();
         let (theme_title, theme_note) = (self.t("t_theme").to_owned(), self.t("t_theme_note").to_owned());
@@ -3410,6 +3884,7 @@ impl App {
         {
             let p = task.progress.lock().map(|p| p.clone()).unwrap_or_default();
             banner(ui, &format!("… {p}"), false);
+        }
         }
         if matches!(act, "logs" | "saves" | "import" | "zip" | "cache") && layer.is_none() {
             self.say(self.t("m_no_layer"), Kind::Warning);
@@ -3487,11 +3962,13 @@ impl eframe::App for App {
         // What setup lacks, read once for this frame: the header, both PLAY buttons and Enter go by it.
         self.setup = self.missing();
         let enter = self.keys(&ctx);
-        let nav_w = 68.0_f32;
-        egui::Panel::left("nav").exact_size(nav_w).resizable(false).frame(egui::Frame::new().fill(c::side())).show(ui, |ui| self.nav(ui));
-        egui::Panel::top("header").exact_size(52.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.header(ui));
-        egui::Panel::top("stripe").exact_size(2.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| crate::theme_fx::paint_animated_stripe(ui, ui.input(|i| i.time)));
-        egui::Panel::bottom("footer").exact_size(56.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.footer(ui, &ctx, nav_w));
+        if self.cache_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5)) {
+            self.refresh_cache_stats();
+            self.cache_at = Some(std::time::Instant::now());
+        }
+        egui::Panel::top("topbar").exact_size(56.0).resizable(false).frame(egui::Frame::new().fill(c::side())).show(ui, |ui| self.topbar(ui));
+        egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(c::side())).show(ui, |ui| self.sidebar(ui));
+        egui::Panel::bottom("footer").exact_size(56.0).resizable(false).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.footer(ui, &ctx, 0.0));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c::page())).show(ui, |ui| {
             // Each page keeps its own place: the Display page scrolled down no longer leaves Quality half way.
             egui::ScrollArea::vertical().id_salt(("page", self.page)).auto_shrink([false, false]).show(ui, |ui| {
@@ -3499,13 +3976,10 @@ impl eframe::App for App {
                     ui.set_width((ui.available_width()).max(360.0));
                     match self.page {
                         0 => self.page_game(ui, &ctx),
-                        1 => self.page_display(ui),
-                        2 => self.page_quality(ui),
-                        3 => self.page_controls(ui),
-                        4 => self.page_options(ui),
-                        5 => self.page_advanced(ui),
-                        6 => self.page_mods(ui),
-                        _ => self.page_tools(ui),
+                        1 => self.page_settings(ui),
+                        2 => self.page_mods(ui),
+                        3 => self.page_pcsetup(ui),
+                        _ => self.page_logs(ui),
                     }
                 });
             });

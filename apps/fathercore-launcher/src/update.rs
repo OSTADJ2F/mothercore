@@ -82,8 +82,9 @@ pub fn release_of_tag(tag: &str) -> Option<Release> {
 /// The newest release or test build (`-test.N`, published as pre-releases) of the last 30, by
 /// [`order_of`]: the test channel's (`update_channel = test`).
 pub fn latest_with_tests() -> anyhow::Result<Option<Release>> {
-    let json = mothercore_net::text(RELEASES_API)?;
-    Ok(tags_in_json(&json).iter().filter_map(|t| release_of_tag(t)).max_by_key(|r| r.order))
+    // Fathercore never looks for updates: it has no release stream of its own yet,
+    // and must never offer to replace itself with a Mothercore Launcher build.
+    Ok(None)
 }
 
 /// Every `tag_name` of a JSON list of releases.
@@ -102,21 +103,8 @@ fn tags_in_json(json: &str) -> Vec<String> {
 
 /// The latest release (`Ok(None)`: none the launcher can read).
 pub fn latest() -> anyhow::Result<Option<Release>> {
-    match mothercore_net::location(RELEASE_LATEST) {
-        Ok(to) => {
-            let tag = to.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_owned();
-            if let Some(r) = release_of_tag(&tag) {
-                return Ok(Some(r));
-            }
-        }
-        Err(e) => {
-            // No redirect (GitHub changed the page?): the API, once.
-            let json = mothercore_net::text(RELEASE_API).map_err(|_| e)?;
-            return Ok(tag_in_json(&json).and_then(|t| release_of_tag(&t)));
-        }
-    }
-    let json = mothercore_net::text(RELEASE_API)?;
-    Ok(tag_in_json(&json).and_then(|t| release_of_tag(&t)))
+    // Disabled in Fathercore (see `latest_with_tests`).
+    Ok(None)
 }
 
 /// The `tag_name` of a release's JSON.
@@ -132,8 +120,10 @@ pub type Progress = std::sync::Arc<std::sync::Mutex<String>>;
 /// Downloads, checks and installs `release` over the launcher's folder; `Ok(())` when done. The
 /// running launcher is renamed (`Fathercore Launcher.exe.old`, deleted at the next start) so that
 /// the release's can take its place.
+#[allow(unreachable_code)]
 pub fn install(root: &Root, release: &Release, progress: &Progress) -> anyhow::Result<()> {
     use anyhow::{Context, bail};
+    bail!("self-update is disabled in Fathercore Launcher");
     if crate::paths::game_running() {
         bail!("{}", "close the game first");
     }
