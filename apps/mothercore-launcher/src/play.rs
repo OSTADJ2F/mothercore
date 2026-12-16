@@ -828,6 +828,52 @@ fn stream_budget(value: &str) -> Option<u32> {
 /// Writes the game's files (where the title id is known) and starts `mothercore.exe` with the
 /// environment, its output into `logs\play.log` and `logs\play-out.log`, no console window.
 pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
+    launch(s, layer, arguments(s), false)?;
+    Ok(())
+}
+
+/// The preload run's handle: the child and its parsed `PRELOAD_PROGRESS` lines
+/// (`compiled, total, remaining`), as the watcher thread in `mothercore.exe`
+/// prints them.
+pub struct PreloadRun {
+    pub child: std::process::Child,
+    pub rx: std::sync::mpsc::Receiver<(u64, u64, u64)>,
+}
+
+/// Starts `mothercore.exe --preload-shaders` for the chosen game and console, its
+/// progress piped back on [`PreloadRun::rx`] and its errors into `logs\preload.log`.
+pub fn start_preload(s: &Settings, layer: &Layer) -> anyhow::Result<PreloadRun> {
+    match launch(s, layer, preload_arguments(s), true)? {
+        Some(run) => Ok(run),
+        None => anyhow::bail!("the shaders preload did not start"),
+    }
+}
+
+/// [`arguments`] with `--preload-shaders` after `--execute`: the same console and
+/// budgets, but the run leaves once every pipeline is cached.
+pub fn preload_arguments(s: &Settings) -> Vec<String> {
+    let mut a = arguments(s);
+    if let Some(at) = a.iter().position(|x| x == "--execute") {
+        a.insert(at + 1, "--preload-shaders".to_owned());
+    }
+    a
+}
+
+/// A `PRELOAD_PROGRESS compiled=<n> total=<n> remaining=<n>` line as
+/// `(compiled, total, remaining)`; anything else is `None`.
+pub fn parse_preload_progress(line: &str) -> Option<(u64, u64, u64)> {
+    let rest = line.trim().strip_prefix("PRELOAD_PROGRESS")?;
+    let get = |name: &str| {
+        rest.split_whitespace()
+            .find_map(|t| t.strip_prefix(name)?.parse::<u64>().ok())
+    };
+    Some((get("compiled=")?, get("total=")?, get("remaining=")?))
+}
+
+/// The shared start: preparation and spawn. With `piped_stdout` the child's stdout
+/// is piped for progress lines (a preload run) and the handle returned; without,
+/// it goes to `logs\play-out.log` and no handle comes back.
+fn launch(s: &Settings, layer: &Layer, args: Vec<String>, piped_stdout: bool) -> anyhow::Result<Option<PreloadRun>> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     for d in ["data", "cache", "logs"] {
@@ -878,10 +924,14 @@ pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
     }
     let env = environment(s, layer, id.is_some(), &crate::paths::stamp_now());
     let logs = layer.home.join("logs");
-    let err = std::fs::File::create(logs.join("play.log"))?;
-    let out = std::fs::File::create(logs.join("play-out.log"))?;
+    let err = std::fs::File::create(logs.join(if piped_stdout { "preload.log" } else { "play.log" }))?;
+    let out = if piped_stdout {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::from(std::fs::File::create(logs.join("play-out.log"))?)
+    };
     let mut cmd = std::process::Command::new(&layer.exe);
-    cmd.args(arguments(s))
+    cmd.args(&args)
         .current_dir(&layer.home)
         .stdin(std::process::Stdio::null())
         .stdout(out)
@@ -896,13 +946,50 @@ pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
     for (k, v) in &env {
         cmd.env(k, v);
     }
-    cmd.spawn()?;
-    Ok(())
+    let mut child = cmd.spawn()?;
+    if !piped_stdout {
+        return Ok(None);
+    }
+    let stdout = child.stdout.take().expect("the preload run's stdout is piped");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::BufRead as _;
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if let Some(progress) = parse_preload_progress(&line) {
+                let _ = tx.send(progress);
+            }
+        }
+    });
+    Ok(Some(PreloadRun { child, rx }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preload_progress_lines_parse_and_other_lines_do_not() {
+        assert_eq!(
+            parse_preload_progress("PRELOAD_PROGRESS compiled=12 total=34000 remaining=33988"),
+            Some((12, 34000, 33988))
+        );
+        assert_eq!(parse_preload_progress("PRELOAD_PROGRESS compiled=0 total=0 remaining=0"), Some((0, 0, 0)));
+        assert_eq!(parse_preload_progress("loaded 300 pipelines"), None);
+        assert_eq!(parse_preload_progress("PRELOAD_PROGRESS compiled=12"), None);
+        assert_eq!(parse_preload_progress("PRELOAD_PROGRESS compiled=x total=1 remaining=0"), None);
+    }
+
+    #[test]
+    fn preload_arguments_carry_the_flag_after_execute() {
+        let mut s = Settings::default();
+        s.set("game_dir", "D:\\G");
+        s.set("console", "series-s");
+        let a = preload_arguments(&s);
+        assert_eq!(a[0], "run");
+        assert_eq!(a[2..5], ["--execute".to_owned(), "--preload-shaders".to_owned(), "--console".to_owned()]);
+        assert_eq!(a[5], "series-s");
+    }
 
     #[test]
     fn the_shader_notice_follows_the_programs_translated_again() {

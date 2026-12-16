@@ -333,6 +333,13 @@ enum Command {
         /// Actually start the title. Without it, stop after binding.
         #[arg(long)]
         execute: bool,
+        /// Start the title only to compile every discovered pipeline into the
+        /// on-disk cache: the pipeline hold is released at once, progress is
+        /// printed as `PRELOAD_PROGRESS compiled=<n> total=<n> remaining=<n>`,
+        /// and the run leaves with code 0 once nothing remains queued.
+        /// Implies `--execute`.
+        #[arg(long = "preload-shaders")]
+        preload_shaders: bool,
         /// The console model the title sees (device type, memory). Without
         /// it, the one chosen in the settings menu, else Series X.
         #[arg(long, value_enum)]
@@ -541,11 +548,15 @@ fn main() -> Result<()> {
             unimplemented,
             strict,
             execute,
+            preload_shaders,
             console,
             stream_budget,
             card_budget,
             title_args,
         } => {
+            // A preload run starts the title like Play does; it only leaves
+            // early, from the progress watcher in `run`, once all is cached.
+            let execute = execute || preload_shaders;
             // The log's first lines: which mothercore this is and what it runs on.
             header::print(&run_options(unimplemented, strict, execute, console, stream_budget, card_budget, title_args.len()));
             // Save the real executable path, then apply the mod alias before
@@ -577,6 +588,7 @@ fn main() -> Result<()> {
                 console,
                 stream_budget,
                 card_budget,
+                preload_shaders,
                 &title_args,
             )
         }

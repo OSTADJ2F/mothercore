@@ -1850,6 +1850,36 @@ fn finished(p: &Pending) {
     }
 }
 
+/// `(compiled, total, remaining)` queued pipelines so far, for a preload run's
+/// progress reporting (`mothercore.exe --preload-shaders`): made of those ever
+/// queued, made and still queued.
+pub fn preload_progress() -> (u64, u64, u64) {
+    let compiled = FINISHED.load(Ordering::Relaxed);
+    let remaining = WAITING.load(Ordering::Relaxed);
+    (compiled, compiled + remaining, remaining)
+}
+
+/// Releases the startup pipeline hold at once, as the hold's own end does
+/// ([`progress`]): the drawn hold is let go under the queue's lock so every
+/// worker re-reads its role, and the foreground hold is dropped. A preload
+/// run calls this until the hold stays released (the listing of the pipelines
+/// may hold again), so the background makers drain the whole queue to disk.
+pub fn release_hold_for_preload() {
+    {
+        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        DRAWN_RELEASED.store(true, Ordering::Relaxed);
+        AVAILABLE.notify_all();
+    }
+    HOLD.store(false, Ordering::Relaxed);
+}
+
+/// Ends a preload run whose queue is drained: the created blobs are saved and
+/// flushed, then the process leaves with code 0 ([`preload_done`], the same end
+/// `MOTHERCORE_PRELOAD=1` takes when the hold ends).
+pub fn finish_preload() {
+    preload_done(FINISHED.load(Ordering::Relaxed));
+}
+
 /// Whether a startup is warming from the blobs on disk or rebuilding them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WarmKind {

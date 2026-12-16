@@ -381,6 +381,25 @@ pub struct App {
     scroll_to_memory: bool,
     /// Embedded artwork textures for the Abyssal Cyan minimal launcher.
     textures: Option<crate::theme_fx::Textures>,
+    /// A `Preload Shaders` run, in flight or finished, with its last progress.
+    preload: Option<PreloadUi>,
+}
+
+/// A `Preload Shaders` run: the child, its last `PRELOAD_PROGRESS` counts, and its state.
+struct PreloadUi {
+    run: play::PreloadRun,
+    compiled: u64,
+    total: u64,
+    remaining: u64,
+    state: PreloadState,
+}
+
+/// Where a `Preload Shaders` run stands.
+#[derive(Clone, PartialEq)]
+enum PreloadState {
+    Running,
+    Done,
+    Failed(String),
 }
 
 type NvHeapRx = Receiver<(Option<u32>, Option<String>)>;
@@ -478,6 +497,7 @@ impl App {
             nv_heap_note: None,
             scroll_to_memory: false,
             textures: None,
+            preload: None,
             root,
         };
         app.take_f10_changes();
@@ -1223,6 +1243,65 @@ impl App {
     }
 
     // ---- PLAY ----
+
+    /// Starts a `Preload Shaders` run for the chosen game and console: `mothercore.exe
+    /// --preload-shaders`, which compiles every discovered pipeline into the on-disk cache and
+    /// leaves. The game file must be there, as for PLAY.
+    fn start_preload(&mut self) {
+        let Some(layer) = self.root.layer.clone() else { return };
+        match self.game_state() {
+            GameExe::Ok => {}
+            other => {
+                let msg = match other {
+                    GameExe::Empty(n) => fmt(self.t("m_game_empty"), &[&paths::format_bytes(n)]),
+                    GameExe::Cloud => self.t("m_game_cloud").to_owned(),
+                    _ => self.t("m_folder").to_owned(),
+                };
+                self.say(msg, Kind::Warning);
+                return;
+            }
+        }
+        self.save_settings();
+        match play::start_preload(&self.s, &layer) {
+            Ok(run) => {
+                self.preload = Some(PreloadUi { run, compiled: 0, total: 0, remaining: 0, state: PreloadState::Running });
+            }
+            Err(e) => self.say(fmt(self.t("m_failed"), &[&e.to_string()]), Kind::Error),
+        }
+    }
+
+    /// Takes a `Preload Shaders` run's latest progress each frame and settles its state when
+    /// the run leaves: drained and successful is cached, anything else is its exit.
+    fn poll_preload(&mut self, ctx: &egui::Context) {
+        let Some(p) = &mut self.preload else { return };
+        while let Ok((compiled, total, remaining)) = p.run.rx.try_recv() {
+            p.compiled = compiled;
+            p.total = total;
+            p.remaining = remaining;
+        }
+        match p.run.child.try_wait() {
+            Ok(Some(status)) => {
+                if matches!(p.state, PreloadState::Running) {
+                    p.state = if p.remaining == 0 && status.success() {
+                        PreloadState::Done
+                    } else {
+                        PreloadState::Failed(format!("mothercore.exe exited with {status}"))
+                    };
+                    ctx.request_repaint();
+                }
+            }
+            Ok(None) => {
+                if matches!(p.state, PreloadState::Running) {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                }
+            }
+            Err(e) => {
+                if matches!(p.state, PreloadState::Running) {
+                    p.state = PreloadState::Failed(e.to_string());
+                }
+            }
+        }
+    }
 
     /// PLAY from its check `from` on: 0 the game's file, 1 the memory, 2 the Agility SDK, 3
     /// a game already running, 4 NVIDIA's shader heap, 5 the start. A question stops it; its
@@ -2104,6 +2183,58 @@ impl App {
                 }
                 crate::theme_fx::HomeAction::Fix => self.fix_setup(),
                 crate::theme_fx::HomeAction::None => {}
+            }
+        }
+        {
+            let preload_running = matches!(
+                self.preload.as_ref().map(|p| &p.state),
+                Some(PreloadState::Running)
+            );
+            let (mut start_clicked, mut cancel_clicked) = (false, false);
+            card(
+                ui,
+                "Preload Shaders",
+                "Compiles every pipeline into the on-disk shader cache now, so the game starts without the hitches.",
+                self.play_ready() && !preload_running,
+                |ui| {
+                    match &self.preload {
+                        Some(p) => match &p.state {
+                            PreloadState::Running => {
+                                let fraction = if p.total > 0 { p.compiled as f32 / p.total as f32 } else { 0.0 };
+                                ui.add(egui::ProgressBar::new(fraction).desired_width(180.0));
+                                ui.label(format!("Compiling shaders: {} / {}", p.compiled, p.total));
+                                if button(ui, "Cancel", false, 120.0, 32.0).clicked() {
+                                    cancel_clicked = true;
+                                }
+                            }
+                            PreloadState::Done => {
+                                ui.label("Shaders cached");
+                                if button(ui, "Preload Shaders", false, 150.0, 32.0).clicked() {
+                                    start_clicked = true;
+                                }
+                            }
+                            PreloadState::Failed(msg) => {
+                                ui.label(msg);
+                                if button(ui, "Preload Shaders", false, 150.0, 32.0).clicked() {
+                                    start_clicked = true;
+                                }
+                            }
+                        },
+                        None => {
+                            if button(ui, "Preload Shaders", true, 150.0, 32.0).clicked() {
+                                start_clicked = true;
+                            }
+                        }
+                    }
+                },
+            );
+            if cancel_clicked && let Some(p) = &mut self.preload {
+                let _ = p.run.child.kill();
+                let _ = p.run.child.wait();
+                self.preload = None;
+            }
+            if start_clicked {
+                self.start_preload();
             }
         }
         if let Check::New(r) = &self.check {
@@ -3351,6 +3482,7 @@ impl eframe::App for App {
         }
         self.first_frames(&ctx);
         self.poll(&ctx);
+        self.poll_preload(&ctx);
         self.tray_poll(&ctx);
         // What setup lacks, read once for this frame: the header, both PLAY buttons and Enter go by it.
         self.setup = self.missing();

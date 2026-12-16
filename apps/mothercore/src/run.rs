@@ -14,6 +14,7 @@ pub fn run(
     console: Option<Console>,
     stream_budget: Option<u64>,
     card_budget: Option<u64>,
+    preload: bool,
     title_args: &[String],
 ) -> Result<()> {
     use std::sync::Arc;
@@ -363,6 +364,41 @@ pub fn run(
     // Start only after setup succeeds, immediately before title code can run.
     // The guard joins its worker before the mapped image is released.
     let _title_watchdog = quiet_title_watchdog(image.base(), &original_hash);
+    if preload {
+        // `--preload-shaders`: the title runs only so its pipelines are found
+        // and made. The hold is released at once (and kept released: the
+        // listing may hold again), so the background makers drain the whole
+        // queue into the on-disk cache instead of just what draws ask for.
+        // Progress goes to stdout for the launcher; once nothing remains
+        // queued the run leaves with code 0, blobs flushed.
+        // SAFETY: before the title starts; no other thread reads the environment yet.
+        unsafe { std::env::set_var("MOTHERCORE_PRELOAD", "1") };
+        std::thread::spawn(|| {
+            use std::io::Write as _;
+            let mut last: Option<(u64, u64, u64)> = None;
+            let mut drained = 0u32;
+            loop {
+                if mothercore_gpu::pipeline::holding_input() {
+                    mothercore_gpu::pipeline::release_hold_for_preload();
+                }
+                let (compiled, total, remaining) = mothercore_gpu::pipeline::preload_progress();
+                if last != Some((compiled, total, remaining)) {
+                    last = Some((compiled, total, remaining));
+                    println!("PRELOAD_PROGRESS compiled={compiled} total={total} remaining={remaining}");
+                    let _ = std::io::stdout().flush();
+                }
+                if total > 0 && remaining == 0 {
+                    drained += 1;
+                    if drained >= 2 {
+                        mothercore_gpu::pipeline::finish_preload();
+                    }
+                } else {
+                    drained = 0;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        });
+    }
     // SAFETY: imports are bound; from here on we run title code.
     let main =
         unsafe { image.clone().spawn_main(dlls, mothercore_hle::modules::placement::title_thread)? };

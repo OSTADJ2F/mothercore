@@ -1058,6 +1058,24 @@ pub fn wait_until_all_made() {
     make::wait_until_all_made();
 }
 
+/// `(compiled, total, remaining)` queued pipelines, for `mothercore.exe
+/// --preload-shaders` progress (`make::preload_progress`).
+pub fn preload_progress() -> (u64, u64, u64) {
+    make::preload_progress()
+}
+
+/// Releases the pipeline hold at once for a preload run
+/// (`make::release_hold_for_preload`).
+pub fn release_hold_for_preload() {
+    make::release_hold_for_preload();
+}
+
+/// Ends a drained preload run: blobs saved and flushed, leaving with code 0
+/// (`make::finish_preload`).
+pub fn finish_preload() {
+    make::finish_preload();
+}
+
 /// The detour that calls [`wait_until_all_made`] is placed
 /// (`make::render_phases_hooked`).
 pub fn render_phases_hooked() {
