@@ -36,10 +36,9 @@ pub fn order_of(text: &str) -> Option<(u32, u32, u32, u32)> {
         Some(s) => {
             if let Some(n) = s.strip_prefix("test.") {
                 n.parse().ok()?
-            } else if let Some(n) = s.strip_prefix("rc.") {
-                n.parse::<u32>().ok()?.checked_add(1000)?
             } else {
-                return None;
+                let n = s.strip_prefix("rc.")?;
+                n.parse::<u32>().ok()?.checked_add(1000)?
             }
         }
     };

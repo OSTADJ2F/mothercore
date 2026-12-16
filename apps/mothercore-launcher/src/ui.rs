@@ -26,6 +26,9 @@ fn pt(points: f32) -> f32 {
 fn body() -> FontId {
     FontId::new(pt(9.75), FontFamily::Proportional)
 }
+fn strong() -> FontId {
+    FontId::new(pt(9.0), FontFamily::Name("semibold".into()))
+}
 fn title_font() -> FontId {
     FontId::new(pt(10.0), FontFamily::Proportional)
 }
@@ -34,9 +37,6 @@ fn desc() -> FontId {
 }
 fn small() -> FontId {
     FontId::new(pt(8.25), FontFamily::Proportional)
-}
-fn strong() -> FontId {
-    FontId::new(pt(9.0), FontFamily::Name("semibold".into()))
 }
 fn cond(points: f32) -> FontId {
     FontId::new(pt(points), FontFamily::Name("cond".into()))
@@ -99,11 +99,57 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
     ctx.set_fonts(defs);
 }
 
-/// The dark style: the scheme's colours on egui's widgets (text fields, lists, scroll bars);
-/// the hand-painted panels, cards and hero read the same scheme from crate::theme.
+/// One selectable colour scheme for the window's widgets (`theme` in the launcher's own
+/// settings): Mothercore's navy and coral, or the near-black violet-grey of the Dora launcher.
+/// Only egui's widget colours follow the choice; the panels and cards painted by hand keep
+/// Mothercore's colours either way, so the two schemes differ in fields, buttons and lists.
+struct Palette {
+    page: Color32,
+    card: Color32,
+    field: Color32,
+    field_hover: Color32,
+    field_down: Color32,
+    field_line: Color32,
+    card_line: Color32,
+    text: Color32,
+    accent: Color32,
+    focus: Color32,
+}
+
+fn palette(theme: &str) -> Palette {
+    if theme == "dora" {
+        Palette {
+            page: Color32::from_rgb(24, 23, 32),
+            card: Color32::from_rgb(29, 28, 39),
+            field: Color32::from_rgb(36, 35, 48),
+            field_hover: Color32::from_rgb(45, 44, 60),
+            field_down: Color32::from_rgb(29, 28, 39),
+            field_line: Color32::from_rgb(62, 59, 82),
+            card_line: Color32::from_rgb(52, 50, 68),
+            text: Color32::from_rgb(233, 231, 242),
+            accent: Color32::from_rgb(124, 108, 220),
+            focus: Color32::from_rgb(167, 152, 255),
+        }
+    } else {
+        Palette {
+            page: c::page(),
+            card: c::card(),
+            field: c::field(),
+            field_hover: c::field_hover(),
+            field_down: c::field_down(),
+            field_line: c::field_line(),
+            card_line: c::card_line(),
+            text: c::text(),
+            accent: c::accent(),
+            focus: c::focus(),
+        }
+    }
+}
+
+/// The dark style: the window's colours on egui's widgets (text fields, lists, scroll bars).
 pub fn style(ctx: &egui::Context, theme: &str) {
     crate::theme::set(theme);
-    let p = c::current();
+    let p = palette(theme);
     ctx.global_style_mut(|s| {
         let v = &mut s.visuals;
         *v = egui::Visuals::dark();
@@ -323,9 +369,21 @@ pub struct App {
     /// Windows' GPU timeout as last read (`None` inside: not set, 2 s), and the answer of the
     /// Administrator run that changes it, while it runs (on a thread of its own).
     tdr: (Option<Option<u32>>, Option<Receiver<Option<u32>>>),
-    /// Embedded artwork textures for the animated Cyber-Glass launcher.
+    /// NVIDIA Inspector shader heap state: live driver value (MiB) and background query/apply receiver.
+    nv_heap_state: (Option<u32>, Option<NvHeapRx>),
+    /// Selected shader heap size (MiB) in Quality -> Memory (512, 1024, or 2048).
+    nv_heap_choice: u32,
+    /// True while the elevated `nv-profile` command is running.
+    nv_heap_busy: bool,
+    /// Inline status message after applying or cancelling the NVIDIA Inspector shader heap.
+    nv_heap_note: Option<(String, bool)>,
+    /// Set true when clicking MEMORY in the top nav or the Home NVIDIA HEAP chip to scroll straight to Card Memory.
+    scroll_to_memory: bool,
+    /// Embedded artwork textures for the Abyssal Cyan minimal launcher.
     textures: Option<crate::theme_fx::Textures>,
 }
+
+type NvHeapRx = Receiver<(Option<u32>, Option<String>)>;
 
 /// The Game options page's state: F10's catalogue (asked of `mothercore.exe` once a language) and
 /// the values of its files (read again every second, as F10 may change them while the game runs).
@@ -373,6 +431,17 @@ impl App {
         });
         let check = if !root.packaged { Check::Dev } else { Check::Idle };
         let has_nvidia = system::has_nvidia();
+        let nv_heap_rx = if has_nvidia {
+            root.layer.clone().map(|layer| {
+                let (htx, hrx) = channel();
+                std::thread::spawn(move || {
+                    let _ = htx.send((services::nv_heap_mb(&layer), None));
+                });
+                hrx
+            })
+        } else {
+            None
+        };
         let mut app = App {
             saved: s.clone(),
             save_failed: false,
@@ -403,6 +472,11 @@ impl App {
             opts: OptionsView::default(),
             running: (None, Vec::new()),
             tdr: (None, None),
+            nv_heap_state: (None, nv_heap_rx),
+            nv_heap_choice: 2048,
+            nv_heap_busy: false,
+            nv_heap_note: None,
+            scroll_to_memory: false,
             textures: None,
             root,
         };
@@ -1374,6 +1448,29 @@ impl App {
                 self.recommend(false, true);
             }
         }
+        if let Some(rx) = &self.nv_heap_state.1
+            && let Ok((mb, msg)) = rx.try_recv()
+        {
+            self.nv_heap_state.1 = None;
+            self.nv_heap_busy = false;
+            if let Some(val) = mb {
+                self.nv_heap_state.0 = Some(val);
+                if matches!(val, 512 | 1024 | 2048) {
+                    self.nv_heap_choice = val;
+                }
+                if val >= 1024 {
+                    self.s.set("nv_heap", "done");
+                }
+            }
+            if let Some(err) = msg {
+                self.nv_heap_note = Some((err, true));
+            } else if self.nv_heap_note.as_ref().is_some_and(|(_, is_err)| !*is_err)
+                && let Some(val) = self.nv_heap_state.0
+            {
+                self.nv_heap_note = Some((format!("Applied: NVIDIA shader heap is now {val} MB."), false));
+            }
+            ctx.request_repaint();
+        }
         if let Check::Checking(rx) = &self.check
             && let Ok(r) = rx.try_recv()
         {
@@ -1612,7 +1709,7 @@ fn toggle(ui: &mut egui::Ui, value: &mut bool, on: &str, off: &str) -> bool {
         p.rect_filled(sw, CornerRadius::same(11), c::field_off());
         p.rect_stroke(sw, CornerRadius::same(11), Stroke::new(1.5, c::card_line()), StrokeKind::Inside);
     } else if *value {
-        p.rect_filled(sw.expand(1.5), CornerRadius::same(12), c::alpha(c::cyan(), 36));
+        p.rect_filled(sw.expand(1.5), CornerRadius::same(12), Color32::from_rgba_unmultiplied(56, 232, 255, 36));
         p.rect_filled(sw, CornerRadius::same(11), if hover { c::cyan_hover() } else { c::cyan() });
     } else {
         p.rect_stroke(sw, CornerRadius::same(11), Stroke::new(1.5, if hover { c::cyan() } else { c::field_line() }), StrokeKind::Inside);
@@ -1732,27 +1829,30 @@ impl App {
         changed
     }
 
-    fn header(&mut self, ui: &mut egui::Ui, t: f64) {
+    fn header(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         let cy = rect.center().y;
-        if let Some(tex) = &self.textures {
-            crate::theme_fx::paint_logo_emblem(ui, &tex.logo, pos2(rect.left() + 36.0, cy), 38.0, t);
-        }
-        let text_x = rect.left() + 68.0;
-        paint_text(ui, pos2(text_x, cy - 9.0), Align2::LEFT_CENTER, "MOTHERCORE", cond(20.0), c::white());
-        let (sub, color) = match &self.check {
-            Check::New(r) => (format!("v{}  ·  {}", self.root.version, fmt(self.t("upd_banner"), &[&r.version_text()])), c::accent()),
-            _ => (format!("SYSTEM CORE  ·  v{}", self.root.version), c::cyan()),
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c::line()));
+
+        // Left: subtle current page label & build version.
+        let page_title = self.t(PAGES[self.page].1).to_uppercase();
+        paint_text(ui, pos2(rect.left() + 24.0, cy), Align2::LEFT_CENTER, &page_title, cond(12.5), c::text());
+        let ver_text = match &self.check {
+            Check::New(r) => format!("v{}  ·  {}", self.root.version, fmt(self.t("upd_banner"), &[&r.version_text()])),
+            _ => format!("v{}", self.root.version),
         };
-        paint_text(ui, pos2(text_x, cy + 10.0), Align2::LEFT_CENTER, &sub, small(), color);
-        // The language, then the status pill to its left (aligned to exact 30px height).
+        let ver_col = if matches!(self.check, Check::New(_)) { c::accent() } else { c::dim() };
+        let tw = ui.fonts_mut(|f| f.layout_no_wrap(page_title, cond(12.5), c::text()).size().x);
+        paint_text(ui, pos2(rect.left() + 36.0 + tw, cy), Align2::LEFT_CENTER, &ver_text, small(), ver_col);
+
+        // Right: compact language picker and spaced uppercase quick navigation.
         let mut lang_value = self.lang.code().to_owned();
         let langs: Vec<String> = Lang::ALL.iter().map(|l| l.code().to_owned()).collect();
         let names: Vec<String> = Lang::ALL.iter().map(|l| l.name().to_owned()).collect();
-        let lang_rect = Rect::from_min_size(pos2(rect.right() - 24.0 - 148.0, cy - 15.0), vec2(148.0, 30.0));
+        let lang_rect = Rect::from_min_size(pos2(rect.right() - 20.0 - 118.0, cy - 13.0), vec2(118.0, 26.0));
         let mut changed = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(lang_rect), |ui| {
-            changed = picker(ui, "ui_language", &langs, &names, &mut lang_value, 144.0);
+            changed = picker(ui, "ui_language", &langs, &names, &mut lang_value, 114.0);
         })
         .response
         .on_hover_text(self.t("lang_tip"));
@@ -1764,123 +1864,195 @@ impl App {
             }
             self.lang_arg = None;
         }
+
+        let quick_tabs: [(&str, usize); 5] = [
+            ("HOME", 0),
+            ("QUALITY", 2),
+            ("MEMORY", 2),
+            ("MODS", 6),
+            ("TOOLS", 7),
+        ];
+        let nav_font = FontId::new(11.0, FontFamily::Name("semibold".into()));
+        let mut x = lang_rect.left() - 24.0;
+        for (label, target_page) in quick_tabs.iter().rev() {
+            let tracked = label.chars().map(|ch| ch.to_string()).collect::<Vec<_>>().join(" ");
+            let w = ui.fonts_mut(|f| f.layout_no_wrap(tracked.clone(), nav_font.clone(), c::text()).size().x);
+            let r = Rect::from_min_size(pos2(x - w - 12.0, cy - 13.0), vec2(w + 12.0, 26.0));
+            let resp = ui.interact(r, ui.scope_id().with(("top_nav", *label)), Sense::click());
+            let active = self.page == *target_page && *label != "MEMORY";
+            let col = if active {
+                c::white()
+            } else if resp.hovered() {
+                c::cyan_hover()
+            } else {
+                c::sub()
+            };
+            paint_text(ui, r.center(), Align2::CENTER_CENTER, &tracked, nav_font.clone(), col);
+            if active {
+                ui.painter().hline(r.left() + 6.0..=r.right() - 6.0, rect.bottom() - 1.5, Stroke::new(1.5, c::cyan()));
+            }
+            if resp.clicked() {
+                self.page = *target_page;
+                if *label == "MEMORY" {
+                    self.scroll_to_memory = true;
+                }
+            }
+            x = r.left() - 14.0;
+        }
+
         // What setup lacks, named (the Status list's words), and a click leads to where it is
-        // put right; "Ready to play" when nothing lacks. The pill grows left from the language
-        // picker: a long text is cut to leave the name and the version their room (the tooltip
-        // has all of it).
+        // put right; "Ready to play" when nothing lacks. The pill grows left from the quick
+        // tabs; a long text is cut to fit (the tooltip has all of it).
+        let t = ui.input(|i| i.time);
         let missing = self.setup;
         let full = match missing {
             Some(m) => self.missing_text(m),
             None => self.t("ready").to_owned(),
         };
-        let room = lang_rect.left() - 12.0 - (text_x + 300.0) - 60.0;
-        let label = crate::theme_fx::fit_text(ui, &full, &strong(), room.max(120.0));
-        let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), strong(), c::text()).size().x);
-        let w = tw + if missing.is_some() { 62.0 } else { 44.0 };
-        let pill = Rect::from_min_size(pos2(lang_rect.left() - 12.0 - w, cy - 15.0), vec2(w, 30.0));
-        let resp = ui.interact(pill, ui.scope_id().with("pill"), if missing.is_some() { Sense::click() } else { Sense::hover() });
-        let p = ui.painter();
-        if let Some(m) = missing {
-            p.rect_filled(pill, CornerRadius::same(15), if resp.hovered() { c::accent_hover() } else { c::accent() });
-            p.circle_filled(pos2(pill.left() + 16.0, cy), 3.8, c::white());
-            paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::white());
-            crate::theme_fx::paint_chevron(ui.painter(), pos2(pill.right() - 18.0, cy), c::white());
-            let tip = self.t(if matches!(m, Missing::Game(_)) { "missing_tip_game" } else { "missing_tip" });
-            if resp.on_hover_text(format!("{full}\n{tip}")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.fix_setup();
+        let room = x - 12.0 - (rect.left() + 340.0);
+        if room > 40.0 {
+            let label = crate::theme_fx::fit_text(ui, &full, &strong(), room.max(120.0));
+            let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), strong(), c::text()).size().x);
+            let w = tw + if missing.is_some() { 62.0 } else { 44.0 };
+            let pill = Rect::from_min_size(pos2(x - 12.0 - w, cy - 15.0), vec2(w, 30.0));
+            let resp = ui.interact(pill, ui.scope_id().with("pill"), if missing.is_some() { Sense::click() } else { Sense::hover() });
+            let p = ui.painter();
+            if let Some(m) = missing {
+                p.rect_filled(pill, CornerRadius::same(15), if resp.hovered() { c::accent_hover() } else { c::accent() });
+                p.circle_filled(pos2(pill.left() + 16.0, cy), 3.8, c::white());
+                paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::white());
+                crate::theme_fx::paint_chevron(ui.painter(), pos2(pill.right() - 18.0, cy), c::white());
+                let tip = self.t(if matches!(m, Missing::Game(_)) { "missing_tip_game" } else { "missing_tip" });
+                if resp.on_hover_text(format!("{full}\n{tip}")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.fix_setup();
+                }
+            } else {
+                p.rect_filled(pill, CornerRadius::same(15), c::card());
+                p.rect_stroke(pill, CornerRadius::same(15), Stroke::new(1.0, c::alpha(c::good(), 85)), StrokeKind::Inside);
+                crate::theme_fx::paint_pulse_dot(ui, pos2(pill.left() + 16.0, cy), c::good(), t);
+                paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::text());
             }
-        } else {
-            p.rect_filled(pill, CornerRadius::same(15), c::card());
-            p.rect_stroke(pill, CornerRadius::same(15), Stroke::new(1.0, c::alpha(c::good(), 85)), StrokeKind::Inside);
-            crate::theme_fx::paint_pulse_dot(ui, pos2(pill.left() + 16.0, cy), c::good(), t);
-            paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::text());
         }
     }
 
-    fn nav(&mut self, ui: &mut egui::Ui, t: f64) {
+    fn nav(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
-        ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, c::line()));
-        let pulse = (t * 2.0).sin() as f32 * 0.5 + 0.5;
-        for (n, (_, key, glyph)) in PAGES.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 12.0 + 44.0 * n as f32), vec2(rect.width() - 17.0, 40.0));
-            let resp = ui.interact(r, ui.scope_id().with(("nav", n)), Sense::click()).on_hover_text(fmt(self.t("nav_tip"), &[&format!("Ctrl+{}", n + 1)]));
+        let p = ui.painter();
+        p.vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, c::line()));
+
+        // Top: Mothercore logo emblem with ready/setup dot.
+        let logo_center = pos2(rect.center().x, rect.top() + 34.0);
+        if let Some(tex) = &self.textures {
+            crate::theme_fx::paint_rail_logo(ui, &tex.logo, logo_center, 38.0, self.setup.is_none());
+        }
+        let logo_r = Rect::from_center_size(logo_center, vec2(44.0, 44.0));
+        let logo_tip = match self.setup {
+            Some(m) => self.missing_text(m),
+            None => self.t("ready").to_owned(),
+        };
+        if ui.interact(logo_r, ui.scope_id().with("rail_logo"), Sense::click()).on_hover_text(logo_tip).clicked() {
+            if self.setup.is_some() {
+                self.fix_setup();
+            } else {
+                self.page = 0;
+            }
+        }
+
+        // Main icon stack (pages 0..=4 + 6) and bottom utility stack (pages 5, 7).
+        let mid_pages = [0usize, 1, 2, 3, 4, 6];
+        let bot_pages = [5usize, 7];
+
+        let mut draw_icon = |n: usize, cy: f32| {
+            let (_, key, glyph) = PAGES[n];
+            let r = Rect::from_center_size(pos2(rect.center().x, cy), vec2(44.0, 38.0));
+            let tip = format!("{}  (Ctrl+{})", self.t(key), n + 1);
+            let resp = ui.interact(r, ui.scope_id().with(("nav", n)), Sense::click()).on_hover_text(tip);
             if resp.clicked() {
                 self.page = n;
             }
             let sel = self.page == n;
             let p = ui.painter();
             if sel {
-                p.rect_filled(r, CornerRadius::same(6), c::nav_sel());
-                p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, c::alpha(c::cyan(), 45)), StrokeKind::Inside);
-                let bar = Rect::from_min_size(pos2(r.left() + 1.0, r.top() + 8.0), vec2(3.0, r.height() - 16.0));
-                p.rect_filled(bar.expand(1.5), CornerRadius::same(2), c::alpha(c::cyan(), (24.0 + pulse * 24.0) as u8));
+                p.rect_filled(r, CornerRadius::same(8), c::nav_sel());
+                p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, Color32::from_rgba_unmultiplied(56, 189, 248, 65)), StrokeKind::Inside);
+                let bar = Rect::from_min_size(pos2(rect.left() + 1.0, r.top() + 8.0), vec2(2.5, r.height() - 16.0));
                 p.rect_filled(bar, CornerRadius::same(2), c::cyan());
             } else if resp.hovered() {
-                p.rect_filled(r, CornerRadius::same(6), c::nav_hover());
+                p.rect_filled(r, CornerRadius::same(8), c::nav_hover());
             }
-            paint_text(ui, pos2(r.left() + 24.0, r.center().y), Align2::CENTER_CENTER, &glyph.to_string(), icon(12.5), if sel { c::cyan() } else if resp.hovered() { c::text() } else { c::nav_icon() });
-            paint_text(ui, pos2(r.left() + 46.0, r.center().y), Align2::LEFT_CENTER, self.t(key), head_font(11.0), if sel { c::white() } else if resp.hovered() { c::text() } else { c::nav_text() });
-            paint_text(ui, pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, &format!("Ctrl+{}", n + 1), small(), c::nav_hint());
+            let col = if sel { c::white() } else if resp.hovered() { c::cyan_hover() } else { c::dim() };
+            paint_text(ui, r.center(), Align2::CENTER_CENTER, &glyph.to_string(), icon(13.5), col);
+        };
+
+        let start_y = rect.top() + 92.0;
+        for (i, &n) in mid_pages.iter().enumerate() {
+            draw_icon(n, start_y + i as f32 * 46.0);
+        }
+
+        let div_y = rect.bottom() - 108.0;
+        ui.painter().hline(rect.left() + 18.0..=rect.right() - 18.0, div_y, Stroke::new(1.0, c::line()));
+        for (i, &n) in bot_pages.iter().enumerate() {
+            draw_icon(n, rect.bottom() - 78.0 + i as f32 * 44.0);
         }
     }
 
-    fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, nav_w: f32, t: f64) {
+    fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, nav_w: f32) {
         let rect = ui.max_rect();
         let cy = rect.center().y;
         ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::line()));
-        // Left-side status indicator clipped cleanly inside nav_w
-        let status_clip = ui.painter().with_clip_rect(Rect::from_min_size(rect.min, vec2(nav_w - 8.0, rect.height())));
-        let ok = self.setup.is_none();
-        let dot_pos = pos2(rect.left() + 20.0, cy);
-        if ok {
-            crate::theme_fx::paint_pulse_dot(ui, dot_pos, c::good(), t);
-            status_clip.text(pos2(dot_pos.x + 12.0, cy), Align2::LEFT_CENTER, "ALL SYSTEMS OPTIMAL", small(), c::sub());
-        } else {
-            status_clip.circle_filled(dot_pos, 3.5, c::accent());
-            status_clip.text(pos2(dot_pos.x + 12.0, cy), Align2::LEFT_CENTER, "SETUP REQUIRED", small(), c::accent());
-        }
-        // While this folder's game runs, PLAY ends it instead (after a question).
+
         let ending = !self.running.1.is_empty();
         let play_label = if ending { self.t("end_game") } else { self.t("play") };
-        let play_w = (ui.fonts_mut(|f| f.layout_no_wrap(play_label.to_owned(), cond(17.0), c::text()).size().x) + 92.0).max(204.0);
-        let play_rect = Rect::from_min_size(pos2(rect.right() - 24.0 - play_w, cy - 21.0), vec2(play_w, 42.0));
-        // Off, greyed, with the reason in its tooltip, while setup lacks something (the hero's PLAY
-        // and Enter go by the same).
+        let play_w = 148.0_f32;
+        let play_rect = Rect::from_min_size(pos2(rect.right() - 24.0 - play_w, cy - 19.0), vec2(play_w, 38.0));
         let enabled = self.play_ready();
-        let clicked = crate::theme_fx::paint_play_button(ui, play_rect, play_label, None, ending, enabled, t, "footer_play").on_hover_text(self.play_tip()).clicked();
-        // The Enter keycap left of PLAY.
-        let kw = ui.fonts_mut(|f| f.layout_no_wrap("Enter".to_owned(), small(), c::sub()).size().x) + 16.0;
-        let key = Rect::from_min_size(pos2(play_rect.left() - 12.0 - kw, cy - 11.0), vec2(kw, 22.0));
+        let clicked = crate::theme_fx::paint_play_pill(ui, play_rect, play_label, ending, enabled, "footer_play")
+            .on_hover_text(self.play_tip())
+            .clicked();
+
         let mut close = self.s.on("close_on_play");
         let cap = self.t("close_on_play");
-        let toggle_x = rect.left() + nav_w + 24.0;
         let cap_w = ui.fonts_mut(|f| f.layout_no_wrap(cap.to_owned(), body(), c::text()).size().x);
-        let collides = toggle_x + 44.0 + 12.0 + cap_w + 12.0 > key.left();
-        if !collides {
-            let p = ui.painter();
-            // Dim while PLAY is off: Enter does nothing then.
-            let (line, ink) = if enabled { (c::keycap(), c::sub()) } else { (c::line(), c::dim()) };
-            p.rect_stroke(key, CornerRadius::same(4), Stroke::new(1.0, line), StrokeKind::Inside);
-            paint_text(ui, key.center(), Align2::CENTER_CENTER, "Enter", small(), ink);
-        }
-        let tx = if collides { rect.left() + nav_w + 12.0 } else { toggle_x };
+        let tx = rect.left() + nav_w + 20.0;
         let tr = Rect::from_min_size(pos2(tx, cy - 15.0), vec2(44.0 + 12.0 + cap_w + 4.0, 30.0));
         let resp = ui.interact(tr, ui.scope_id().with("close_on_play"), Sense::click());
         if resp.clicked() {
             close = !close;
         }
-        let sw = Rect::from_min_size(pos2(tr.left() + 3.0, cy - 11.0), vec2(42.0, 22.0));
+        let sw = Rect::from_min_size(pos2(tr.left() + 2.0, cy - 10.0), vec2(38.0, 20.0));
         let p = ui.painter();
         if close {
-            p.rect_filled(sw.expand(1.5), CornerRadius::same(12), c::alpha(c::cyan(), 36));
-            p.rect_filled(sw, CornerRadius::same(11), if resp.hovered() { c::cyan_hover() } else { c::cyan() });
-            p.circle_filled(pos2(sw.right() - 11.0, cy), 6.0, c::base());
+            p.rect_filled(sw, CornerRadius::same(10), if resp.hovered() { c::cyan_hover() } else { c::cyan() });
+            p.circle_filled(pos2(sw.right() - 10.0, cy), 6.0, c::base());
         } else {
-            p.rect_stroke(sw, CornerRadius::same(11), Stroke::new(1.5, if resp.hovered() { c::cyan() } else { c::field_line() }), StrokeKind::Inside);
-            p.circle_filled(pos2(sw.left() + 11.0, cy), 6.0, if resp.hovered() { c::text() } else { c::sub() });
+            p.rect_stroke(sw, CornerRadius::same(10), Stroke::new(1.2, if resp.hovered() { c::cyan() } else { c::field_line() }), StrokeKind::Inside);
+            p.circle_filled(pos2(sw.left() + 10.0, cy), 6.0, if resp.hovered() { c::text() } else { c::sub() });
         }
-        paint_text(ui, pos2(sw.right() + 12.0, cy), Align2::LEFT_CENTER, cap, body(), c::text());
+        paint_text(ui, pos2(sw.right() + 10.0, cy), Align2::LEFT_CENTER, cap, desc(), c::sub());
         self.s.set("close_on_play", if close { "on" } else { "off" });
+
+        // Status indicator and the Enter keycap left of PLAY, both only where the row has
+        // room for them (the toggle's caption, the status and the keycap must not collide).
+        let t = ui.input(|i| i.time);
+        let kw = ui.fonts_mut(|f| f.layout_no_wrap("Enter".to_owned(), small(), c::sub()).size().x) + 16.0;
+        let key = Rect::from_min_size(pos2(play_rect.left() - 12.0 - kw, cy - 11.0), vec2(kw, 22.0));
+        let ok = self.setup.is_none();
+        let dot_pos = pos2(tr.right() + 18.0, cy);
+        let status_w = if ok { 150.0 } else { 120.0 };
+        if dot_pos.x + 12.0 + status_w + 12.0 < key.left() {
+            if ok {
+                crate::theme_fx::paint_pulse_dot(ui, dot_pos, c::good(), t);
+                paint_text(ui, pos2(dot_pos.x + 12.0, cy), Align2::LEFT_CENTER, "ALL SYSTEMS OPTIMAL", small(), c::sub());
+            } else {
+                ui.painter().circle_filled(dot_pos, 3.5, c::accent());
+                paint_text(ui, pos2(dot_pos.x + 12.0, cy), Align2::LEFT_CENTER, "SETUP REQUIRED", small(), c::accent());
+            }
+            // Dim while PLAY is off: Enter does nothing then.
+            let (line, ink) = if enabled { (c::keycap(), c::sub()) } else { (c::line(), c::dim()) };
+            ui.painter().rect_stroke(key, CornerRadius::same(4), Stroke::new(1.0, line), StrokeKind::Inside);
+            paint_text(ui, key.center(), Align2::CENTER_CENTER, "Enter", small(), ink);
+        }
+
         if clicked && ending {
             self.ask(self.t("m_end_game"), Kind::Question, Then::EndOnly(self.running.1.clone()));
         } else if clicked {
@@ -1890,55 +2062,48 @@ impl App {
 
     // ---- pages ----
 
-    fn page_game(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: f64) {
+    fn page_game(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if let Some(tex) = &self.textures {
             let ending = !self.running.1.is_empty();
             let play_label = if ending { self.t("end_game") } else { self.t("play") };
-            let (gpu_name, specs_line, hw_line) = match &self.hw {
-                Some(hw) => (
-                    hw.gpu.clone(),
-                    format!("{:.0} GB VRAM  ·  {:.0} GB RAM  ·  {}×{} @ {} Hz", hw.vram_gb, hw.ram_gb, hw.screen_w, hw.screen_h, hw.hz),
-                    format!("{}  ·  {:.0} GB VRAM  ·  {}×{} @ {} Hz", hw.gpu, hw.vram_gb, hw.screen_w, hw.screen_h, hw.hz),
-                ),
-                None => (
-                    "Detecting GPU...".to_owned(),
-                    "Scanning hardware capabilities...".to_owned(),
-                    "Scanning hardware capabilities...".to_owned(),
-                ),
+            let gpu_short = match &self.hw {
+                Some(hw) => hw.gpu.replace("NVIDIA GeForce ", "").replace("AMD Radeon ", ""),
+                None => "DETECTING GPU".to_owned(),
             };
-            // PLAY here goes by the same as the footer's: off, greyed, with the reason beside it
-            // (a note that leads to the fix) while setup lacks something.
+            let console_label = if self.s.get("console") == "series-s" { "Series S" } else { "Series X" };
             let blocked = if ending { None } else { self.setup };
             let lacks = blocked.map(|m| self.missing_text(m));
             let tip = self.play_tip();
-            let hero = crate::theme_fx::HeroPlay {
-                label: play_label,
-                sub: if ending {
-                    "STOP PROCESS"
-                } else if blocked.is_some() {
-                    "SETUP REQUIRED"
-                } else {
-                    "LAUNCH GAME"
-                },
+            let missing_tip = self.t(if matches!(blocked, Some(Missing::Game(_))) { "missing_tip_game" } else { "missing_tip" });
+            let action = crate::theme_fx::paint_abyssal_home(
+                ui,
+                tex,
+                &self.root.version,
+                &gpu_short,
+                console_label,
+                self.nv_heap_state.0,
+                self.has_nvidia,
+                play_label,
+                &tip,
                 ending,
-                enabled: self.play_ready(),
-                tip: &tip,
-                missing: lacks.as_deref(),
-                missing_tip: self.t(if matches!(blocked, Some(Missing::Game(_))) { "missing_tip_game" } else { "missing_tip" }),
-            };
-            let action = crate::theme_fx::paint_hero_banner(ui, tex, &self.root.version, &hw_line, &hero, t);
-            let dlss_ready = self.has_nvidia && play::has_dlss(self.root.layer.as_ref());
-            crate::theme_fx::paint_highlight_strip(ui, tex, &gpu_name, &specs_line, dlss_ready, t);
+                self.play_ready(),
+                lacks.as_deref(),
+                missing_tip,
+            );
             match action {
-                crate::theme_fx::HeroAction::Play => {
+                crate::theme_fx::HomeAction::Play => {
                     if ending {
                         self.ask(self.t("m_end_game"), Kind::Question, Then::EndOnly(self.running.1.clone()));
                     } else {
                         self.play(ctx, 0);
                     }
                 }
-                crate::theme_fx::HeroAction::Fix => self.fix_setup(),
-                crate::theme_fx::HeroAction::None => {}
+                crate::theme_fx::HomeAction::OpenMemory => {
+                    self.page = 2;
+                    self.scroll_to_memory = true;
+                }
+                crate::theme_fx::HomeAction::Fix => self.fix_setup(),
+                crate::theme_fx::HomeAction::None => {}
             }
         }
         if let Check::New(r) = &self.check {
@@ -2378,14 +2543,123 @@ impl App {
             banner(ui, self.t("upscaling_note"), false);
         }
         head(ui, self.t("grp_memory"), false);
+        if self.scroll_to_memory {
+            ui.scroll_to_cursor(Some(Align::TOP));
+            self.scroll_to_memory = false;
+        }
         self.picker_card(ui, "texture_detail", "texture", "texture_note", true);
         self.picker_card(ui, "stream_budget", "budget", "budget_note", true);
         self.picker_card(ui, "texture_upgrades", "upgrades", "upgrades_note", true);
+        if self.has_nvidia {
+            self.nv_heap_card(ui);
+        }
         head(ui, self.t("grp_ultra"), false);
         let was_ultra = self.s.on("quality_ultra");
         self.toggle_card(ui, "quality_ultra", "ultra", "ultra_note", true);
         if was_ultra && !self.s.on("quality_ultra") {
             self.ultra_back();
+        }
+    }
+
+    /// NVIDIA Profile Inspector shader heap control inside Quality -> Card Memory.
+    fn nv_heap_card(&mut self, ui: &mut egui::Ui) {
+        let enabled = self.root.layer.is_some() && !self.nv_heap_busy;
+        let active_mb = self.nv_heap_state.0;
+        let mut choice = self.nv_heap_choice;
+        let mut apply_clicked = false;
+
+        egui::Frame::new()
+            .fill(c::card())
+            .stroke(Stroke::new(1.0, c::card_line()))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::Sides::new().shrink_left().spacing(20.0).show(
+                    ui,
+                    |ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("NVIDIA Inspector Shader Heap").font(title_font()).color(c::text()));
+                                let (badge, col, bg) = match active_mb {
+                                    Some(mb) if mb >= 1024 => (
+                                        format!("Driver: {mb} MB"),
+                                        c::good(),
+                                        Color32::from_rgba_unmultiplied(52, 211, 153, 24),
+                                    ),
+                                    Some(mb) => (
+                                        format!("Driver: {mb} MB"),
+                                        c::warn(),
+                                        Color32::from_rgba_unmultiplied(245, 196, 66, 24),
+                                    ),
+                                    None => (
+                                        "Driver: unknown".to_owned(),
+                                        c::dim(),
+                                        Color32::from_rgba_unmultiplied(134, 154, 174, 20),
+                                    ),
+                                };
+                                egui::Frame::new()
+                                    .fill(bg)
+                                    .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 80)))
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(badge).font(small()).color(col));
+                                    });
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("Sets the NVIDIA driver shader heap (0x001ABC0F) for mothercore.exe to prevent 0x887A0005 Device Lost crashes.")
+                                        .font(desc())
+                                        .color(c::sub()),
+                                )
+                                .wrap(),
+                            );
+                            if let Some((msg, is_err)) = &self.nv_heap_note {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(msg).font(small()).color(if *is_err { c::warn() } else { c::good() }));
+                            }
+                        });
+                    },
+                    |ui| {
+                        ui.add_enabled_ui(enabled, |ui| {
+                            ui.horizontal(|ui| {
+                                for (mb, label) in [(512u32, "512 MB"), (1024u32, "1024 MB"), (2048u32, "2048 MB")] {
+                                    let sel = choice == mb;
+                                    let btn = egui::Button::new(
+                                        RichText::new(label).font(small()).color(if sel { c::cyan_hover() } else { c::sub() }),
+                                    )
+                                    .fill(if sel { Color32::from_rgb(17, 32, 46) } else { c::field() })
+                                    .stroke(Stroke::new(1.0, if sel { c::cyan() } else { c::field_line() }))
+                                    .corner_radius(CornerRadius::same(5))
+                                    .min_size(vec2(62.0, 30.0))
+                                    .ui(ui);
+                                    if btn.clicked() {
+                                        choice = mb;
+                                    }
+                                }
+                                let apply_label = if self.nv_heap_busy { "Applying..." } else { "Apply (Admin)" };
+                                if button(ui, apply_label, false, 108.0, 30.0).clicked() {
+                                    apply_clicked = true;
+                                }
+                            });
+                        });
+                    },
+                );
+            });
+        ui.add_space(5.0);
+        self.nv_heap_choice = choice;
+
+        if apply_clicked && let Some(layer) = self.root.layer.clone() {
+            self.nv_heap_busy = true;
+            self.nv_heap_note = Some((format!("Applying {choice} MB via administrator prompt..."), false));
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let err = services::apply_nv_heap_elevated(&layer, choice).err();
+                let updated = services::nv_heap_mb(&layer);
+                let _ = tx.send((updated, err));
+            });
+            self.nv_heap_state.1 = Some(rx);
         }
     }
 
@@ -3075,29 +3349,24 @@ impl eframe::App for App {
         if self.textures.is_none() {
             self.textures = Some(crate::theme_fx::Textures::load(&ctx));
         }
-        let t = ctx.input(|i| i.time);
         self.first_frames(&ctx);
         self.poll(&ctx);
         self.tray_poll(&ctx);
         // What setup lacks, read once for this frame: the header, both PLAY buttons and Enter go by it.
         self.setup = self.missing();
         let enter = self.keys(&ctx);
-        let nav_w = {
-            let widest = PAGES.iter().map(|p| ctx.fonts_mut(|f| f.layout_no_wrap(self.t(p.1).to_owned(), head_font(11.5), c::text()).size().x)).fold(0.0, f32::max);
-            let hint = ctx.fonts_mut(|f| f.layout_no_wrap("Ctrl+7".to_owned(), small(), c::text()).size().x);
-            (56.0 + widest + 18.0 + hint + 16.0).max(208.0)
-        };
-        egui::Panel::top("header").exact_size(68.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.header(ui, t));
-        egui::Panel::top("stripe").exact_size(2.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| crate::theme_fx::paint_animated_stripe(ui, t));
-        egui::Panel::bottom("footer").exact_size(66.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.footer(ui, &ctx, nav_w, t));
-        egui::Panel::left("nav").exact_size(nav_w).resizable(false).frame(egui::Frame::new().fill(c::side())).show(ui, |ui| self.nav(ui, t));
+        let nav_w = 68.0_f32;
+        egui::Panel::left("nav").exact_size(nav_w).resizable(false).frame(egui::Frame::new().fill(c::side())).show(ui, |ui| self.nav(ui));
+        egui::Panel::top("header").exact_size(52.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.header(ui));
+        egui::Panel::top("stripe").exact_size(2.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| crate::theme_fx::paint_animated_stripe(ui, ui.input(|i| i.time)));
+        egui::Panel::bottom("footer").exact_size(56.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.footer(ui, &ctx, nav_w));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c::page())).show(ui, |ui| {
             // Each page keeps its own place: the Display page scrolled down no longer leaves Quality half way.
             egui::ScrollArea::vertical().id_salt(("page", self.page)).auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 14, bottom: 16 }).show(ui, |ui| {
                     ui.set_width((ui.available_width()).max(360.0));
                     match self.page {
-                        0 => self.page_game(ui, &ctx, t),
+                        0 => self.page_game(ui, &ctx),
                         1 => self.page_display(ui),
                         2 => self.page_quality(ui),
                         3 => self.page_controls(ui),

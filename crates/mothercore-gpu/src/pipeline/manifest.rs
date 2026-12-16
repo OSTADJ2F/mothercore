@@ -51,13 +51,17 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging and this switch itself.
-const RUNTIME_ONLY: [&str; 22] = [
+const RUNTIME_ONLY: [&str; 26] = [
     "MOTHERCORE_PRELOAD",
     "MOTHERCORE_KEEP_GRAPHICS_PIPELINES",
     "MOTHERCORE_KEEP_DRAWN_PIPELINES",
     "MOTHERCORE_KEEP_WORLD_LOAD",
     "MOTHERCORE_QUAD_PREWARM",
     "MOTHERCORE_QUAD_VARIANT_WAIT",
+    "MOTHERCORE_MESH_WARM",
+    "MOTHERCORE_ASYNC_SAVES",
+    "MOTHERCORE_INFLATE",
+    "MOTHERCORE_XMA_SIMD",
     "MOTHERCORE_PIPELINE_WAIT_MS",
     "MOTHERCORE_PIPELINE_HOLD_PRIORITY",
     "MOTHERCORE_PIPELINE_BLOBS_MEMORY_MB",

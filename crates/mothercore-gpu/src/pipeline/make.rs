@@ -289,6 +289,13 @@ impl Pending {
             || (made.is_some()
                 && retain_built_graphics(guarded, &GUARDED_BUILDS, &DRAWN_COMMIT_LOW, refresh_drawn_commit_guard));
         if made.is_none() || !self.release_if_unasked(keep_finished) {
+            // Before publishing: a draw that finds it made also finds the
+            // driver's first-use mesh compile work done ([`warm_mesh`]).
+            if let Some(p) = made.as_ref()
+                && mesh_warm_wanted(p.mesh, on_worker(), holding_input(), mesh_warm())
+            {
+                warm_mesh(p);
+            }
             if world && keep_finished && made.is_some() {
                 WORLD_LOAD_KEPT.fetch_add(1, Ordering::Relaxed);
             }
@@ -3114,6 +3121,144 @@ impl Drop for Compile {
                 *job = None;
             }
         }
+    }
+}
+
+/// Whether this thread is one of the pipeline workers ([`spawn_worker_slot`]):
+/// never a title thread making a pipeline it waits for.
+fn on_worker() -> bool {
+    WORKER_SLOT.try_with(std::cell::Cell::get).unwrap_or(usize::MAX) != usize::MAX
+}
+
+/// `MOTHERCORE_MESH_WARM`: on unless an off word (`0`, `off`, `false`, `no`).
+fn parse_mesh_warm(value: Option<&str>) -> bool {
+    parse_keep_drawn_pipelines(value)
+}
+
+fn mesh_warm() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_mesh_warm(std::env::var("MOTHERCORE_MESH_WARM").ok().as_deref());
+        if !on {
+            tracing::info!("pipelines: mesh pipelines made in play are not warmed on workers ahead of first draw (MOTHERCORE_MESH_WARM=0)");
+        }
+        on
+    })
+}
+
+/// Whether a kept pipeline is recorded once ahead of its first draw
+/// ([`warm_mesh`]): a mesh pipeline made by a worker during play (not during
+/// the menu hold), with the switch on.
+fn mesh_warm_wanted(mesh: bool, worker: bool, holding: bool, on: bool) -> bool {
+    mesh && worker && !holding && on
+}
+
+thread_local! {
+    /// A worker's own command list for [`warm_mesh`] (closed between uses,
+    /// never executed), and two 1-descriptor shader-visible heaps set before
+    /// the root signature (which indexes heaps directly).
+    static WARM_LIST: std::cell::RefCell<Option<WarmList>> = const { std::cell::RefCell::new(None) };
+}
+
+struct WarmList {
+    list: windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList6,
+    heaps: [Option<windows::Win32::Graphics::Direct3D12::ID3D12DescriptorHeap>; 2],
+}
+
+impl WarmList {
+    fn new(
+        device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
+    ) -> windows::core::Result<(crate::allocators::Lease, WarmList)> {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::core::Interface;
+        let heap = |kind| {
+            let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: kind,
+                NumDescriptors: 1,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            };
+            // SAFETY: plain D3D12 object creation with a valid descriptor struct.
+            unsafe { device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&desc) }
+        };
+        let heaps = [
+            Some(heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)?),
+            Some(heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER)?),
+        ];
+        let (lease, list) = crate::allocators::create(crate::allocators::DIRECT, device)?;
+        match list.cast::<ID3D12GraphicsCommandList6>() {
+            Ok(list) => Ok((lease, WarmList { list, heaps })),
+            Err(e) => {
+                // SAFETY: our own open command list, closed with nothing recorded.
+                let _ = unsafe { list.Close() };
+                lease.closed();
+                Err(e)
+            }
+        }
+    }
+}
+
+/// Mesh pipelines warmed ahead of first draw, and total µs spent warming.
+static MESH_WARMED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Records mesh pipeline `p` once on the worker thread into a scratch list
+/// that is closed and never executed, finishing driver-deferred first-use
+/// mesh compilation off the title's recording threads.
+fn warm_mesh(p: &HostPipeline) {
+    let Some(host) = crate::host::host() else { return };
+    let began = Instant::now();
+    let warmed = WARM_LIST
+        .try_with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let opened = match slot.take() {
+                Some(warm) => {
+                    use windows::core::Interface;
+                    warm.list
+                        .cast::<windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList>()
+                        .and_then(|list| crate::allocators::open(crate::allocators::DIRECT, &list))
+                        .map(|lease| (lease, warm))
+                }
+                None => WarmList::new(&host.device),
+            };
+            let (lease, warm) = match opened {
+                Ok(opened) => opened,
+                Err(e) => {
+                    tracing::debug!(error = %e, "pipelines: no list to warm mesh pipeline on");
+                    return false;
+                }
+            };
+            // SAFETY: the worker's own open list, closed below and never
+            // executed; the heaps, root signature, and pipeline are live.
+            let closed = unsafe {
+                warm.list.SetDescriptorHeaps(&warm.heaps);
+                warm.list.SetGraphicsRootSignature(&p.root);
+                warm.list.SetPipelineState(&p.pso);
+                warm.list.DispatchMesh(1, 1, 1);
+                warm.list.Close()
+            };
+            lease.closed();
+            drop(lease);
+            if let Err(e) = closed {
+                tracing::debug!(error = %e, "pipelines: mesh warm list failed to close");
+                return false;
+            }
+            *slot = Some(warm);
+            true
+        })
+        .unwrap_or(false);
+    if !warmed {
+        return;
+    }
+    let us = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let n = MESH_WARMED[0].fetch_add(1, Ordering::Relaxed) + 1;
+    let total = MESH_WARMED[1].fetch_add(us, Ordering::Relaxed) + us;
+    if n <= 8 || n.is_power_of_two() || us >= 100_000 {
+        tracing::info!(
+            warmed = n,
+            this_ms = us / 1000,
+            ms_so_far = total / 1000,
+            "pipelines: mesh pipeline warmed on worker ahead of first draw"
+        );
     }
 }
 
