@@ -246,6 +246,7 @@ fn decoders() -> &'static [Sender<Job>] {
                     // hardware beside them.
                     // SAFETY: this thread's own pseudo handle.
                     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+                    super::audio::flush_denormals_on_this_thread();
                     for job in receive {
                         finish(job);
                     }

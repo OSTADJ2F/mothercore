@@ -52,6 +52,48 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether decoder threads flush denormal inputs to zero. On unless
+/// `MOTHERCORE_AUDIO_FTZ` says `0` or `off`.
+fn ftz_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| ftz_setting(std::env::var("MOTHERCORE_AUDIO_FTZ").ok().as_deref()))
+}
+
+fn ftz_setting(v: Option<&str>) -> bool {
+    !matches!(v.map(str::trim), Some("0") | Some("off") | Some("OFF"))
+}
+
+/// Flush-to-zero and denormals-are-zero on this thread: decaying filter
+/// tails otherwise crawl through denormals at a fraction of full speed on
+/// the decoder threads, which do nothing but that arithmetic. Set once at
+/// a decoder thread's start; the title's threads keep their own MXCSR.
+pub(crate) fn flush_denormals_on_this_thread() {
+    #[cfg(target_arch = "x86_64")]
+    if ftz_on() {
+        // SAFETY: MXCSR bit-twiddling on this thread only; the two bits
+        // (FTZ, DAZ) change no other mode.
+        unsafe {
+            use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
+            _mm_setcsr(_mm_getcsr() | 0x8000 | 0x0040);
+        }
+    }
+}
+
+#[cfg(test)]
+mod denormal_flush_tests {
+    use super::ftz_setting;
+
+    #[test]
+    fn denormal_flush_defaults_on_and_honors_the_opt_out() {
+        assert!(ftz_setting(None));
+        assert!(ftz_setting(Some("1")));
+        assert!(ftz_setting(Some("yes")));
+        assert!(!ftz_setting(Some("0")));
+        assert!(!ftz_setting(Some("off")));
+        assert!(!ftz_setting(Some(" OFF ")));
+    }
+}
+
 // The APU heap.
 
 struct Block {
