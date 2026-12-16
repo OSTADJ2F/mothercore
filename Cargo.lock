@@ -627,6 +627,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fathercore-launcher"
+version = "0.3.4"
+dependencies = [
+ "anyhow",
+ "eframe",
+ "mothercore-net",
+ "sevenz-rust2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fdeflate"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
