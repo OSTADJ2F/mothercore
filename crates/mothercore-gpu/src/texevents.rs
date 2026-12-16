@@ -433,6 +433,10 @@ pub(crate) struct Hosted {
     /// The texture and its bytes on the card, once made; `None` inside:
     /// the host had no memory for it.
     made: OnceLock<Option<(ID3D12Resource, u64)>>,
+    /// Serializes the making of the texture (one maker at a time, as the
+    /// once-cell did). A maker that found the allocator not there yet
+    /// leaves the cell undecided for the next ask instead of deciding it.
+    making: Mutex<()>,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
@@ -513,6 +517,7 @@ impl Hosted {
             desc,
             title: shape.desc,
             made: OnceLock::new(),
+            making: Mutex::new(()),
             kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -570,16 +575,32 @@ impl Hosted {
 
     /// The texture, made now if none needed it before (`by`: who asks; one
     /// that asks while another makes it waits for that one's). `None`:
-    /// the host had no memory for it, and has none at any later ask.
+    /// the host had no memory for it, and has none at any later ask — or
+    /// the allocator is not there yet, in which case the texture stays
+    /// undecided and a later ask makes it (the allocator is retried).
     pub(crate) fn texture(&self, by: Maker) -> Option<&ID3D12Resource> {
-        self.made
-            .get_or_init(|| {
-                let _zone = mothercore_tracy::zone!("texture events: a host texture for the placement");
-                crate::host::host()?;
-                let Some(texture) = crate::resource::placed_host_texture(&self.title) else {
-                    NOT_MADE.fetch_add(1, Relaxed);
+        if let Some(made) = self.made.get() {
+            return made.as_ref().map(|(texture, _)| texture);
+        }
+        let _making = self.making.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(made) = self.made.get() {
+            return made.as_ref().map(|(texture, _)| texture);
+        }
+        let made = {
+            let _zone = mothercore_tracy::zone!("texture events: a host texture for the placement");
+            if crate::host::host().is_none() {
+                // No host yet: undecided, decided by a later ask.
+                return None;
+            }
+            let Some(texture) = crate::resource::placed_host_texture(&self.title) else {
+                if !crate::texheap::ready() {
+                    // The allocator is not there yet: undecided.
                     return None;
-                };
+                }
+                NOT_MADE.fetch_add(1, Relaxed);
+                let _ = self.made.set(None);
+                return None;
+            };
                 // SAFETY: a plain query on a live resource.
                 let made = unsafe { texture.GetDesc() };
                 let bytes = crate::hostmem::allocation_bytes(&made).unwrap_or(0);
@@ -604,9 +625,9 @@ impl Hosted {
                 MADE[self.kind].fetch_add(1, Relaxed);
                 MADE_BY[by as usize].fetch_add(1, Relaxed);
                 Some((texture, bytes))
-            })
-            .as_ref()
-            .map(|(texture, _)| texture)
+        };
+        let _ = self.made.set(made);
+        self.made.get()?.as_ref().map(|(texture, _)| texture)
     }
 
     /// The texture if it was made.

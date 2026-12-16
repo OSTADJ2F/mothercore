@@ -38,7 +38,7 @@
 //! (`crate::texevents`).
 
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4};
@@ -118,39 +118,67 @@ unsafe impl Send for Allocator {}
 // SAFETY: as above.
 unsafe impl Sync for Allocator {}
 
-static ALLOCATOR: OnceLock<Option<Allocator>> = OnceLock::new();
+/// The allocator once made, leaked for the run (it holds the device and
+/// the adapter; the pools' pieces outlive any one ask). Made on first use:
+/// a failed making is retried on a later ask a bounded number of times, so
+/// a failure at startup — the device not yet there, a transient driver
+/// state — does not decide every placed texture of the run.
+static ALLOCATOR: OnceLock<&'static Allocator> = OnceLock::new();
+/// Failed makings so far, against [`ALLOCATOR_ATTEMPTS`].
+static ALLOCATOR_MISS: Mutex<u32> = Mutex::new(0);
+const ALLOCATOR_ATTEMPTS: u32 = 4;
 
 fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
-    ALLOCATOR
-        .get_or_init(|| {
-            // SAFETY: plain queries and object creation; the allocator
-            // holds the device and the adapter it is given.
-            let made = unsafe {
-                (|| -> windows::core::Result<Allocator> {
-                    let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
-                        .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
-                    let mut allocator = std::ptr::null_mut();
-                    mothercore_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block(), sized().into(), &mut allocator)
-                        .ok()?;
-                    Ok(Allocator(allocator))
-                })()
-            };
-            match made {
-                Ok(allocator) => {
-                    tracing::info!(
-                        "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the \
-                         layer's pools, a heap made while the card's budget allows",
-                        block() >> 20
-                    );
-                    Some(allocator)
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "placed textures: no allocator for their host textures: none is made");
-                    None
-                }
-            }
-        })
-        .as_ref()
+    if let Some(allocator) = ALLOCATOR.get() {
+        return Some(allocator);
+    }
+    {
+        let mut miss = ALLOCATOR_MISS.lock().unwrap_or_else(|e| e.into_inner());
+        if *miss >= ALLOCATOR_ATTEMPTS {
+            return None;
+        }
+        *miss += 1;
+    }
+    // SAFETY: plain queries and object creation; the allocator
+    // holds the device and the adapter it is given.
+    let made = unsafe {
+        (|| -> windows::core::Result<Allocator> {
+            let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+                .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
+            let mut allocator = std::ptr::null_mut();
+            mothercore_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block(), sized().into(), &mut allocator)
+                .ok()?;
+            Ok(Allocator(allocator))
+        })()
+    };
+    match made {
+        Ok(allocator) => {
+            tracing::info!(
+                "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the \
+                 layer's pools, a heap made while the card's budget allows",
+                block() >> 20
+            );
+            let leaked: &'static Allocator = Box::leak(Box::new(allocator));
+            Some(match ALLOCATOR.set(leaked) {
+                Ok(()) => leaked,
+                // Another ask's allocator won the race; this one is unused.
+                Err(_) => ALLOCATOR.get().copied().unwrap_or(leaked),
+            })
+        }
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                "placed textures: no allocator for their host textures this ask: one is retried on a later ask (bounded)"
+            );
+            None
+        }
+    }
+}
+
+/// Whether the allocator is there: a texture refused for its absence is
+/// undecided, not refused for good (`crate::texevents`).
+pub(crate) fn ready() -> bool {
+    ALLOCATOR.get().is_some()
 }
 
 /// A host texture of `desc` (the host's layout) in `state`, placed in a
@@ -215,7 +243,7 @@ pub(crate) fn texture(
 /// textures go lowers the second figure and, as a rule, not the card's
 /// memory in use.
 pub(crate) fn bytes() -> Option<[u64; 2]> {
-    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let allocator = ALLOCATOR.get()?;
     let (mut heaps, mut taken) = (0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe { mothercore_d3d12ma_bytes(allocator.0, &mut heaps, &mut taken) };
@@ -226,7 +254,7 @@ pub(crate) fn bytes() -> Option<[u64; 2]> {
 /// allocator's heaps (the rest are heaps of one texture); `None` before
 /// the first texture. A pass over the heaps: for a line, not a frame.
 pub(crate) fn blocks() -> Option<[u64; 3]> {
-    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let allocator = ALLOCATOR.get()?;
     let (mut count, mut pooled, mut all, mut taken) = (0u64, 0u64, 0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe {
