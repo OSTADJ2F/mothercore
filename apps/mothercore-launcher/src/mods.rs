@@ -187,7 +187,7 @@ pub fn is_installed(a: &Available, installed: &[Mod]) -> bool {
         && a.files.iter().all(|f| {
             f.file_name().is_some_and(|n| {
                 let n = n.to_string_lossy();
-                installed.iter().any(|m| m.name.eq_ignore_ascii_case(&*n))
+                installed.iter().any(|m| m.name.eq_ignore_ascii_case(&n))
             })
         })
 }
@@ -711,7 +711,7 @@ mod tests {
         std::fs::remove_file(into.join("x.asi.off")).unwrap();
         install(&found[0], &into).unwrap();
         assert_eq!(std::fs::read(into.join("x.asi")).unwrap(), b"mod");
-        assert!(is_installed(&found[0], &list(&[into.clone()])));
+        assert!(is_installed(&found[0], &list(std::slice::from_ref(&into))));
         assert!(!is_installed(&found[1], &list(&[into])));
         let _ = std::fs::remove_dir_all(&d);
     }

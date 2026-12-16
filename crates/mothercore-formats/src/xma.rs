@@ -826,8 +826,7 @@ impl Rotations {
             ic[0] = ai + bi;
             ic[1] = ai - bi;
         }
-        let mut len = 4;
-        if len <= m {
+        if m >= 4 {
             // Stage len = 4 (half = 2): two butterflies per block.
             let (cr0, ci0) = (self.twiddle_re[1], self.twiddle_im[1]);
             let (cr1, ci1) = (self.twiddle_re[2], self.twiddle_im[2]);
@@ -845,8 +844,19 @@ impl Rotations {
                 rc[3] = ar1 - tr1;
                 ic[3] = ai1 - ti1;
             }
-            len = 8;
         }
+        kernels::Kernels::configured().late_stages(self, re, im);
+    }
+
+    #[inline(always)]
+    fn late_stages(
+        &self,
+        re: &mut [f64],
+        im: &mut [f64],
+        block: impl Fn(&mut [f64], &mut [f64], &mut [f64], &mut [f64], &[f64], &[f64]),
+    ) {
+        let m = re.len();
+        let mut len = 8;
         while len <= m {
             let half = len / 2;
             let wr = &self.twiddle_re[half - 1..][..half];
@@ -854,7 +864,7 @@ impl Rotations {
             for (rc, ic) in re.chunks_exact_mut(len).zip(im.chunks_exact_mut(len)) {
                 let (are, bre) = rc.split_at_mut(half);
                 let (aim, bim) = ic.split_at_mut(half);
-                butterfly_block(are, aim, bre, bim, wr, wi);
+                block(are, aim, bre, bim, wr, wi);
             }
             len <<= 1;
         }
@@ -893,6 +903,120 @@ fn butterfly_block(
         bim[k] = ai - ti;
         are[k] = ar + tr;
         aim[k] = ai + ti;
+    }
+}
+
+/// Bit-exact AVX2 XMA FFT butterfly & sine-window overlap-add kernels
+/// (selected once per process; `MOTHERCORE_XMA_SIMD=0` forces scalar).
+mod kernels {
+    use super::{OnceLock, Rotations};
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct Kernels {
+        #[cfg(target_arch = "x86_64")]
+        avx2: bool,
+    }
+
+    impl Kernels {
+        pub(super) fn configured() -> Self {
+            static KERNELS: OnceLock<Kernels> = OnceLock::new();
+            *KERNELS.get_or_init(|| {
+                Self::select(std::env::var("MOTHERCORE_XMA_SIMD").ok().as_deref())
+            })
+        }
+
+        pub(super) fn select(_setting: Option<&str>) -> Self {
+            Self {
+                #[cfg(target_arch = "x86_64")]
+                avx2: _setting.map(str::trim) != Some("0") && is_x86_feature_detected!("avx2"),
+            }
+        }
+
+        pub(super) fn late_stages(self, plan: &Rotations, re: &mut [f64], im: &mut [f64]) {
+            #[cfg(target_arch = "x86_64")]
+            if self.avx2 {
+                // SAFETY: `select` checked `avx2` support before enabling this path.
+                return unsafe { fft_avx2(plan, re, im) };
+            }
+            plan.late_stages(re, im, super::butterfly_block);
+        }
+
+        pub(super) fn window_overlap(self, block: &mut [f32], window: &[f32]) {
+            #[cfg(target_arch = "x86_64")]
+            if self.avx2 {
+                // SAFETY: `select` checked `avx2` support before enabling this path.
+                return unsafe { window_avx2(block, window) };
+            }
+            super::window_overlap_scalar(block, window);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn fft_avx2(plan: &Rotations, re: &mut [f64], im: &mut [f64]) {
+        plan.late_stages(re, im, |ar, ai, br, bi, wr, wi| {
+            for (((((ar, ai), br), bi), wr), wi) in ar
+                .chunks_exact_mut(4)
+                .zip(ai.chunks_exact_mut(4))
+                .zip(br.chunks_exact_mut(4))
+                .zip(bi.chunks_exact_mut(4))
+                .zip(wr.chunks_exact(4))
+                .zip(wi.chunks_exact(4))
+            {
+                // SAFETY: each chunk holds 4 `f64` elements and the mutable
+                // halves are disjoint; unaligned loads/stores are valid.
+                unsafe {
+                    let a = _mm256_loadu_pd(ar.as_ptr());
+                    let b = _mm256_loadu_pd(ai.as_ptr());
+                    let c = _mm256_loadu_pd(br.as_ptr());
+                    let d = _mm256_loadu_pd(bi.as_ptr());
+                    let r = _mm256_loadu_pd(wr.as_ptr());
+                    let i = _mm256_loadu_pd(wi.as_ptr());
+                    // Separate mul + add/sub preserves bit-exact scalar IEEE-754 rounding.
+                    let tr = _mm256_sub_pd(_mm256_mul_pd(c, r), _mm256_mul_pd(d, i));
+                    let ti = _mm256_add_pd(_mm256_mul_pd(c, i), _mm256_mul_pd(d, r));
+                    _mm256_storeu_pd(br.as_mut_ptr(), _mm256_sub_pd(a, tr));
+                    _mm256_storeu_pd(bi.as_mut_ptr(), _mm256_sub_pd(b, ti));
+                    _mm256_storeu_pd(ar.as_mut_ptr(), _mm256_add_pd(a, tr));
+                    _mm256_storeu_pd(ai.as_mut_ptr(), _mm256_add_pd(b, ti));
+                }
+            }
+        });
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn window_avx2(block: &mut [f32], window: &[f32]) {
+        let half = block.len() / 2;
+        let (left, right) = block[..2 * half].split_at_mut(half);
+        let (wl, wr) = window[..2 * half].split_at(half);
+        let reverse = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
+        for (((l, r), wi), wj) in left
+            .chunks_exact_mut(8)
+            .zip(right.rchunks_exact_mut(8))
+            .zip(wl.chunks_exact(8))
+            .zip(wr.rchunks_exact(8))
+        {
+            // SAFETY: four full 8-float chunks, disjoint outputs, unaligned loads/stores.
+            unsafe {
+                let a = _mm256_loadu_ps(l.as_ptr());
+                let b = _mm256_permutevar8x32_ps(_mm256_loadu_ps(r.as_ptr()), reverse);
+                let i = _mm256_loadu_ps(wi.as_ptr());
+                let j = _mm256_permutevar8x32_ps(_mm256_loadu_ps(wj.as_ptr()), reverse);
+                // Preserve exact scalar f32 rounding before PCM conversion.
+                let lo = _mm256_sub_ps(_mm256_mul_ps(a, j), _mm256_mul_ps(b, i));
+                let hi = _mm256_add_ps(_mm256_mul_ps(a, i), _mm256_mul_ps(b, j));
+                _mm256_storeu_ps(l.as_mut_ptr(), lo);
+                _mm256_storeu_ps(r.as_mut_ptr(), _mm256_permutevar8x32_ps(hi, reverse));
+            }
+        }
+        if !half.is_multiple_of(8) {
+            let done = half / 8 * 8;
+            let middle = done..2 * half - done;
+            super::window_overlap_scalar(&mut block[middle.clone()], &window[middle]);
+        }
     }
 }
 
@@ -1653,6 +1777,10 @@ fn windows() -> &'static [Vec<f32>; 3] {
 /// FFmpeg's `vector_fmul_window` in place: the first half of `block` holds
 /// the previous block's tail, the second half the current block's head.
 fn window_overlap(block: &mut [f32], window: &[f32]) {
+    kernels::Kernels::configured().window_overlap(block, window);
+}
+
+fn window_overlap_scalar(block: &mut [f32], window: &[f32]) {
     let len = block.len() / 2;
     let (b0, b1) = block[..len * 2].split_at_mut(len);
     let (w0, w1) = window[..len * 2].split_at(len);
