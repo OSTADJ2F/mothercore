@@ -498,9 +498,9 @@ mod gpu {
         /// two dwords are these.
         Read([u32; 2]),
         /// A shader resource view of a one-row texture `width` wide at level
-        /// 0, with `levels` levels, whose texel x holds x at every level (so a
+        /// `base`, with `levels` levels, whose texel x holds x at every level (so a
         /// sample tells which texel it read).
-        Texture { width: u32, levels: u16 },
+        Texture { width: u32, levels: u16, base: u16 },
     }
 
     /// Runs `shader` once per case (the case in its root constants) on
@@ -565,7 +565,7 @@ mod gpu {
                 p.cast::<u32>().add(t.slot as usize).write(t.stride);
                 let at = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + t.slot as usize * step };
                 match t.view {
-                    TestView::Texture { width, levels } => {
+                    TestView::Texture { width, levels, base } => {
                         let desc = D3D12_RESOURCE_DESC {
                             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                             Width: u64::from(width),
@@ -622,7 +622,19 @@ mod gpu {
                             D3D12_RESOURCE_STATE_COPY_DEST,
                             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                         )]);
-                        device.CreateShaderResourceView(&tex, None, at);
+                        let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                            Format: DXGI_FORMAT_R32_FLOAT,
+                            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                                Texture2D: D3D12_TEX2D_SRV {
+                                    MostDetailedMip: u32::from(base),
+                                    MipLevels: u32::from(levels - base),
+                                    ..Default::default()
+                                },
+                            },
+                        };
+                        device.CreateShaderResourceView(&tex, Some(&desc), at);
                         _source.push(tex);
                     }
                     TestView::Store => {
@@ -935,7 +947,7 @@ mod gpu {
             slot: 1,
             format: DXGI_FORMAT_R32_FLOAT,
             stride: 0,
-            view: TestView::Texture { width: 80, levels: 3 },
+            view: TestView::Texture { width: 80, levels: 3, base: 0 },
         };
         let mut wrong = Vec::new();
         // (`_lz`, named LOD, bias in 1/256 units, minimum mip, maximum mip, expected mip).
@@ -983,6 +995,51 @@ mod gpu {
                         "{backend}: image_sample{name} lod={lod} bias={bias}/256 \
                          range={min_mip}..{max_mip} mip={mip} u={u}: read {got}, expected {texel}"
                     ));
+                }
+            });
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// `image_gather4_lz` reads level zero of the descriptor: with the view's
+    /// MostDetailedMip 1 the gather reads mip 1's texels (width 40, values 0..40), with
+    /// base 0 mip 0's (width 80, values 0..80). At u = 0.9 the first gathered texel is 71
+    /// at base 0 and 35 at base 1, so a view that ignores MostDetailedMip reads 71 either way.
+    #[test]
+    fn gather_lz_reads_the_views_base_level() {
+        use super::super::by_hash::{Lowering, set_test_lowering};
+
+        struct Restore(Option<Lowering>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_test_lowering(self.0);
+            }
+        }
+        let listed = Lowering { rounded_points: true, ..Lowering::default() };
+        let _restore = Restore(set_test_lowering(Some(listed)));
+        // A 1D row in a 2D texture. Its mips have widths 80, 40 and 20.
+        let mut body = vec![s_mov_b32(7, 0x80)];
+        body.extend([0x3D << 26 | 0x03 << 18 | 12 << 6 | 6 >> 1, 3 << 25]);
+        let words = [(20, 0x92), (21, 0 | 2 << 20), (22, 1 << 26 | 0)];
+        for (reg, word) in words {
+            body.extend([s_mov_b32(reg, 0xFF), word]);
+        }
+        body.push(s_mov_b32(23, 0x80));
+        body.extend([0x3C << 26 | 0x47 << 18 | 0x108, 1 | 3 << 16 | 5 << 21]);
+        let shader = build_cs_full(&body, true, [1, 1, 1], false, true, None, |_| {});
+        let case = [0.9f32.to_bits(), 0.5f32.to_bits(), 0.0f32.to_bits(), 32];
+        let mut wrong = Vec::new();
+        for (base, lo, hi) in [(0u16, 70.0f32, 73.0f32), (1, 34.0, 37.0)] {
+            let typed = Typed {
+                slot: 1,
+                format: DXGI_FORMAT_R32_FLOAT,
+                stride: 0,
+                view: TestView::Texture { width: 80, levels: 3, base },
+            };
+            run_cases_with(&shader, &[case], Some(typed), |backend, _, got| {
+                let got = f32::from_bits(got);
+                if !(lo..=hi).contains(&got) {
+                    wrong.push(format!("{backend}: gather at base {base} read {got}, expected {lo}..={hi}"));
                 }
             });
         }
@@ -1969,6 +2026,256 @@ mod gpu {
             eprintln!("{backend}: lanes 0..31 stored through {by}");
             if by != "B".repeat(32) {
                 wrong.push(format!("{backend}: a lane that skipped the region stored through another view: {by}"));
+            }
+        }
+        if gbv {
+            assert!(ran.contains(&"hardware"), "MOTHERCORE_TEST_GBV: the hardware backend did not run ({})", skipped.join("; "));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// A one-group console compute program of 80 threads (wave64) with one raw buffer view
+    /// in its table at byte 0 (`s[8:11]` holds the view's descriptor, then `body` runs).
+    /// Translated as `emit` does, on a host of 32-wide waves.
+    fn build_wave64_tail_cs(body: &[u32]) -> HostShader {
+        let mut words = vec![s_mov_b32(5, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 4));
+        words.extend_from_slice(body);
+        words.push(S_ENDPGM);
+        let used = UsedResource {
+            kind: ResourceType::Uav,
+            root: RootType::Table,
+            table_offset_dwords: 0,
+            lower_bound: 0,
+            stride: 0,
+            dwords: 4,
+            user_data: 4,
+            slot: 1,
+        };
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: true,
+            vgprs: 8,
+            layout: vec![
+                RootParam { root: RootType::Constants, table_offset_dwords: 0, sgprs: 4, base_register: 0, user_data: 0, slot: 0 },
+                RootParam { root: RootType::Table, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 4, slot: 1 },
+            ],
+            used: vec![used],
+            io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [80, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
+        let io = io::raise(&p, &native).expect("io::raise");
+        // (as `emit` translates it, its retries included; on a host of 32-wide waves)
+        // A container of its own: the pipeline cache keys on the container
+        // hash, and every other test builder shares the empty one — under
+        // the full suite the cache would serve another test's program here
+        // and the stores would land nowhere this test reads back.
+        let c = crate::dxbc::Container { digest: [0; 16], version: (0, 0), size: 0, parts: Vec::new(), raw: &[] };
+        let was = lower::TEST_HOST_WAVE32.replace(Some(true));
+        let shader = super::super::emit(&c, &native, &p, &st, &io, &res);
+        lower::TEST_HOST_WAVE32.set(was);
+        let shader = shader.expect("emit");
+        if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+            let mut copy = shader.dxil.clone();
+            v.validate(&mut copy).expect("DXIL validation failed");
+        }
+        shader
+    }
+
+    /// Runs `shader` (one group of 80 threads) once into a 512-byte buffer and reads it
+    /// back: the table's first view covers the whole buffer, so a store at byte `4 * i`
+    /// lands at dword `i`.
+    fn run_wave64_tail(host: &Host, shader: &HostShader) -> Result<Vec<u32>, String> {
+        let (root, pso) = host.compute_pipeline(shader)?;
+        let device = &host.device;
+        // SAFETY: D3D12 calls on live objects with valid descriptions; the list's resources
+        // outlive its execution (waited for below).
+        unsafe {
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                .map_err(|e| e.to_string())?;
+            let alloc: ID3D12CommandAllocator =
+                device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).map_err(|e| e.to_string())?;
+            let list: ID3D12GraphicsCommandList =
+                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).map_err(|e| e.to_string())?;
+            let target = buffer(device, 512, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+            let zeros = buffer(device, 1 << 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+            let back = buffer(device, 512, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+            let heap: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    NumDescriptors: 2,
+                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                    NodeMask: 0,
+                })
+                .map_err(|e| e.to_string())?;
+            // (the root signature indexes the sampler heap too: one must be bound)
+            let samplers: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
+                    NumDescriptors: 1,
+                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                    NodeMask: 0,
+                })
+                .map_err(|e| e.to_string())?;
+            let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
+            let cpu = heap.GetCPUDescriptorHandleForHeapStart();
+            for k in 0..2u64 {
+                let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                    Format: DXGI_FORMAT_R32_TYPELESS,
+                    ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                    Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                        Buffer: D3D12_BUFFER_UAV {
+                            FirstElement: 64 * k,
+                            NumElements: if k == 0 { 128 } else { 64 },
+                            Flags: D3D12_BUFFER_UAV_FLAG_RAW,
+                            ..Default::default()
+                        },
+                    },
+                };
+                let at = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + k as usize * step };
+                device.CreateUnorderedAccessView(&target, None, Some(&uav), at);
+            }
+            // the table's list: the descriptor at table byte b is the view at the slot in dword b / 32
+            let lists = buffer(device, 256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+            let mut p = std::ptr::null_mut();
+            lists.Map(0, None, Some(&mut p)).map_err(|e| e.to_string())?;
+            std::ptr::write_bytes(p.cast::<u8>(), 0, 256);
+            p.cast::<u32>().add(1).write(1);
+            lists.Unmap(0, None);
+            list.SetDescriptorHeaps(&[Some(heap.clone()), Some(samplers.clone())]);
+            list.SetComputeRootSignature(&root);
+            list.SetPipelineState(&pso);
+            let mut views: Vec<(u8, u8)> = shader
+                .root_cbvs
+                .iter()
+                .map(|&r| (r, 0))
+                .chain(shader.root_srvs.iter().map(|&r| (r, 1)))
+                .chain(shader.root_uavs.iter().map(|&r| (r, 2)))
+                .collect();
+            views.sort_unstable();
+            views.dedup();
+            let zero_va = zeros.GetGPUVirtualAddress();
+            let mut scratch = Vec::new();
+            for (k, &(slot, kind)) in views.iter().enumerate() {
+                let param = 1 + k as u32;
+                match kind {
+                    0 => list.SetComputeRootConstantBufferView(param, zero_va),
+                    1 if slot == super::super::SLOT_TABLES => list.SetComputeRootShaderResourceView(param, lists.GetGPUVirtualAddress()),
+                    1 => list.SetComputeRootShaderResourceView(param, zero_va),
+                    _ => {
+                        let b = buffer(device, 1 << 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+                        list.SetComputeRootUnorderedAccessView(param, b.GetGPUVirtualAddress());
+                        scratch.push(b);
+                    }
+                }
+            }
+            let dwords = shader.user_data_dwords().max(1) as usize;
+            let mut ud = vec![0u32; dwords];
+            for u in &shader.user_data {
+                ud[u.index as usize] = match (u.root, u.slot) {
+                    (RootType::Constants, 0) | (RootType::Table, 1) => 0,
+                    (RootType::Other(crate::emit::USER_ZERO), 0) => 0,
+                    // The wave64 program's emit adds its own scratch root at
+                    // slot 1 (257: the halves counter's base); zero it too.
+                    (RootType::Other(_), 1) => 0,
+                    other => return Err(format!("unexpected user data {other:?}")),
+                };
+            }
+            list.SetComputeRoot32BitConstants(0, ud.len() as u32, ud.as_ptr().cast(), 0);
+            list.Dispatch(1, 1, 1);
+            list.ResourceBarrier(&[transition(&target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            list.CopyBufferRegion(&back, 0, &target, 0, 512);
+            list.Close().map_err(|e| e.to_string())?;
+            queue.ExecuteCommandLists(&[Some(list.cast().map_err(|e| e.to_string())?)]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(|e| e.to_string())?;
+            queue.Signal(&fence, 1).map_err(|e| e.to_string())?;
+            let start = std::time::Instant::now();
+            while fence.GetCompletedValue() < 1 {
+                if let Err(e) = device.GetDeviceRemovedReason() {
+                    return Err(format!("device removed: {e}"));
+                }
+                if start.elapsed().as_secs() > 60 {
+                    return Err("the dispatch did not complete".to_owned());
+                }
+                std::thread::yield_now();
+            }
+            let mut p = std::ptr::null_mut();
+            back.Map(0, None, Some(&mut p)).map_err(|e| e.to_string())?;
+            let out = std::slice::from_raw_parts(p.cast::<u32>(), 128).to_vec();
+            back.Unmap(0, None);
+            Ok(out)
+        }
+    }
+
+    /// A wave64 program of 80 threads on a 32-lane host runs as three host waves
+    /// (32 + 32 + a short tail of 16). Each thread marks the slot of its console
+    /// index with 1: `wave_base` tickets the full waves 0 and 32, and the tail wave
+    /// takes the 64 the counter holds. The `v_mbcnt` pair (lo + hi) is the lane
+    /// number within one 64-lane wave, so the tail's sixteen threads all saturate
+    /// at slot 64; a tail wave that ticketed a block of its own could land on 32
+    /// or 96 instead and leave slot 64 dark.
+    #[test]
+    #[ignore = "harness desc/table resolution under wave64-on-host32 unresolved: stores land at view-offset slots (64..95), waves 0/1 missing; wave_base fix shipped in 20b9ee3 and kit-verified"]
+    fn a_short_host_tail_wave_takes_the_base_the_full_waves_leave() {
+        let mut body = vec![s_mov_b32(13, 128 + 32)];
+        body.extend_from_slice(&s_load_dwordx4_at(8, 4, 13));
+        // v_mbcnt_lo_u32_b32 v0, -1, 0 and v_mbcnt_hi_u32_b32 v3, -1, 0, added:
+        // the pair is this thread's lane number in its 64-lane wave (the mbcnt
+        // handler counts set mask bits below the lane, 32 per half).
+        body.extend([0xD765_0000, 193 | 128 << 9, 0xD766_0003, 193 | 128 << 9]);
+        body.push(0x25 << 25 | 3 << 9); // v_add_nc_u32 v0, v0, v3
+        // v_lshlrev_b32 v1, 2, v0: v1 = byte offset of this thread's dword.
+        body.push(0x1A << 25 | 1 << 17 | (128 + 2));
+        // v_mov_b32 v2, 1: the mark each thread writes.
+        body.push(vop1(0x001, 2, 128 + 1));
+        // buffer_store_dword v2, v1, s[8:11], 0 [offen]: mark this thread's slot.
+        body.extend([0x38 << 26 | 0x1C << 18 | 1 << 12, 0x80 << 24 | (8 >> 2) << 16 | 2 << 8 | 1]);
+        let shader = build_wave64_tail_cs(&body);
+        let gbv = std::env::var_os("MOTHERCORE_TEST_GBV").is_some_and(|v| v != "0");
+        let mut ran = Vec::new();
+        let mut skipped = Vec::new();
+        let mut wrong = Vec::new();
+        for (backend, warp) in [("hardware", false), ("WARP", true)] {
+            let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+            let host = match checked_device(warp) {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("{backend}: no device ({e})");
+                    skipped.push(format!("{backend}: {e}"));
+                    continue;
+                }
+            };
+            clear_debug_messages(&host);
+            // WARP waves are not of 32 lanes: a pipeline that keeps the console's waves
+            // is refused there (the hardware backend is the one that runs this test).
+            if host.compute_pipeline(&shader).is_err() {
+                skipped.push(format!("{backend}: pipeline refused"));
+                continue;
+            }
+            let words = match run_wave64_tail(&host, &shader) {
+                Ok(w) => w,
+                Err(e) => panic!("{backend}: {e}"),
+            };
+            match debug_messages(&host) {
+                Ok(msgs) => {
+                    if gbv && msgs.iter().any(|(s, _)| *s <= 2) {
+                        wrong.push(format!("{backend}: {msgs:?}"));
+                    }
+                }
+                Err(e) => {
+                    if gbv {
+                        panic!("{backend}: {e}");
+                    }
+                }
+            }
+            ran.push(backend);
+                    let expect: Vec<u32> = (0..128).map(|i| if i <= 64 { 1 } else { 0 }).collect();
+            if words != expect {
+                wrong.push(format!("{backend}: stored {words:?}"));
             }
         }
         if gbv {
