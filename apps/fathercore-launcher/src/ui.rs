@@ -58,7 +58,8 @@ const PAGES: [(&str, &str, char); 5] = [
     ("logs", "tab_display", '\u{E7F4}'),
 ];
 
-/// The system fonts the launcher draws with (Segoe UI, Bahnschrift, Segoe's icons), egui's own
+/// The system fonts the launcher draws with (Segoe UI Variable, then Segoe UI, then Inter
+/// where installed, Bahnschrift for the condensed faces, Segoe's icons), egui's own
 /// where one is missing; with `cjk`, Windows' Chinese fonts (Microsoft YaHei, JhengHei) behind
 /// them, for the Chinese texts (Segoe UI has no Han characters). Loaded only then: 20 MB and more.
 pub fn fonts(ctx: &egui::Context, cjk: bool) {
@@ -73,7 +74,9 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
         }
         false
     };
+    let var = load("segoe-var", &["SegUIVar.ttf", "segoeui-var.ttf", "seguivar.ttf"]);
     let ui = load("segoe", &["segoeui.ttf"]);
+    let inter = load("inter", &["Inter-Regular.otf", "Inter-Regular.ttf", "InterDisplay-Regular.otf"]);
     let semi = load("segoe-semibold", &["seguisb.ttf"]);
     let bahn = load("bahnschrift", &["bahnschrift.ttf"]);
     let icons = load("icons", &["SegoeIcons.ttf", "segmdl2.ttf"]);
@@ -86,10 +89,11 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
         }
     }
     let with = |first: &[&str]| -> Vec<String> { first.iter().map(|s| (*s).to_owned()).chain(fallback.iter().cloned()).collect() };
-    if ui {
-        defs.families.insert(FontFamily::Proportional, with(&["segoe"]));
+    let chain: Vec<&str> = [var.then_some("segoe-var"), ui.then_some("segoe"), inter.then_some("inter")].into_iter().flatten().collect();
+    if !chain.is_empty() {
+        defs.families.insert(FontFamily::Proportional, with(&chain));
     }
-    let semibold = if semi { with(&["segoe-semibold", "segoe"]) } else { with(&["segoe"]) };
+    let semibold = if semi { with(&["segoe-semibold", "segoe"]) } else { with(&chain) };
     defs.families.insert(FontFamily::Name("semibold".into()), semibold.clone());
     defs.families.insert(FontFamily::Name("cond".into()), if bahn { with(&["bahnschrift"]) } else { semibold.clone() });
     defs.families.insert(FontFamily::Name("head".into()), if bahn { with(&["bahnschrift"]) } else { semibold });
@@ -117,16 +121,16 @@ struct Palette {
 fn palette(theme: &str) -> Palette {
     if theme == "dora" {
         Palette {
-            page: Color32::from_rgb(24, 23, 32),
-            card: Color32::from_rgb(29, 28, 39),
-            field: Color32::from_rgb(36, 35, 48),
-            field_hover: Color32::from_rgb(45, 44, 60),
-            field_down: Color32::from_rgb(29, 28, 39),
-            field_line: Color32::from_rgb(62, 59, 82),
-            card_line: Color32::from_rgb(52, 50, 68),
-            text: Color32::from_rgb(233, 231, 242),
+            page: Color32::from_rgb(14, 14, 18),
+            card: Color32::from_rgb(22, 22, 29),
+            field: Color32::from_rgb(30, 30, 40),
+            field_hover: Color32::from_rgb(38, 38, 48),
+            field_down: Color32::from_rgb(22, 22, 29),
+            field_line: Color32::from_rgb(42, 42, 54),
+            card_line: Color32::from_rgb(42, 42, 54),
+            text: Color32::from_rgb(242, 243, 247),
             accent: Color32::from_rgb(232, 69, 124),
-            focus: Color32::from_rgb(167, 152, 255),
+            focus: Color32::from_rgb(232, 69, 124),
         }
     } else {
         Palette {
@@ -173,7 +177,7 @@ pub fn style(ctx: &egui::Context, theme: &str) {
         v.widgets.open.bg_stroke = Stroke::new(1.0, p.focus);
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.card_line);
         s.spacing.item_spacing = vec2(8.0, 4.0);
-        s.spacing.button_padding = vec2(12.0, 6.0);
+        s.spacing.button_padding = vec2(16.0, 7.0);
         s.spacing.interact_size = vec2(40.0, 32.0);
         s.text_styles.insert(egui::TextStyle::Body, body());
         s.text_styles.insert(egui::TextStyle::Button, body());
@@ -679,12 +683,12 @@ impl App {
             // As tall as the buttons (a layout of its own would take the height left).
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
                 if let Some(no) = no_label
-                    && button(ui, no, false, 96.0, 32.0).clicked()
+                    && button(ui, no, false, 112.0, 34.0).clicked()
                 {
                     answer = Some(false);
                 }
                 ui.add_space(8.0);
-                if button(ui, yes_label, true, 96.0, 32.0).clicked() {
+                if button(ui, yes_label, true, 112.0, 34.0).clicked() {
                     answer = Some(true);
                 }
             });
@@ -1701,7 +1705,8 @@ fn paint_text(ui: &egui::Ui, pos: egui::Pos2, anchor: Align2, s: &str, font: Fon
     ui.painter().text(pos, anchor, s, font, color)
 }
 
-/// A section heading (upper case, electric cyan accent, with subtle horizontal rule).
+/// A section heading (upper case, secondary text colour, with subtle horizontal rule;
+/// the accent is kept for the active tab, primary buttons and status indicators only).
 fn head(ui: &mut egui::Ui, s: &str, first: bool) {
     if !first {
         ui.add_space(14.0);
@@ -1709,10 +1714,10 @@ fn head(ui: &mut egui::Ui, s: &str, first: bool) {
     ui.add_space(4.0);
     let text = s.to_uppercase();
     let font = cond(11.5);
-    let tw = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), c::cyan()).size().x);
+    let tw = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), c::sub()).size().x);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(120.0), 20.0), Sense::hover());
     let p = ui.painter();
-    p.text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, text, font, c::cyan());
+    p.text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, text, font, c::sub());
     let line_x = rect.left() + tw + 12.0;
     if line_x < rect.right() {
         p.hline(line_x..=rect.right(), rect.center().y, Stroke::new(1.0, c::line()));
@@ -1848,15 +1853,22 @@ fn picker(ui: &mut egui::Ui, id: &str, values: &[String], labels: &[String], cur
     false
 }
 
-/// A button: the accent's (`primary`) or the fields' colours.
+/// A button: the accent's (`primary`) or the fields' colours. Both at a standard
+/// 13-14px semibold size; the primary stands out by its solid accent fill, a crisp
+/// 1px inner highlight and generous horizontal padding, not by giant text.
 fn button(ui: &mut egui::Ui, s: &str, primary: bool, min_width: f32, height: f32) -> egui::Response {
     let enabled = ui.is_enabled();
     let (fill, stroke, color) = if primary {
-        (if enabled { c::accent() } else { c::off() }, Stroke::NONE, if enabled { c::white() } else { c::dim() })
+        (
+            if enabled { c::accent() } else { c::off() },
+            Stroke::new(1.0, Color32::from_white_alpha(70)),
+            if enabled { Color32::WHITE } else { c::dim() },
+        )
     } else {
         (if enabled { c::field() } else { c::field_off() }, Stroke::new(1.0, c::field_line()), if enabled { c::text() } else { c::dim() })
     };
-    let b = egui::Button::new(RichText::new(s).color(color).font(if primary { cond(17.0) } else { body() }))
+    let font = FontId::new(pt(10.5), FontFamily::Name("semibold".into()));
+    let b = egui::Button::new(RichText::new(s).color(color).font(font))
         .fill(fill)
         .stroke(stroke)
         .corner_radius(CornerRadius::same(if primary { 6 } else { 5 }))
@@ -2023,112 +2035,81 @@ impl App {
     }
 
     /// Dora's top bar: the mark and wordmark, the divider, the five tabs, then the
-    /// version and the language picker on the right.
-    fn topbar(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.max_rect();
-        let cy = rect.center().y;
-        let mark = Rect::from_min_size(pos2(rect.left() + 18.0, cy - 18.0), vec2(36.0, 36.0));
-        ui.painter().rect_filled(mark, CornerRadius::same(8), c::accent());
-        paint_text(ui, mark.center(), Align2::CENTER_CENTER, "F", head_font(20.0), c::white());
-        let mark_r = ui.interact(mark, ui.id().with("fc_mark"), egui::Sense::click());
-        if mark_r.clicked() {
-            if self.setup.is_some() {
-                self.fix_setup();
-            } else {
-                self.page = 0;
-            }
-        }
-        mark_r.on_hover_text(match self.setup {
-            Some(m) => self.missing_text(m),
-            None => self.t("ready").to_owned(),
-        });
-        paint_text(
-            ui,
-            pos2(rect.left() + 62.0, cy),
-            Align2::LEFT_CENTER,
-            "Fathercore",
-            FontId::new(16.0, FontFamily::Name("semibold".into())),
-            c::text(),
-        );
-        ui.painter().vline(rect.left() + 160.0, rect.y_range(), Stroke::new(1.0, c::line()));
-        let tabs: [(&str, f32); 5] = [
-            ("Library", 100.0),
-            ("Settings", 112.0),
-            ("Mods", 108.0),
-            ("PC Setup", 88.0),
-            ("Logs", 84.0),
-        ];
-        let mut x = rect.left() + 176.0;
-        for (n, (label, w)) in tabs.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
-            let active = self.page == n;
-            let resp = ui.interact(r, ui.id().with(("fc_tab", n)), egui::Sense::click());
-            if !active && resp.hovered() {
-                ui.painter().rect_filled(r, CornerRadius::ZERO, c::nav_hover());
-            }
-            paint_text(
-                ui,
-                r.center(),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::new(14.0, FontFamily::Name("semibold".into())),
-                if active { c::text() } else { c::sub() },
-            );
-            if active {
-                let u = Rect::from_min_size(pos2(r.left() + 10.0, r.bottom() - 2.0), vec2(r.width() - 20.0, 2.0));
-                ui.painter().rect_filled(u, CornerRadius::ZERO, c::accent());
-            }
-            if resp.clicked() {
-                self.page = n;
-            }
-            x += w + 4.0;
-        }
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c::line()));
-        let ver_text = match &self.check {
-            Check::New(r) => (
-                format!("v{} · {}", self.root.version, fmt(self.t("upd_banner"), &[&r.version_text()])),
-                c::accent(),
-            ),
-            _ => (format!("v{}", self.root.version), c::dim()),
-        };
-        paint_text(
-            ui,
-            pos2(rect.right() - 20.0 - 118.0 - 16.0, cy),
-            Align2::RIGHT_CENTER,
-            &ver_text.0,
-            small(),
-            ver_text.1,
-        );
-        let mut lang_value = self.lang.code().to_owned();
-        let langs: Vec<String> = Lang::ALL.iter().map(|l| l.code().to_owned()).collect();
-        let names: Vec<String> = Lang::ALL.iter().map(|l| l.name().to_owned()).collect();
-        let lang_rect = Rect::from_min_size(pos2(rect.right() - 20.0 - 118.0, cy - 13.0), vec2(118.0, 26.0));
-        let mut changed = false;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(lang_rect), |ui| {
-            changed = picker(ui, "ui_language", &langs, &names, &mut lang_value, 114.0);
-        })
-        .response
-        .on_hover_text(self.t("lang_tip"));
-        if changed {
-            self.s.set("ui_language", &lang_value);
-            self.lang = App::lang_of(&lang_value);
-            if matches!(self.lang, Lang::ZhCn | Lang::ZhTw) {
-                fonts(ui.ctx(), true);
-            }
-            self.lang_arg = None;
-        }
-    }
 
-    /// Dora's left sidebar, as the build list: the selected game, its console
-    /// profile, the change-game button and the shader-cache numbers.
+
+    /// The left sidebar: the one game (folder path, readiness), its console and bench
+    /// profiles, the find-game auto-detect, and the shader-cache numbers. Fathercore is
+    /// for Mothercore alone, so there is no game list here: the single game folder is
+    /// picked in Library (or found by the scan), never added to a library.
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        let dir = self.s.get("game_dir");
+        let dir = self.s.get("game_dir").to_owned();
         let name = if dir.is_empty() {
             "No game selected".to_owned()
         } else {
             paths::GAME_EXE.to_owned()
         };
+        // Header: the exact Mothercore emblem (same asset and rail rendering as
+        // mothercore-launcher) beside the Fathercore wordmark and version badge.
         ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            let (mark_rect, mark_resp) = ui.allocate_exact_size(vec2(36.0, 36.0), egui::Sense::click());
+            match &self.textures {
+                Some(tex) => crate::theme_fx::paint_rail_logo(ui, &tex.logo, mark_rect.center(), 36.0, self.setup.is_none()),
+                None => {
+                    ui.painter().rect_filled(mark_rect, CornerRadius::same(8), c::accent());
+                    paint_text(ui, mark_rect.center(), Align2::CENTER_CENTER, "F", head_font(20.0), c::white());
+                }
+            }
+            if mark_resp.clicked() {
+                if self.setup.is_some() {
+                    self.fix_setup();
+                } else {
+                    self.page = 0;
+                }
+            }
+            mark_resp.on_hover_text(match self.setup {
+                Some(m) => self.missing_text(m),
+                None => self.t("ready").to_owned(),
+            });
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Fathercore").font(FontId::new(16.0, FontFamily::Name("semibold".into()))).color(c::text()));
+                ui.label(RichText::new(format!("v{}", self.root.version)).font(small()).color(c::dim()));
+            });
+        });
+        ui.add_space(18.0);
+        // Primary navigation: a vertical stack (Ctrl+1-5 and PageUp/PageDown still cycle).
+        for (n, label) in ["Library", "Settings", "Mods", "PC Setup", "Logs"].iter().enumerate() {
+            let active = self.page == n;
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                let (r, resp) = ui.allocate_exact_size(vec2(236.0, 40.0), egui::Sense::click());
+                if active {
+                    ui.painter().rect_filled(r, CornerRadius::same(6), c::nav_sel());
+                    let bar = Rect::from_min_size(pos2(r.left(), r.top() + 8.0), vec2(3.0, r.height() - 16.0));
+                    ui.painter().rect_filled(bar, CornerRadius::same(1), c::accent());
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(r, CornerRadius::same(6), c::nav_hover());
+                }
+                let col = if active { c::text() } else { c::sub() };
+                let glyph = PAGES[n].2.to_string();
+                paint_text(ui, pos2(r.left() + 16.0, r.center().y), Align2::CENTER_CENTER, &glyph, icon(13.5), col);
+                paint_text(
+                    ui,
+                    pos2(r.left() + 42.0, r.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::new(14.0, FontFamily::Name("semibold".into())),
+                    col,
+                );
+                if resp.clicked() {
+                    self.page = n;
+                }
+            });
+            ui.add_space(2.0);
+        }
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             egui::Frame::new()
@@ -2191,15 +2172,6 @@ impl App {
             });
             self.folder_rx = Some((rx, "game_dir"));
         }
-        if button(ui, "+  Select game", false, 232.0, 34.0).clicked() && self.folder_rx.is_none() {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let start = self.s.get("game_dir").to_owned();
-                let title = self.t("browse_desc").to_owned();
-                std::thread::spawn(move || {
-                    let _ = tx.send(paths::pick_folder(&title, &start, false));
-                });
-                self.folder_rx = Some((rx, "game_dir"));
-            }
         });
         ui.add_space(14.0);
         ui.horizontal(|ui| {
@@ -2215,6 +2187,30 @@ impl App {
                     ui.label(RichText::new(format!("{} pipelines", self.cache_files)).font(body()).color(c::text()));
                     ui.label(RichText::new(format!("{} MB on disk", self.cache_mb.unwrap_or(0))).font(desc()).color(c::sub()));
                 });
+        });
+        // The language picker, moved down from the old top bar.
+        ui.add_space(10.0);
+        let mut lang_value = self.lang.code().to_owned();
+        let langs: Vec<String> = Lang::ALL.iter().map(|l| l.code().to_owned()).collect();
+        let names: Vec<String> = Lang::ALL.iter().map(|l| l.name().to_owned()).collect();
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            let start = ui.cursor().min;
+            let lang_rect = Rect::from_min_size(start, vec2(200.0, 26.0));
+            let mut changed = false;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(lang_rect), |ui| {
+                changed = picker(ui, "ui_language", &langs, &names, &mut lang_value, 196.0);
+            })
+            .response
+            .on_hover_text(self.t("lang_tip"));
+            if changed {
+                self.s.set("ui_language", &lang_value);
+                self.lang = App::lang_of(&lang_value);
+                if matches!(self.lang, Lang::ZhCn | Lang::ZhTw) {
+                    fonts(ui.ctx(), true);
+                }
+                self.lang_arg = None;
+            }
         });
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
             ui.label(RichText::new(format!("v{}", self.root.version)).font(small()).color(c::dim()));
@@ -3996,7 +3992,6 @@ impl eframe::App for App {
             self.refresh_cache_stats();
             self.cache_at = Some(std::time::Instant::now());
         }
-        egui::Panel::top("topbar").exact_size(56.0).resizable(false).frame(egui::Frame::new().fill(c::side())).show(ui, |ui| self.topbar(ui));
         egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(c::side())).show(ui, |ui| self.sidebar(ui));
         egui::Panel::bottom("footer").exact_size(56.0).resizable(false).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.footer(ui, &ctx, 0.0));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c::page())).show(ui, |ui| {
