@@ -1905,6 +1905,40 @@ fn banner(ui: &mut egui::Ui, s: &str, warn: bool) {
     ui.add_space(4.0);
 }
 
+/// A sidebar block: 10 in from the sidebar's left and as wide as its navigation rows, laid out
+/// top down. A frame shown straight in a row lays its texts side by side, past the sidebar's edge.
+fn column(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - 14.0).max(120.0));
+            add(ui);
+        });
+    });
+}
+
+/// `s` with its end kept and a leading ellipsis where it was cut, to fit `max_w` in `font`:
+/// a game path ends in the game's name, which `fit_text` would cut off.
+fn tail_text(ui: &egui::Ui, s: &str, font: &FontId, max_w: f32) -> String {
+    let width = |t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE).size().x);
+    if width(s) <= max_w {
+        return s.to_owned();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let tail = |kept: usize| format!("…{}", chars[chars.len() - kept..].iter().collect::<String>());
+    // The longest tail that fits, found by halving what is left to look at.
+    let (mut fits, mut over) = (1, chars.len());
+    while fits < over {
+        let mid = (fits + over).div_ceil(2);
+        if width(&tail(mid)) <= max_w {
+            fits = mid;
+        } else {
+            over = mid - 1;
+        }
+    }
+    tail(fits)
+}
+
 impl App {
     fn toggle_card(&mut self, ui: &mut egui::Ui, key: &str, title: &str, note: &str, enabled: bool) {
         let (on, off) = (self.t("on"), self.t("off"));
@@ -2041,7 +2075,21 @@ impl App {
     /// profiles, the find-game auto-detect, and the shader-cache numbers. Fathercore is
     /// for Mothercore alone, so there is no game list here: the single game folder is
     /// picked in Library (or found by the scan), never added to a library.
+    ///
+    /// The blocks stack taller than the sidebar is in the least window, so they scroll above a
+    /// strip kept for the version.
     fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        let body = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 20.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            egui::ScrollArea::vertical().id_salt("sidebar").auto_shrink([false, false]).show(ui, |ui| self.sidebar_body(ui));
+        });
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            ui.label(RichText::new(format!("v{}", self.root.version)).font(small()).color(c::dim()));
+        });
+    }
+
+    fn sidebar_body(&mut self, ui: &mut egui::Ui) {
         let dir = self.s.get("game_dir").to_owned();
         let name = if dir.is_empty() {
             "No game selected".to_owned()
@@ -2110,82 +2158,92 @@ impl App {
             ui.add_space(2.0);
         }
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
+        // The blocks below are each as wide as the navigation rows and laid out top down, so
+        // nothing in them runs past the sidebar's edge.
+        column(ui, |ui| {
             egui::Frame::new()
                 .fill(c::nav_sel())
                 .stroke(Stroke::new(1.0, c::line()))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(egui::Margin::symmetric(12, 10))
                 .show(ui, |ui| {
-                    ui.set_min_width(206.0);
-                    ui.label(RichText::new(name).font(body()).color(c::text()).strong());
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(name).font(body()).color(c::text()).strong()).wrap());
+                    // The path ends in the game's name, so its end is kept and the whole of it
+                    // waits under the pointer.
                     let sub = if dir.is_empty() {
                         "Pick the game folder to begin".to_owned()
                     } else {
-                        dir.to_owned()
+                        tail_text(ui, &dir, &desc(), ui.available_width())
                     };
-                    ui.label(RichText::new(sub).font(desc()).color(c::sub()));
-                    ui.add_space(4.0);
+                    let shown = ui.add(egui::Label::new(RichText::new(sub).font(desc()).color(c::sub())).truncate());
+                    if !dir.is_empty() {
+                        shown.on_hover_text(dir.as_str());
+                    }
                     match self.setup {
                         Some(m) => {
-                            ui.label(RichText::new(self.missing_text(m)).font(small()).color(c::accent()));
+                            ui.add(egui::Label::new(RichText::new(self.missing_text(m)).font(small()).color(c::accent())).wrap());
                         }
                         None => {
-                            ui.label(RichText::new(self.t("ready")).font(small()).color(c::good()));
+                            ui.add(egui::Label::new(RichText::new(self.t("ready")).font(small()).color(c::good())).wrap());
                         }
                     }
                 });
         });
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
+        // The two consoles split the row between them.
+        column(ui, |ui| {
+            let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
             let series = self.s.get("console").to_owned();
-            if chip(ui, "Series S", series == "series-s", 112.0, 32.0).clicked() {
-                self.s.set("console", "series-s");
-            }
-            if chip(ui, "Series X", series == "series-x", 112.0, 32.0).clicked() {
-                self.s.set("console", "series-x");
-            }
+            ui.horizontal(|ui| {
+                if chip(ui, "Series S", series == "series-s", w, 32.0).clicked() {
+                    self.s.set("console", "series-s");
+                }
+                if chip(ui, "Series X", series == "series-x", w, 32.0).clicked() {
+                    self.s.set("console", "series-x");
+                }
+            });
         });
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            ui.add_space(6.0);
-        ui.label(RichText::new("Bench profile").font(small()).color(c::dim()));
-        let bench = self.s.get("bench_mode").to_owned();
-        ui.horizontal(|ui| {
-            if chip(ui, "Off", bench == "off", 72.0, 30.0).clicked() {
-                self.s.set("bench_mode", "off");
-            }
-            if chip(ui, "Series S", bench == "series-s", 72.0, 30.0).clicked() {
-                self.s.set("bench_mode", "series-s");
-            }
-            if chip(ui, "Series X", bench == "series-x", 72.0, 30.0).clicked() {
-                self.s.set("bench_mode", "series-x");
-            }
-        });
-        if button(ui, "Find game", false, 232.0, 34.0).clicked() && self.folder_rx.is_none() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(crate::paths::find_game());
+        // The bench profile's name above its three chips, which split the row between them;
+        // the find-game button takes the row whole.
+        column(ui, |ui| {
+            ui.label(RichText::new("Bench profile").font(small()).color(c::dim()));
+            let room = ui.available_width();
+            let gap = ui.spacing().item_spacing.x;
+            let w = (room - 2.0 * gap) / 3.0;
+            let bench = self.s.get("bench_mode").to_owned();
+            ui.horizontal(|ui| {
+                if chip(ui, "Off", bench == "off", w, 30.0).clicked() {
+                    self.s.set("bench_mode", "off");
+                }
+                if chip(ui, "Series S", bench == "series-s", w, 30.0).clicked() {
+                    self.s.set("bench_mode", "series-s");
+                }
+                if chip(ui, "Series X", bench == "series-x", w, 30.0).clicked() {
+                    self.s.set("bench_mode", "series-x");
+                }
             });
-            self.folder_rx = Some((rx, "game_dir"));
-        }
+            if button(ui, "Find game", false, room, 34.0).clicked() && self.folder_rx.is_none() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::paths::find_game());
+                });
+                self.folder_rx = Some((rx, "game_dir"));
+            }
         });
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
+        column(ui, |ui| {
             egui::Frame::new()
                 .fill(c::card())
                 .stroke(Stroke::new(1.0, c::card_line()))
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(egui::Margin::symmetric(12, 10))
                 .show(ui, |ui| {
-                    ui.set_min_width(206.0);
-                    ui.label(RichText::new("SHADER CACHE").font(cond(11.5)).color(c::dim()));
-                    ui.label(RichText::new(format!("{} pipelines", self.cache_files)).font(body()).color(c::text()));
-                    ui.label(RichText::new(format!("{} MB on disk", self.cache_mb.unwrap_or(0))).font(desc()).color(c::sub()));
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new("SHADER CACHE").font(cond(11.5)).color(c::dim())).wrap());
+                    ui.add(egui::Label::new(RichText::new(format!("{} pipelines", self.cache_files)).font(body()).color(c::text())).wrap());
+                    ui.add(egui::Label::new(RichText::new(format!("{} MB on disk", self.cache_mb.unwrap_or(0))).font(desc()).color(c::sub())).wrap());
                 });
         });
         // The language picker, moved down from the old top bar.
@@ -2211,9 +2269,6 @@ impl App {
                 }
                 self.lang_arg = None;
             }
-        });
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format!("v{}", self.root.version)).font(small()).color(c::dim()));
         });
     }
 
@@ -2490,56 +2545,90 @@ impl App {
         let ending = !self.running.1.is_empty();
         let play_label = if ending { self.t("end_game") } else { self.t("play") };
         let play_w = 148.0_f32;
-        let play_rect = Rect::from_min_size(pos2(rect.right() - 24.0 - 38.0 - play_w, cy - 19.0), vec2(play_w, 38.0));
+        // The split pill: PLAY, a 4px seam, then the chevron's 36px half, which ends 24 in from
+        // the window's edge. The chevron never takes any of PLAY's place.
+        let (chev_w, chev_gap) = (36.0_f32, 4.0_f32);
+        let chev_rect = Rect::from_min_max(pos2(rect.right() - 24.0 - chev_w, cy - 19.0), pos2(rect.right() - 24.0, cy + 19.0));
+        let play_rect = Rect::from_min_max(pos2(chev_rect.left() - chev_gap - play_w, cy - 19.0), pos2(chev_rect.left() - chev_gap, cy + 19.0));
         let enabled = self.play_ready();
         let clicked = crate::theme_fx::paint_play_pill(ui, play_rect, play_label, ending, enabled, "footer_play")
             .on_hover_text(self.play_tip())
             .clicked();
 
-        // Dora's split pill: the chevron carries the same actions behind one menu.
-        let chev_rect = Rect::from_min_size(pos2(play_rect.right() + 2.0, play_rect.top()), vec2(36.0, 38.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(chev_rect), |ui| {
-            ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
-                ui.menu_button(egui::RichText::new("\u{25BE}").color(c::white()).font(head_font(20.0)), |ui| {
-                    let preload_running = matches!(self.preload.as_ref().map(|p| &p.state), Some(PreloadState::Running));
-                    if ui.add_enabled(!preload_running && self.play_ready(), egui::Button::new("Preload Shaders")).clicked() {
-                        ui.close();
-                        self.start_preload();
-                    }
-                    if ending {
-                        if ui.button(self.t("end_game")).clicked() {
-                            ui.close();
-                            self.ask(self.t("m_end_game"), Kind::Question, Then::EndOnly(self.running.1.clone()));
-                        }
-                    } else if ui.button(self.t("play")).clicked() {
-                        ui.close();
-                        self.play(ctx, 0);
-                    }
-                    ui.separator();
-                    if ui.selectable_label(self.s.get("console") == "series-s", "Series S").clicked() {
-                        self.s.set("console", "series-s");
-                        ui.close();
-                    }
-                    if ui.selectable_label(self.s.get("console") == "series-x", "Series X").clicked() {
-                        self.s.set("console", "series-x");
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Open logs folder").clicked() {
-                        ui.close();
-                        if let Some(l) = self.root.layer.clone() {
-                            let d = l.home.join("logs");
-                            let _ = std::fs::create_dir_all(&d);
-                            paths::open(&d.display().to_string());
-                        }
-                    }
-                    if ui.button("Logs & diagnostics").clicked() {
-                        ui.close();
-                        self.page = 4;
-                    }
-                });
-            });
-        });
+        // Dora's split pill: the chevron carries the same actions behind one menu. Its button
+        // is bare and exactly the chevron's place, so no frame of its own spreads over the seam
+        // or PLAY: the pill's colours and the glyph are painted below.
+        let chev = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(chev_rect), |ui| {
+                ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+                    egui::menu::MenuButton::from_button(egui::Button::new("").frame(false).min_size(chev_rect.size()))
+                        .ui(ui, |ui| {
+                            let preload_running = matches!(self.preload.as_ref().map(|p| &p.state), Some(PreloadState::Running));
+                            if ui.add_enabled(!preload_running && self.play_ready(), egui::Button::new("Preload Shaders")).clicked() {
+                                ui.close();
+                                self.start_preload();
+                            }
+                            if ending {
+                                if ui.button(self.t("end_game")).clicked() {
+                                    ui.close();
+                                    self.ask(self.t("m_end_game"), Kind::Question, Then::EndOnly(self.running.1.clone()));
+                                }
+                            } else if ui.button(self.t("play")).clicked() {
+                                ui.close();
+                                self.play(ctx, 0);
+                            }
+                            ui.separator();
+                            if ui.selectable_label(self.s.get("console") == "series-s", "Series S").clicked() {
+                                self.s.set("console", "series-s");
+                                ui.close();
+                            }
+                            if ui.selectable_label(self.s.get("console") == "series-x", "Series X").clicked() {
+                                self.s.set("console", "series-x");
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Open logs folder").clicked() {
+                                ui.close();
+                                if let Some(l) = self.root.layer.clone() {
+                                    let d = l.home.join("logs");
+                                    let _ = std::fs::create_dir_all(&d);
+                                    paths::open(&d.display().to_string());
+                                }
+                            }
+                            if ui.button("Logs & diagnostics").clicked() {
+                                ui.close();
+                                self.page = 4;
+                            }
+                        })
+                        .0
+                })
+            })
+            .inner
+            .inner;
+        // As the PLAY pill is painted: tinted in the accent while a game runs, otherwise in the
+        // theme's colour. It stays lit while PLAY is off: logs and the console choice are then
+        // what it is for.
+        let (fill, stroke, ink) = if ending {
+            (if chev.hovered() { c::alpha(c::accent(), 62) } else { c::alpha(c::accent(), 38) }, c::alpha(c::accent(), 155), c::white())
+        } else {
+            let fill = if chev.is_pointer_button_down_on() {
+                c::alpha(c::cyan(), 72)
+            } else if chev.hovered() {
+                c::alpha(c::cyan(), 54)
+            } else {
+                c::alpha(c::cyan(), 34)
+            };
+            let stroke = if chev.hovered() { c::alpha(c::cyan_hover(), 165) } else { c::alpha(c::cyan_hover(), 95) };
+            (fill, stroke, c::white())
+        };
+        let corner = CornerRadius::same(19);
+        ui.painter().rect_filled(chev_rect, corner, fill);
+        ui.painter().rect_stroke(chev_rect, corner, Stroke::new(1.0, stroke), StrokeKind::Inside);
+        // The head font has no glyph for a down chevron, so two strokes stand in for it.
+        let (cx, cy_glyph) = (chev_rect.center().x, chev_rect.center().y);
+        let glyph = Stroke::new(1.6, ink);
+        ui.painter().line_segment([pos2(cx - 4.0, cy_glyph - 2.0), pos2(cx, cy_glyph + 2.0)], glyph);
+        ui.painter().line_segment([pos2(cx, cy_glyph + 2.0), pos2(cx + 4.0, cy_glyph - 2.0)], glyph);
 
         let mut close = self.s.on("close_on_play");
         let cap = self.t("close_on_play");
@@ -3985,7 +4074,7 @@ impl eframe::App for App {
         self.poll(&ctx);
         self.poll_preload(&ctx);
         self.tray_poll(&ctx);
-        // What setup lacks, read once for this frame: the header, both PLAY buttons and Enter go by it.
+        // What setup lacks, read once for this frame: the sidebar's logo, both PLAY buttons and Enter go by it.
         self.setup = self.missing();
         let enter = self.keys(&ctx);
         if self.cache_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5)) {

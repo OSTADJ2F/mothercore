@@ -1,7 +1,7 @@
-//! The window: the header (name, version, status, language), the pages on the left (Game,
-//! Display, Quality, Controls, Advanced, Mods, Tools), the footer (close on play, PLAY), as
-//! `launcher.ps1` drew them, and the work behind them (the update check, the downloads, the
-//! update) on threads of their own so that the window is never held.
+//! The window: the pages on the left (Game, Display, Quality, Controls, Advanced, Mods, Tools,
+//! and the language at the rail's foot), the footer (close on play, PLAY), as `launcher.ps1` drew
+//! them, and the work behind them (the update check, the downloads, the update) on threads of
+//! their own so that the window is never held.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -305,7 +305,7 @@ enum Missing {
     Agility,
 }
 
-/// Where the Game page goes on a click on what setup lacks (the header's pill, the note beside
+/// Where the Game page goes on a click on what setup lacks (the rail's logo, the note beside
 /// the hero's PLAY).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Goto {
@@ -332,7 +332,7 @@ pub struct App {
     /// When the window hid to the tray; the game must be seen running before its end brings
     /// the window back.
     tray_since: Option<std::time::Instant>,
-    /// What setup lacks, read once a frame (the header, the PLAY buttons and Enter go by it).
+    /// What setup lacks, read once a frame (the rail's logo, the PLAY buttons and Enter go by it).
     setup: Option<Missing>,
     /// Where the Game page is to go next, once drawn.
     goto: Option<Goto>,
@@ -1908,109 +1908,46 @@ impl App {
         changed
     }
 
-    fn header(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.max_rect();
-        let cy = rect.center().y;
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c::line()));
-
-        // Left: subtle current page label & build version.
-        let page_title = self.t(PAGES[self.page].1).to_uppercase();
-        paint_text(ui, pos2(rect.left() + 24.0, cy), Align2::LEFT_CENTER, &page_title, cond(12.5), c::text());
-        let ver_text = match &self.check {
-            Check::New(r) => format!("v{}  ·  {}", self.root.version, fmt(self.t("upd_banner"), &[&r.version_text()])),
-            _ => format!("v{}", self.root.version),
-        };
-        let ver_col = if matches!(self.check, Check::New(_)) { c::accent() } else { c::dim() };
-        let tw = ui.fonts_mut(|f| f.layout_no_wrap(page_title, cond(12.5), c::text()).size().x);
-        paint_text(ui, pos2(rect.left() + 36.0 + tw, cy), Align2::LEFT_CENTER, &ver_text, small(), ver_col);
-
-        // Right: compact language picker and spaced uppercase quick navigation.
-        let mut lang_value = self.lang.code().to_owned();
+    /// The language, chosen at the foot of the rail: the current one's short name on the button
+    /// (English as EN; a region's own variant, such as the two Chinese, as its word, which fits
+    /// where its code does not), the full names in the list.
+    fn language(&mut self, ui: &mut egui::Ui) {
+        let code = self.lang.code().to_owned();
         let langs: Vec<String> = Lang::ALL.iter().map(|l| l.code().to_owned()).collect();
         let names: Vec<String> = Lang::ALL.iter().map(|l| l.name().to_owned()).collect();
-        let lang_rect = Rect::from_min_size(pos2(rect.right() - 20.0 - 118.0, cy - 13.0), vec2(118.0, 26.0));
-        let mut changed = false;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(lang_rect), |ui| {
-            changed = picker(ui, "ui_language", &langs, &names, &mut lang_value, 114.0);
-        })
-        .response
-        .on_hover_text(self.t("lang_tip"));
-        if changed {
-            self.s.set("ui_language", lang_value.as_str());
-            self.lang = App::lang_of(&lang_value);
+        let current = langs.iter().position(|l| l == &code).unwrap_or(usize::MAX);
+        let short = match names.get(current) {
+            Some(name) if code.contains('-') => name.chars().take(2).collect::<String>(),
+            _ => code.to_uppercase(),
+        };
+        let mut picked = current;
+        // The rail is 68 wide: the button is centred in it, above the divider, and its text is
+        // cut rather than wrapped or widened.
+        let rail = ui.max_rect();
+        let slot = Rect::from_center_size(pos2(rail.center().x, rail.bottom() - 108.0 - 36.0), vec2(56.0, 26.0));
+        let combo = ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
+            ui.with_layout(Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+                egui::ComboBox::from_id_salt("ui_language")
+                    .width(56.0)
+                    .wrap_mode(egui::TextWrapMode::Truncate)
+                    .selected_text(RichText::new(short).font(strong()).color(c::text()))
+                    .icon(|ui, rect, visuals, _| crate::theme_fx::paint_chevron(ui.painter(), rect.center(), visuals.fg_stroke.color))
+                    .show_ui(ui, |ui| {
+                        for (i, l) in names.iter().enumerate() {
+                            ui.selectable_value(&mut picked, i, RichText::new(l).font(body()));
+                        }
+                    });
+            });
+        });
+        combo.response.on_hover_text(self.t("lang_tip"));
+        // A pick the list offers, and another language than the one in use.
+        if let Some(chosen) = langs.get(picked).filter(|l| **l != code) {
+            self.s.set("ui_language", chosen.as_str());
+            self.lang = App::lang_of(chosen);
             if matches!(self.lang, Lang::ZhCn | Lang::ZhTw) {
                 fonts(ui.ctx(), true);
             }
             self.lang_arg = None;
-        }
-
-        let quick_tabs: [(&str, usize); 5] = [
-            ("HOME", 0),
-            ("QUALITY", 2),
-            ("MEMORY", 2),
-            ("MODS", 6),
-            ("TOOLS", 7),
-        ];
-        let nav_font = FontId::new(11.0, FontFamily::Name("semibold".into()));
-        let mut x = lang_rect.left() - 24.0;
-        for (label, target_page) in quick_tabs.iter().rev() {
-            let tracked = label.chars().map(|ch| ch.to_string()).collect::<Vec<_>>().join(" ");
-            let w = ui.fonts_mut(|f| f.layout_no_wrap(tracked.clone(), nav_font.clone(), c::text()).size().x);
-            let r = Rect::from_min_size(pos2(x - w - 12.0, cy - 13.0), vec2(w + 12.0, 26.0));
-            let resp = ui.interact(r, ui.scope_id().with(("top_nav", *label)), Sense::click());
-            let active = self.page == *target_page && *label != "MEMORY";
-            let col = if active {
-                c::white()
-            } else if resp.hovered() {
-                c::cyan_hover()
-            } else {
-                c::sub()
-            };
-            paint_text(ui, r.center(), Align2::CENTER_CENTER, &tracked, nav_font.clone(), col);
-            if active {
-                ui.painter().hline(r.left() + 6.0..=r.right() - 6.0, rect.bottom() - 1.5, Stroke::new(1.5, c::cyan()));
-            }
-            if resp.clicked() {
-                self.page = *target_page;
-                if *label == "MEMORY" {
-                    self.scroll_to_memory = true;
-                }
-            }
-            x = r.left() - 14.0;
-        }
-
-        // What setup lacks, named (the Status list's words), and a click leads to where it is
-        // put right; "Ready to play" when nothing lacks. The pill grows left from the quick
-        // tabs; a long text is cut to fit (the tooltip has all of it).
-        let t = ui.input(|i| i.time);
-        let missing = self.setup;
-        let full = match missing {
-            Some(m) => self.missing_text(m),
-            None => self.t("ready").to_owned(),
-        };
-        let room = x - 12.0 - (rect.left() + 340.0);
-        if room > 40.0 {
-            let label = crate::theme_fx::fit_text(ui, &full, &strong(), room.max(120.0));
-            let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), strong(), c::text()).size().x);
-            let w = tw + if missing.is_some() { 62.0 } else { 44.0 };
-            let pill = Rect::from_min_size(pos2(x - 12.0 - w, cy - 15.0), vec2(w, 30.0));
-            let resp = ui.interact(pill, ui.scope_id().with("pill"), if missing.is_some() { Sense::click() } else { Sense::hover() });
-            let p = ui.painter();
-            if let Some(m) = missing {
-                p.rect_filled(pill, CornerRadius::same(15), if resp.hovered() { c::accent_hover() } else { c::accent() });
-                p.circle_filled(pos2(pill.left() + 16.0, cy), 3.8, c::white());
-                paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::white());
-                crate::theme_fx::paint_chevron(ui.painter(), pos2(pill.right() - 18.0, cy), c::white());
-                let tip = self.t(if matches!(m, Missing::Game(_)) { "missing_tip_game" } else { "missing_tip" });
-                if resp.on_hover_text(format!("{full}\n{tip}")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.fix_setup();
-                }
-            } else {
-                p.rect_filled(pill, CornerRadius::same(15), c::card());
-                p.rect_stroke(pill, CornerRadius::same(15), Stroke::new(1.0, c::alpha(c::good(), 85)), StrokeKind::Inside);
-                crate::theme_fx::paint_pulse_dot(ui, pos2(pill.left() + 16.0, cy), c::good(), t);
-                paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::text());
-            }
         }
     }
 
@@ -2073,6 +2010,8 @@ impl App {
         for (i, &n) in bot_pages.iter().enumerate() {
             draw_icon(n, rect.bottom() - 78.0 + i as f32 * 44.0);
         }
+        // The language sits in the rail's free room, just above the divider.
+        self.language(ui);
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, nav_w: f32) {
@@ -2307,7 +2246,7 @@ impl App {
         });
         ui.add_space(4.0);
         let typing = field.as_ref().is_some_and(egui::Response::has_focus);
-        // Sent here by the header's pill or the hero's note: the field in view, the cursor in it.
+        // Sent here by the rail's logo or the hero's note: the field in view, the cursor in it.
         if self.goto == Some(Goto::GameFolder) {
             self.goto = None;
             // Scrolled to only where it is not in view, clear of the fades at the page's edges.
@@ -3484,12 +3423,12 @@ impl eframe::App for App {
         self.poll(&ctx);
         self.poll_preload(&ctx);
         self.tray_poll(&ctx);
-        // What setup lacks, read once for this frame: the header, both PLAY buttons and Enter go by it.
+        // What setup lacks, read once for this frame: the rail's logo, both PLAY buttons and Enter
+        // go by it.
         self.setup = self.missing();
         let enter = self.keys(&ctx);
         let nav_w = 68.0_f32;
         egui::Panel::left("nav").exact_size(nav_w).resizable(false).frame(egui::Frame::new().fill(c::side())).show(ui, |ui| self.nav(ui));
-        egui::Panel::top("header").exact_size(52.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.header(ui));
         egui::Panel::top("stripe").exact_size(2.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| crate::theme_fx::paint_animated_stripe(ui, ui.input(|i| i.time)));
         egui::Panel::bottom("footer").exact_size(56.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.footer(ui, &ctx, nav_w));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c::page())).show(ui, |ui| {
@@ -3728,7 +3667,7 @@ mod tests {
         };
         assert!(pressed(&mut app, &ctx));
         // The game folder's field in use: Enter is the field's (the focus comes with the frame after
-        // the one that asked for it, as the header's pill asks for it).
+        // the one that asked for it, as the rail's logo asks for it).
         app.goto = Some(Goto::GameFolder);
         frames(&mut app, &ctx, 3);
         assert!(ctx.text_edit_focused());
