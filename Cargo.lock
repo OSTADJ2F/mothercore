@@ -628,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "fathercore-launcher"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "eframe",
@@ -1218,7 +1218,7 @@ dependencies = [
 
 [[package]]
 name = "mothercore"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "mothercore-core"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "thiserror 2.0.21",
@@ -1254,11 +1254,11 @@ dependencies = [
 
 [[package]]
 name = "mothercore-formats"
-version = "0.3.4"
+version = "0.3.5"
 
 [[package]]
 name = "mothercore-game"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "memchr",
  "mothercore-core",
@@ -1272,7 +1272,7 @@ dependencies = [
 
 [[package]]
 name = "mothercore-gpu"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "mothercore-hle"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "blake3",
  "libdeflater",
@@ -1310,7 +1310,7 @@ dependencies = [
 
 [[package]]
 name = "mothercore-launcher"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "eframe",
@@ -1321,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "mothercore-loader"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1336,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "mothercore-net"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "windows-sys 0.61.2",
@@ -1344,7 +1344,7 @@ dependencies = [
 
 [[package]]
 name = "mothercore-pe"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "object",
  "thiserror 2.0.21",
@@ -1352,7 +1352,7 @@ dependencies = [
 
 [[package]]
 name = "mothercore-pipeline"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1363,7 +1363,7 @@ dependencies = [
 
 [[package]]
 name = "mothercore-shader"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "blake3",
  "mothercore-tracy",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "mothercore-tracy"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "tracy-client",
  "tracy-client-sys",
