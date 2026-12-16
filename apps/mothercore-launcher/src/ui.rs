@@ -234,8 +234,8 @@ enum Work {
     MoveCache(PathBuf, PathBuf),
     /// OptiScaler (or MFG Unlocker) installed in `bin`; NVIDIA Streamline fetched first (`true`).
     OptiScaler(optiscaler::Part, bool),
-    /// A preloaded mod downloaded and installed (the Mods page).
-    Preload(mods::PreloadKind),
+    /// Preloaded mods downloaded and installed together (the Mods page).
+    Preloads(Vec<mods::PreloadKind>),
 }
 
 struct Task {
@@ -278,8 +278,8 @@ enum Then {
     VirtualMemory,
     /// OptiScaler (or MFG Unlocker) downloaded and installed (the Mods page).
     OptiScaler(optiscaler::Part),
-    /// A preloaded mod downloaded and installed (the Mods page).
-    Preload(mods::PreloadKind),
+    /// Preloaded mods downloaded and installed together (the Mods page).
+    Preloads(Vec<mods::PreloadKind>),
 }
 
 /// A question or a note, shown in the launcher's own window. Not Windows' message box:
@@ -361,6 +361,8 @@ pub struct App {
     power: (Option<std::time::Instant>, Option<&'static str>),
     /// The Mods page's list, read when the page is shown (again after a change or Refresh).
     mods_view: Option<ModsView>,
+    /// Preloaded mods ticked for a single batch download.
+    preload_sel: Vec<mods::PreloadKind>,
     /// The Game options page: what it shows, and the catalogue being asked for.
     opts: OptionsView,
     /// When this folder's running game was last looked for, and its processes (PLAY becomes
@@ -488,6 +490,7 @@ impl App {
             folder_rx: None,
             power: (None, None),
             mods_view: None,
+            preload_sel: Vec::new(),
             opts: OptionsView::default(),
             running: (None, Vec::new()),
             tdr: (None, None),
@@ -776,11 +779,12 @@ impl App {
                     self.start_task(Work::OptiScaler(part, streamline));
                 }
             }
-            Then::Preload(kind) => {
+            Then::Preloads(kinds) => {
                 if paths::game_running() {
                     self.say(self.t("m_close_game"), Kind::Warning);
                 } else {
-                    self.start_task(Work::Preload(kind));
+                    self.preload_sel.clear();
+                    self.start_task(Work::Preloads(kinds));
                 }
             }
             Then::Relaunch => {
@@ -1498,12 +1502,25 @@ impl App {
                     let _ = tx.send(result.map_err(told));
                 });
             }
-            Work::Preload(kind) => {
-                let kind = *kind;
+            Work::Preloads(kinds) => {
+                let kinds = kinds.clone();
                 let bin = layer.bin.clone();
                 let mods_dir = mods::main_dir(&layer);
                 std::thread::spawn(move || {
-                    let _ = tx.send(mods::install_preload(kind, &bin, &mods_dir, &p).map_err(told));
+                    let mut lines = Vec::new();
+                    for kind in kinds {
+                        if let Ok(mut g) = p.lock() {
+                            *g = format!("{}: starting", mods::preload_name(kind));
+                        }
+                        match mods::install_preload(kind, &bin, &mods_dir, &p) {
+                            Ok(mut done) => {
+                                lines.push(format!("{} — installed", mods::preload_name(kind)));
+                                lines.append(&mut done);
+                            }
+                            Err(e) => lines.push(format!("{} — failed: {e:#}", mods::preload_name(kind))),
+                        }
+                    }
+                    let _ = tx.send(Ok(lines));
                 });
             }
         }
@@ -1589,12 +1606,13 @@ impl App {
                         (_, Err(e)) => self.say(fmt(self.t("m_os_failed"), &[&e]), Kind::Warning),
                     }
                 }
-                (Some(Work::Preload(kind)), Ok(lines)) => {
+                (Some(Work::Preloads(_)), Ok(lines)) => {
                     self.mods_view = None;
-                    self.say(fmt(self.t("m_preload_done"), &[mods::preload_name(kind), &lines.join("\n")]), Kind::Info);
+                    self.say(format!("Downloads finished:\n{}", lines.join("\n")), Kind::Info);
                 }
-                (Some(Work::Preload(kind)), Err(e)) => {
-                    self.say(fmt(self.t("m_preload_failed"), &[mods::preload_name(kind), &e]), Kind::Warning);
+                (Some(Work::Preloads(_)), Err(e)) => {
+                    self.mods_view = None;
+                    self.say(format!("Download failed: {e}"), Kind::Warning);
                 }
                 (Some(Work::Deps(_)), Ok(lines)) => {
                     self.nvidia_default();
@@ -2153,7 +2171,8 @@ impl App {
                                 }
                             }
                             PreloadState::Failed(msg) => {
-                                ui.label(msg);
+                                ui.set_max_width(400.0);
+                                ui.add(egui::Label::new(RichText::new(msg.as_str()).font(desc()).color(c::cyan())).wrap());
                                 if button(ui, "Preload Shaders", false, 150.0, 32.0).clicked() {
                                     start_clicked = true;
                                 }
@@ -2288,6 +2307,7 @@ impl App {
         self.picker_card(ui, "language", "game_language", "game_language_note", true);
         self.picker_card(ui, "prompts", "prompts", "prompts_note", true);
         self.toggle_card(ui, "skip_intro", "skip_intro", "skip_intro_note", true);
+        self.saves_section(ui);
         let status_top = ui.cursor().top();
         head(ui, self.t("grp_status"), false);
         self.status(ui);
@@ -3101,36 +3121,63 @@ impl App {
         banner(ui, self.t("m_preload_note"), false);
         let busy = self.task.is_some();
         let mods_dir = mods::main_dir(layer);
-        let mut pending: Option<mods::PreloadKind> = None;
+        let done_word = self.t("m_mod_installed").to_owned();
+        let mut start = false;
+        self.preload_sel.retain(|k| !mods::preload_installed(*k, &layer.bin, &mods_dir));
         for p in &mods::PRELOADS {
             let done = mods::preload_installed(p.kind, &layer.bin, &mods_dir);
             let note = if done {
-                self.t("m_mod_installed").to_owned()
+                done_word.clone()
             } else {
                 format!("{} · {} MB", p.version, (p.size >> 20).max(1))
             };
+            let mut ticked = self.preload_sel.contains(&p.kind);
+            let before = ticked;
             card(ui, p.name, &note, true, |ui| {
-                if !done && !busy && button(ui, self.t("m_preload_install"), false, 150.0, 32.0).clicked() {
-                    pending = Some(p.kind);
+                if done {
+                    ui.label(RichText::new(done_word.as_str()).font(body()).color(c::good()));
+                } else {
+                    ui.checkbox(&mut ticked, RichText::new("Select").font(body()).color(c::text()));
                 }
             });
+            if !done && ticked != before {
+                if ticked {
+                    self.preload_sel.push(p.kind);
+                } else {
+                    self.preload_sel.retain(|k| *k != p.kind);
+                }
+            }
+        }
+        let count = self.preload_sel.len();
+        if count > 0 {
+            ui.add_enabled_ui(!busy, |ui| {
+                if button(ui, &format!("Download selected ({count})"), true, 200.0, 34.0).clicked() {
+                    start = true;
+                }
+            });
+            ui.add_space(4.0);
         }
         if let Some(task) = &self.task
-            && let Work::Preload(..) = task.work
+            && let Work::Preloads(..) = task.work
         {
             let p = task.progress.lock().map(|p| p.clone()).unwrap_or_default();
             banner(ui, &format!("… {p}"), false);
         }
         self.toggle_card(ui, "owned_dlc", "m_owned_dlc", "m_owned_dlc_note", true);
         self.toggle_card(ui, "rpc", "m_rpc_auto", "m_rpc_note", true);
-        if let Some(kind) = pending
-            && let Some(p) = mods::PRELOADS.iter().find(|p| p.kind == kind)
-        {
+        if start && !self.preload_sel.is_empty() {
             if paths::game_running() {
                 self.say(self.t("m_close_game"), Kind::Warning);
             } else {
-                let ask = fmt(self.t("m_preload_get"), &[p.name, p.version, &((p.size >> 20).max(1)).to_string(), p.url]);
-                self.ask(ask, Kind::Question, Then::Preload(kind));
+                let kinds = self.preload_sel.clone();
+                let mut parts = Vec::new();
+                for kind in &kinds {
+                    if let Some(p) = mods::PRELOADS.iter().find(|p| p.kind == *kind) {
+                        parts.push(fmt(self.t("m_preload_get"), &[p.name, p.version, &((p.size >> 20).max(1)).to_string(), p.url]));
+                    }
+                }
+                let ask = format!("Download and install {} mods?\n\n{}", kinds.len(), parts.join("\n\n"));
+                self.ask(ask, Kind::Question, Then::Preloads(kinds));
             }
         }
     }
@@ -3250,12 +3297,54 @@ impl App {
         }
     }
 
+    /// Saves in the Game (Library) page: open the saves folder, import saves from another
+    /// build or launcher (backed up first), and the pre-launch backup switch.
+    fn saves_section(&mut self, ui: &mut egui::Ui) {
+        let layer = self.root.layer.clone();
+        let keys = ["b_open", "b_import"];
+        let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::text()).size().x) + 36.0).fold(120.0, f32::max);
+        head(ui, self.t("t_saves"), true);
+        let mut act = "";
+        card(ui, self.t("t_saves"), self.t("t_saves_note"), true, |ui| {
+            if button(ui, self.t("b_open"), false, bw, 32.0).clicked() {
+                act = "saves";
+            }
+            if button(ui, self.t("b_import"), false, bw, 32.0).clicked() {
+                act = "import";
+            }
+        });
+        self.toggle_card(ui, "save_backup", "save_backup", "save_backup_note", true);
+        if (act == "saves" || act == "import") && layer.is_none() {
+            self.say(self.t("m_no_layer"), Kind::Warning);
+        } else if act == "saves" {
+            if let Some(l) = layer {
+                let d = l.home.join("data");
+                let _ = std::fs::create_dir_all(&d);
+                paths::open(&d.display().to_string());
+            }
+        } else if act == "import" {
+            if paths::game_running() {
+                self.say(self.t("m_close_game"), Kind::Warning);
+            } else if let Some((layer, _)) = self.title_data()
+                && self.folder_rx.is_none()
+            {
+                let backups = layer.home.join("backups");
+                let start = if backups.is_dir() { backups } else { self.root.dir.clone() };
+                let (tx, rx) = channel();
+                let (title, start) = (self.t("import_pick").to_owned(), start.display().to_string());
+                std::thread::spawn(move || {
+                    let _ = tx.send(paths::pick_folder(&title, &start, false));
+                });
+                self.folder_rx = Some((rx, "import"));
+            }
+        }
+    }
+
     fn page_tools(&mut self, ui: &mut egui::Ui) {
-        let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_import", "b_tdr_raise", "b_tdr_reset"];
+        let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_tdr_raise", "b_tdr_reset"];
         let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::text()).size().x) + 36.0).fold(120.0, f32::max);
         let layer = self.root.layer.clone();
         head(ui, self.t("grp_files"), true);
-        self.toggle_card(ui, "save_backup", "save_backup", "save_backup_note", true);
         self.toggle_card(ui, "memory_check", "mem_check", "mem_check_note", true);
         let mut act = "";
         card(ui, self.t("t_logs"), self.t("t_logs_note"), true, |ui| {
@@ -3266,14 +3355,6 @@ impl App {
         card(ui, self.t("t_zip"), self.t("t_zip_note"), true, |ui| {
             if button(ui, self.t("b_zip"), false, bw, 32.0).clicked() {
                 act = "zip";
-            }
-        });
-        card(ui, self.t("t_saves"), self.t("t_saves_note"), true, |ui| {
-            if button(ui, self.t("b_open"), false, bw, 32.0).clicked() {
-                act = "saves";
-            }
-            if button(ui, self.t("b_import"), false, bw, 32.0).clicked() {
-                act = "import";
             }
         });
         card(ui, self.t("t_cache"), self.t("t_cache_note"), true, |ui| {
@@ -3350,14 +3431,14 @@ impl App {
             let p = task.progress.lock().map(|p| p.clone()).unwrap_or_default();
             banner(ui, &format!("… {p}"), false);
         }
-        if matches!(act, "logs" | "saves" | "import" | "zip" | "cache") && layer.is_none() {
+        if matches!(act, "logs" | "zip" | "cache") && layer.is_none() {
             self.say(self.t("m_no_layer"), Kind::Warning);
             return;
         }
         match act {
-            "logs" | "saves" => {
+            "logs" => {
                 if let Some(l) = layer {
-                    let d = l.home.join(if act == "logs" { "logs" } else { "data" });
+                    let d = l.home.join("logs");
                     let _ = std::fs::create_dir_all(&d);
                     paths::open(&d.display().to_string());
                 }
@@ -3378,23 +3459,6 @@ impl App {
                         let ask = fmt(self.t("m_clear"), &[&paths::folder_mb(&dir).to_string()]);
                         self.ask(ask, Kind::Question, Then::ClearCache(dir));
                     }
-                }
-            }
-            "import" => {
-                // A backup is the likeliest pick: the dialog opens on the backups folder.
-                if paths::game_running() {
-                    self.say(self.t("m_close_game"), Kind::Warning);
-                } else if let Some((layer, _)) = self.title_data()
-                    && self.folder_rx.is_none()
-                {
-                    let backups = layer.home.join("backups");
-                    let start = if backups.is_dir() { backups } else { self.root.dir.clone() };
-                    let (tx, rx) = channel();
-                    let (title, start) = (self.t("import_pick").to_owned(), start.display().to_string());
-                    std::thread::spawn(move || {
-                        let _ = tx.send(paths::pick_folder(&title, &start, false));
-                    });
-                    self.folder_rx = Some((rx, "import"));
                 }
             }
             "reset" => self.ask(self.t("m_reset"), Kind::Question, Then::Reset),
