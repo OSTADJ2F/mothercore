@@ -37,6 +37,8 @@ use windows_sys::Win32::System::Memory::{
 #[cfg(windows)]
 use windows_sys::Win32::System::Performance::QueryPerformanceCounter;
 #[cfg(windows)]
+use windows_sys::Win32::System::ProcessStatus::{PSAPI_WORKING_SET_EX_INFORMATION, QueryWorkingSetEx};
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessorNumber};
 
 /// The host's page size: the faulting instruction's page is readable, the
@@ -487,6 +489,10 @@ impl Answers {
 thread_local! {
     static REGIONS: std::cell::Cell<Regions> = const { std::cell::Cell::new(Regions::EMPTY) };
     static ANSWERS: std::cell::Cell<Answers> = const { std::cell::Cell::new(Answers::EMPTY) };
+    /// The hottest confirmed-writable run, capped where its resident pages
+    /// end, and the answers it has left: survives the four [`Regions`]
+    /// slots being crowded out, so the run faults in ask Windows nothing.
+    static RUN: std::cell::Cell<(u64, u64, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
 }
 
 /// Exceptions handled (diagnostics).
@@ -732,6 +738,41 @@ fn gpr(ctx: &mut CONTEXT, number: usize) -> Option<&mut u64> {
     })
 }
 
+/// How far the resident pages from `at`'s page run, up to 64 pages asked
+/// in one call. A run a `VirtualQuery` confirmed writable is remembered
+/// capped at this end ([`RUN`]); a page the working set does not hold
+/// answers nothing here, writable or not — committed pages page out.
+#[cfg(windows)]
+fn resident_run_end(at: u64) -> u64 {
+    let page = at & !(PAGE - 1);
+    let mut infos: [PSAPI_WORKING_SET_EX_INFORMATION; 64] = unsafe { std::mem::zeroed() };
+    for (i, info) in infos.iter_mut().enumerate() {
+        info.VirtualAddress = (page + i as u64 * PAGE) as *mut std::ffi::c_void;
+    }
+    // SAFETY: one call over the array just filled, for this process.
+    let ok = unsafe {
+        QueryWorkingSetEx(
+            GetCurrentProcess(),
+            infos.as_mut_ptr().cast::<std::ffi::c_void>(),
+            std::mem::size_of_val(&infos) as u32,
+        )
+    };
+    if ok == 0 {
+        return page;
+    }
+    let mut held = 0u64;
+    for info in &infos {
+        // SAFETY: the flags word right after the address; its lowest bit
+        // is the block's Valid bit.
+        let flags = unsafe { (info as *const PSAPI_WORKING_SET_EX_INFORMATION as *const u64).add(1).read_unaligned() };
+        if flags & 1 == 0 {
+            break;
+        }
+        held += 1;
+    }
+    page + held * PAGE
+}
+
 /// What Windows says of the region that holds `at`.
 #[cfg(windows)]
 fn query(at: u64) -> Option<MEMORY_BASIC_INFORMATION> {
@@ -758,6 +799,18 @@ fn writable_end(at: u64) -> Option<u64> {
     if let Ok(Some(end)) = remembered {
         return Some(end);
     }
+    let run = RUN.try_with(|r| {
+        let (start, end, uses) = r.get();
+        if uses > 0 && start <= at && at < end {
+            r.set((start, end, uses - 1));
+            Some(end)
+        } else {
+            None
+        }
+    });
+    if let Ok(Some(end)) = run {
+        return Some(end);
+    }
     let info = query(at)?;
     let protect = info.Protect & !(PAGE_NOCACHE | PAGE_WRITECOMBINE);
     if info.State != MEM_COMMIT || (protect != PAGE_READWRITE && protect != PAGE_EXECUTE_READWRITE)
@@ -766,11 +819,14 @@ fn writable_end(at: u64) -> Option<u64> {
     }
     let start = info.BaseAddress as u64;
     let end = start.saturating_add(info.RegionSize as u64);
+    let resident = resident_run_end(start);
+    let capped = if resident > at { end.min(resident) } else { end };
     let _ = REGIONS.try_with(|r| {
         let mut regions = r.get();
-        regions.remember(start, end);
+        regions.remember(start, capped);
         r.set(regions);
     });
+    let _ = RUN.try_with(|r| r.set((start, capped, REGION_USES)));
     Some(end)
 }
 
@@ -858,6 +914,15 @@ unsafe fn jump_over(at: u64, len: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_address_belongs_to_a_resident_run() {
+        // `here` is on the stack: the pages around it are resident, so the
+        // run containing it must at least cover the address itself.
+        let here = 0u8;
+        let at = &here as *const u8 as u64;
+        assert!(resident_run_end(at) > at);
+    }
 
     #[test]
     fn an_answer_is_forgotten_after_its_uses() {

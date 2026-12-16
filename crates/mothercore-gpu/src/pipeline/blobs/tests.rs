@@ -519,3 +519,18 @@ fn in_play_splits_creations_from_their_blob_and_compiled() {
     driver.assert_calls(&[Call::Accepted(BLOB_A)]);
     assert_eq!(in_play_counts(), (from_blob, compiled));
 }
+
+#[test]
+fn a_guarded_slice_refuses_what_no_slice_can_hold() {
+    let bytes = b"a cached pipeline";
+    // SAFETY: the refused cases never dereference the pointer; the last
+    // one reads exactly the bytes that are there.
+    unsafe {
+        assert!(guarded_slice(std::ptr::null(), 0).is_empty());
+        assert!(guarded_slice(std::ptr::null(), 4096).is_empty());
+        assert!(guarded_slice(bytes.as_ptr(), 0).is_empty());
+        assert!(guarded_slice(bytes.as_ptr(), isize::MAX as usize + 1).is_empty());
+        assert!(guarded_slice(bytes.as_ptr(), usize::MAX).is_empty());
+        assert_eq!(guarded_slice(bytes.as_ptr(), bytes.len()), bytes);
+    }
+}

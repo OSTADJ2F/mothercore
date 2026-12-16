@@ -4259,6 +4259,13 @@ impl State {
             #[cfg(feature = "diagnostics")]
             let swept = (n >= named)
                 .then(|| (host.buffer_changed(index), crate::descriptor::stage::seq(), crate::descriptor::ended_count()));
+            // A slot freed while it held a buffer view, held back from the
+            // title's pool: lists recorded before the free may still pick
+            // it by index, so the pass keeps what it knew of it until the
+            // hold ends (`HostHeap::buffer_slot_returning`).
+            if host.buffer_slot_held(index) {
+                continue;
+            }
             let handle = heap.handle(index);
             let view = handle.and_then(|handle| host.mirror(index, handle, true));
             let now = match (&view, handle) {

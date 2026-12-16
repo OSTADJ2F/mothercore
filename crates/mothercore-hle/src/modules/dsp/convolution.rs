@@ -91,22 +91,7 @@ impl ConvolutionState {
 
         let n = self.num_partitions;
         let head = self.ring_head;
-        {
-            let x0 = &self.ring[head];
-            let h0 = &self.ir_partitions[0];
-            for b in 0..HALF_BINS {
-                self.fft_buf.re[b] = x0.re[b] * h0.re[b] - x0.im[b] * h0.im[b];
-                self.fft_buf.im[b] = x0.re[b] * h0.im[b] + x0.im[b] * h0.re[b];
-            }
-        }
-        for k in 1..n {
-            let x_part = &self.ring[ring_slot(head, n, k)];
-            let ir_part = &self.ir_partitions[k];
-            for b in 0..HALF_BINS {
-                self.fft_buf.re[b] += x_part.re[b] * ir_part.re[b] - x_part.im[b] * ir_part.im[b];
-                self.fft_buf.im[b] += x_part.re[b] * ir_part.im[b] + x_part.im[b] * ir_part.re[b];
-            }
-        }
+        accumulate_partitions(&self.ring, &self.ir_partitions, head, &mut self.fft_buf);
         self.ring_head = ring_next(head, n);
 
         c2r_pack(&mut self.fft_buf, plan);
@@ -123,6 +108,148 @@ impl ConvolutionState {
             output[i0] = self.fft_buf.re[CFFT_HALF + j] * IFFT_SCALE * g0;
             output[i1] = self.fft_buf.im[CFFT_HALF + j] * IFFT_SCALE * g1;
         }
+    }
+}
+
+const _: () = assert!(HALF_BINS.is_multiple_of(32));
+
+/// Accumulates the complex frequency-domain product across all IR partitions
+/// into `out`, using 32-bin register-blocked AVX2+FMA when the host supports
+/// it and falling back to scalar otherwise.
+fn accumulate_partitions(
+    ring: &[Spectrum],
+    ir_partitions: &[Spectrum],
+    head: usize,
+    out: &mut Spectrum,
+) {
+    debug_assert!(!ir_partitions.is_empty());
+    debug_assert_eq!(ring.len(), ir_partitions.len());
+    debug_assert!(head < ring.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+        {
+            // SAFETY: runtime feature detection above verified AVX2 and FMA support.
+            unsafe { accumulate_partitions_avx2_fma(ring, ir_partitions, head, out) };
+            return;
+        }
+    }
+    accumulate_partitions_scalar(ring, ir_partitions, head, out);
+}
+
+fn accumulate_partitions_scalar(
+    ring: &[Spectrum],
+    ir_partitions: &[Spectrum],
+    head: usize,
+    out: &mut Spectrum,
+) {
+    let n = ir_partitions.len();
+    let x0 = &ring[head];
+    let h0 = &ir_partitions[0];
+    for b in 0..HALF_BINS {
+        out.re[b] = x0.re[b] * h0.re[b] - x0.im[b] * h0.im[b];
+        out.im[b] = x0.re[b] * h0.im[b] + x0.im[b] * h0.re[b];
+    }
+    for k in 1..n {
+        let x_part = &ring[ring_slot(head, n, k)];
+        let ir_part = &ir_partitions[k];
+        for b in 0..HALF_BINS {
+            out.re[b] += x_part.re[b] * ir_part.re[b] - x_part.im[b] * ir_part.im[b];
+            out.im[b] += x_part.re[b] * ir_part.im[b] + x_part.im[b] * ir_part.re[b];
+        }
+    }
+}
+
+/// 32-bin chunk-major AVX2+FMA partition accumulator: holds 8 YMM accumulators
+/// (4 real, 4 imaginary) in registers across all IR partitions so `out` is
+/// written once per 32-bin chunk instead of read-modify-written per partition.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn accumulate_partitions_avx2_fma(
+    ring: &[Spectrum],
+    ir_partitions: &[Spectrum],
+    head: usize,
+    out: &mut Spectrum,
+) {
+    use std::arch::x86_64::{
+        _mm256_fmadd_ps, _mm256_fnmadd_ps, _mm256_load_ps, _mm256_setzero_ps, _mm256_store_ps,
+    };
+
+    let n = ir_partitions.len();
+    let mut b = 0usize;
+    while b < HALF_BINS {
+        let mut ar0 = _mm256_setzero_ps();
+        let mut ar1 = _mm256_setzero_ps();
+        let mut ar2 = _mm256_setzero_ps();
+        let mut ar3 = _mm256_setzero_ps();
+        let mut ai0 = _mm256_setzero_ps();
+        let mut ai1 = _mm256_setzero_ps();
+        let mut ai2 = _mm256_setzero_ps();
+        let mut ai3 = _mm256_setzero_ps();
+
+        for (k, ir_part) in ir_partitions.iter().enumerate() {
+            let x_part = &ring[ring_slot(head, n, k)];
+            // SAFETY: `Spectrum` is `#[repr(C, align(32))]` with `HALF_BINS`
+            // (a multiple of 32) `f32` elements, and `b + 24 + 8 <= HALF_BINS`.
+            unsafe {
+                let xr = x_part.re.as_ptr().add(b);
+                let xi = x_part.im.as_ptr().add(b);
+                let hr = ir_part.re.as_ptr().add(b);
+                let hi = ir_part.im.as_ptr().add(b);
+
+                let xr0 = _mm256_load_ps(xr);
+                let xi0 = _mm256_load_ps(xi);
+                let hr0 = _mm256_load_ps(hr);
+                let hi0 = _mm256_load_ps(hi);
+                ar0 = _mm256_fmadd_ps(xr0, hr0, ar0);
+                ar0 = _mm256_fnmadd_ps(xi0, hi0, ar0);
+                ai0 = _mm256_fmadd_ps(xr0, hi0, ai0);
+                ai0 = _mm256_fmadd_ps(xi0, hr0, ai0);
+
+                let xr1 = _mm256_load_ps(xr.add(8));
+                let xi1 = _mm256_load_ps(xi.add(8));
+                let hr1 = _mm256_load_ps(hr.add(8));
+                let hi1 = _mm256_load_ps(hi.add(8));
+                ar1 = _mm256_fmadd_ps(xr1, hr1, ar1);
+                ar1 = _mm256_fnmadd_ps(xi1, hi1, ar1);
+                ai1 = _mm256_fmadd_ps(xr1, hi1, ai1);
+                ai1 = _mm256_fmadd_ps(xi1, hr1, ai1);
+
+                let xr2 = _mm256_load_ps(xr.add(16));
+                let xi2 = _mm256_load_ps(xi.add(16));
+                let hr2 = _mm256_load_ps(hr.add(16));
+                let hi2 = _mm256_load_ps(hi.add(16));
+                ar2 = _mm256_fmadd_ps(xr2, hr2, ar2);
+                ar2 = _mm256_fnmadd_ps(xi2, hi2, ar2);
+                ai2 = _mm256_fmadd_ps(xr2, hi2, ai2);
+                ai2 = _mm256_fmadd_ps(xi2, hr2, ai2);
+
+                let xr3 = _mm256_load_ps(xr.add(24));
+                let xi3 = _mm256_load_ps(xi.add(24));
+                let hr3 = _mm256_load_ps(hr.add(24));
+                let hi3 = _mm256_load_ps(hi.add(24));
+                ar3 = _mm256_fmadd_ps(xr3, hr3, ar3);
+                ar3 = _mm256_fnmadd_ps(xi3, hi3, ar3);
+                ai3 = _mm256_fmadd_ps(xr3, hi3, ai3);
+                ai3 = _mm256_fmadd_ps(xi3, hr3, ai3);
+            }
+        }
+
+        // SAFETY: `out` is `#[repr(C, align(32))]` and `b + 32 <= HALF_BINS`.
+        unsafe {
+            let or = out.re.as_mut_ptr().add(b);
+            let oi = out.im.as_mut_ptr().add(b);
+            _mm256_store_ps(or, ar0);
+            _mm256_store_ps(or.add(8), ar1);
+            _mm256_store_ps(or.add(16), ar2);
+            _mm256_store_ps(or.add(24), ar3);
+            _mm256_store_ps(oi, ai0);
+            _mm256_store_ps(oi.add(8), ai1);
+            _mm256_store_ps(oi.add(16), ai2);
+            _mm256_store_ps(oi.add(24), ai3);
+        }
+
+        b += 32;
     }
 }
 
@@ -749,6 +876,36 @@ mod tests {
             eprintln!(
                 "partitions={num_partitions:2} median ({ROUNDS} alternating rounds): main_ref={ref_med:6.2} us/blk, scalar_r2c={scalar_med:6.2} us/blk (speedup={:.2}x)",
                 ref_med / scalar_med
+            );
+        }
+    }
+
+    #[test]
+    fn avx2_fma_matches_scalar_across_partitions() {
+        let n = 64usize;
+        let head = 23usize;
+        let mut ring = vec![Spectrum::ZERO; n];
+        let mut ir = vec![Spectrum::ZERO; n];
+        for p in 0..n {
+            for b in 0..HALF_BINS {
+                let x = ((p * 131 + b * 17) as f32).sin() * 0.5;
+                let y = ((p * 73 + b * 29) as f32).cos() * 0.5;
+                ring[p].re[b] = x;
+                ring[p].im[b] = y;
+                ir[p].re[b] = ((p * 41 + b * 11) as f32).cos() * 0.25;
+                ir[p].im[b] = ((p * 59 + b * 7) as f32).sin() * 0.25;
+            }
+        }
+        let mut scalar_out = Spectrum::ZERO;
+        let mut dispatch_out = Spectrum::ZERO;
+        accumulate_partitions_scalar(&ring, &ir, head, &mut scalar_out);
+        accumulate_partitions(&ring, &ir, head, &mut dispatch_out);
+        for b in 0..HALF_BINS {
+            let dr = (scalar_out.re[b] - dispatch_out.re[b]).abs();
+            let di = (scalar_out.im[b] - dispatch_out.im[b]).abs();
+            assert!(
+                dr < 1e-4 && di < 1e-4,
+                "bin {b}: re diff {dr}, im diff {di}"
             );
         }
     }

@@ -16,6 +16,7 @@ mothercore-formats.workspace = true
 mothercore-game.workspace = true
 opus-pure.workspace = true
 zlib-rs.workspace = true
+libdeflater.workspace = true
 blake3.workspace = true
 tracing.workspace = true
 mothercore-tracy.workspace = true

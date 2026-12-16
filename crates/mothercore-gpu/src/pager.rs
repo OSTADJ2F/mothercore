@@ -578,6 +578,46 @@ impl Locked {
         }
     }
 
+    /// Raises a budget asked for at launch back toward the title's own
+    /// (never past it, never past the card's room) while hand-outs keep
+    /// being refused with the pool full at the asked budget: the ask was
+    /// sized blind, and a storm of refusals is the title asking for them
+    /// again — lower-detail or missing streams, not a smaller card, are
+    /// the cost of holding it. Said once. A budget not asked for
+    /// ([`BUDGET_AUTO`], [`BUDGET_TITLES`]) never moves.
+    fn elastic_raise(&self) {
+        if BUDGET_FROM.load(Relaxed) != BUDGET_ASKED {
+            return;
+        }
+        if DENIAL_RUN.try_with(|r| r.get().1).unwrap_or(0) < DENIALS_TOLERATED {
+            return;
+        }
+        let budget = self.budget();
+        if self.used() < budget {
+            return;
+        }
+        let own = OWN.load(Relaxed);
+        let room = crate::cardmem::figures().map_or(own, |f| f.target());
+        let top = elastic_top(budget, own, room, BUDGET_ASKED);
+        if top <= budget {
+            return;
+        }
+        self.set_budget(top);
+        if !ELASTIC_SAID.swap(true, Relaxed) {
+            tracing::info!(
+                asked_mb = budget >> 20,
+                own_mb = own >> 20,
+                room_mb = room >> 20,
+                "streamed memory: hand-outs keep being refused with the pool full at the budget asked \
+                 for at launch ({} MB): it rises toward the title's own {} MB, no further than the card's \
+                 room ({})",
+                budget >> 20,
+                own >> 20,
+                room >> 20
+            );
+        }
+    }
+
     /// The budget the title sees, kept to its streaming pause; at every
     /// hand-out and release. In the pause, with a lowered budget and figures
     /// of the card, the budget stands at most at the pause's ceiling, never
@@ -1199,7 +1239,53 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
     // look or a change of the pause that came while it ran, or loans taken
     // back, are not left to the next hand-out or release (review on #2203).
     t.settle();
+    let yield_soon = !done && denied_too_long(FREES_LANDED.load(Relaxed));
+    if !done {
+        t.elastic_raise();
+    }
+    drop(t);
+    if done {
+        DENIAL_RUN.set((0, 0));
+    } else if yield_soon {
+        // Denied again and again while the pool stays full: hand the core
+        // to the threads that free memory instead of spinning on it.
+        std::thread::yield_now();
+    }
     done
+}
+
+/// Releases that handed memory back ([`free_map`]): while this count
+/// stands still, every further denial on a thread is it asking a full
+/// pool for what is not there.
+static FREES_LANDED: AtomicU64 = AtomicU64::new(0);
+
+/// Denials in a row (with no free landing between them) a thread takes
+/// before it starts yielding its core. A short run, like the title
+/// stepping down a level of detail, is answered at once and never gets
+/// near this.
+const DENIALS_TOLERATED: u32 = 16;
+
+thread_local! {
+    /// This thread's current run of denials, and the [`FREES_LANDED`]
+    /// count it was last measured against.
+    static DENIAL_RUN: std::cell::Cell<(u64, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Records one more denial of this thread's, `frees` the landed-free count
+/// as it is now; true once the run is longer than [`DENIALS_TOLERATED`].
+///
+/// When the pool is full the title's streaming threads retry their
+/// hand-outs in a tight loop, each retry taking the title's lock and a
+/// core away from the threads that would free memory. A yield is the
+/// cheap way out: it returns immediately when nobody else is ready and,
+/// unlike a timed wait, never sleeps out a timer tick (about 15.6 ms on
+/// Windows), so the frame thread is never held by it. Any free landing
+/// starts the run over.
+fn denied_too_long(frees: u64) -> bool {
+    let (measured, run) = DENIAL_RUN.get();
+    let run = if run == 0 || measured != frees { 1 } else { run.saturating_add(1) };
+    DENIAL_RUN.set((frees, run));
+    run > DENIALS_TOLERATED
 }
 
 /// [`alloc_map`] under the title's lock, `t`.
@@ -1352,6 +1438,8 @@ pub unsafe fn free_map(map: *mut u8) {
         }
     }
     t.settle();
+    // Denied threads measure from here: something may fit now.
+    FREES_LANDED.fetch_add(1, Relaxed);
 }
 
 /// The trim of the chunk at `at`, `size` bytes, to its first `kept` slots
@@ -1555,6 +1643,20 @@ fn refusals_line(
         mb(used),
         mb(budget),
     )
+}
+
+/// Whether the elastic raise was said.
+static ELASTIC_SAID: AtomicBool = AtomicBool::new(false);
+
+/// The budget an asked-for budget may rise to under refusal pressure
+/// ([`Locked::elastic_raise`]): the title's own, held to the card's room
+/// (`room`); never below what stands. A budget not asked for never moves.
+fn elastic_top(budget: u64, own: u64, room: u64, from: u8) -> u64 {
+    if from == BUDGET_ASKED {
+        budget.max(own.min(room))
+    } else {
+        budget
+    }
 }
 
 /// Refusals for the title's budget in one line's period (at least
@@ -1883,6 +1985,24 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    /// A thread denied more than the tolerated run in a row yields; a
+    /// free landing between denials, or a hand-out that succeeds, starts
+    /// its run over.
+    #[test]
+    fn a_thread_denied_too_long_in_a_row_starts_yielding() {
+        DENIAL_RUN.set((0, 0));
+        assert!((0..DENIALS_TOLERATED).all(|_| !denied_too_long(7)));
+        assert!(denied_too_long(7));
+        assert!(denied_too_long(7));
+        // A free landed since the last denial: a fresh run.
+        assert!(!denied_too_long(8));
+        assert!((1..DENIALS_TOLERATED).all(|_| !denied_too_long(8)));
+        assert!(denied_too_long(8));
+        // A hand-out that succeeded ends the run.
+        DENIAL_RUN.set((0, 0));
+        assert!(!denied_too_long(8));
+    }
+
     thread_local! {
         /// [`loan_past_room`] for this test thread.
         pub(super) static PAST_ROOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -2065,6 +2185,19 @@ mod tests {
         assert!(line.contains("in the last 60 s"), "{line}");
         assert!(line.contains("stream_budget"), "{line}");
         assert!(line.contains("--stream-budget"), "{line}");
+    }
+
+    #[test]
+    fn an_asked_budget_rises_toward_the_titles_own_under_the_cards_room() {
+        // Asked for 2600 MB, the title's own is 4000, the card has room for 3200.
+        assert_eq!(elastic_top(2600 << 20, 4000 << 20, 3200 << 20, BUDGET_ASKED), 3200 << 20);
+        // Room for all of the title's own.
+        assert_eq!(elastic_top(2600 << 20, 4000 << 20, u64::MAX, BUDGET_ASKED), 4000 << 20);
+        // Already past the title's own: stands.
+        assert_eq!(elastic_top(5000 << 20, 4000 << 20, u64::MAX, BUDGET_ASKED), 5000 << 20);
+        // Not asked for: never moves.
+        assert_eq!(elastic_top(2600 << 20, 4000 << 20, u64::MAX, BUDGET_AUTO), 2600 << 20);
+        assert_eq!(elastic_top(2600 << 20, 4000 << 20, u64::MAX, BUDGET_TITLES), 2600 << 20);
     }
 
     #[test]

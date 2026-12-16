@@ -97,10 +97,12 @@ static HEAP_BYTES: AtomicUsize = AtomicUsize::new(0);
 /// short locked hash operation per pair and no allocation on the free
 /// path, which is the trade for never trusting the title-writable
 /// header to choose a deallocation.
-static REGISTRY: std::sync::OnceLock<Mutex<HashMap<usize, Layout>>> = std::sync::OnceLock::new();
+static REGISTRY: [LazyLock<Mutex<HashMap<usize, Layout>>>; 32] =
+    [const { LazyLock::new(|| Mutex::new(HashMap::new())) }; 32];
 
-fn registry() -> &'static Mutex<HashMap<usize, Layout>> {
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+fn registry_for(user: usize) -> &'static Mutex<HashMap<usize, Layout>> {
+    // Mix in higher bits so page-aligned blocks also spread across shards.
+    &REGISTRY[((user >> 6) ^ (user >> 14)) & (REGISTRY.len() - 1)]
 }
 
 /// Records `user`'s layout in `registry`, reserving room for the entry
@@ -745,7 +747,7 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
         );
     }
     alloc_default(size, attributes, |user, layout| {
-        register_block(registry(), user, layout, |registry| registry.try_reserve(1))
+        register_block(registry_for(user), user, layout, |registry| registry.try_reserve(1))
     })
 }
 
@@ -814,7 +816,7 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
         // wrong base): only the layout recorded at allocation, keyed by
         // this exact pointer, may free the block. Anything else — an
         // interior or foreign pointer, a double free — frees nothing.
-        let layout = registry().lock().unwrap_or_else(|e| e.into_inner()).remove(&(user as usize));
+        let layout = registry_for(user as usize).lock().unwrap_or_else(|e| e.into_inner()).remove(&(user as usize));
         let Some(layout) = layout else {
             tracing::warn!(
                 "xmem: free of {:#x}, which is no live block of this allocator; nothing is freed",
@@ -1255,6 +1257,9 @@ pub extern "system" fn XMemMapPhysicalPages(
             mothercore_gpu::mapping_note(3, n as u64);
             return address;
         }
+    } else if pages.is_null() && n > 0 && unmapped_already(&physical, base, size) {
+        mothercore_gpu::mapping_note(3, n as u64);
+        return address;
     }
     // Until the pages are mapped again: `unmap` takes whole views away and
     // maps what stays of them again, and a mapped view is a reservation
@@ -1380,6 +1385,23 @@ fn mapped_pages(from: usize, to: usize, out: &mut Vec<(usize, [usize; 2])>) -> b
     true
 }
 
+/// Whether no mapped view overlaps `[base, base + size)`: unmapping it
+/// changes nothing and needs neither `title_memory_remapping` nor `unmap`.
+fn unmapped_already(physical: &Physical, base: usize, size: usize) -> bool {
+    let Some(end) = base.checked_add(size) else {
+        return false;
+    };
+    let overlaps_before = physical
+        .views
+        .range(..=base)
+        .next_back()
+        .is_some_and(|(&start, &(len, _))| start + len > base);
+    if overlaps_before {
+        return false;
+    }
+    physical.views.range(base..end).next().is_none()
+}
+
 /// Whether every page of `pages` is shown at `base` on, page after page, by
 /// the views mapped now: mapping them there again changes nothing.
 fn shown_already(physical: &Physical, base: usize, pages: &[usize]) -> bool {
@@ -1454,15 +1476,20 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
     let address = |i: usize| unsafe { *addresses.add(i) };
     // SAFETY: as above.
     let clear = |i: usize| pages.is_null() || unsafe { *pages.add(i) } == 0;
-    // Pages shown already where the title maps them stay out of the runs
-    // (a run with one of them inside would be taken away and mapped again
-    // whole, a gap over a page that does not change).
+    // Pages already in the requested state (already showing the wanted page,
+    // or already unmapped for a clear) stay out of the runs so they do not
+    // force a remapping lock or split/re-map adjacent views unnecessarily.
     let shown: Vec<bool> = {
         let physical = physical();
         (0..n)
             .map(|i| {
-                // SAFETY: inside the title's `n` pages.
-                !clear(i) && shown_already(&physical, address(i) as usize, unsafe { std::slice::from_raw_parts(pages.add(i), 1) })
+                let at = address(i) as usize;
+                if clear(i) {
+                    unmapped_already(&physical, at, PAGE)
+                } else {
+                    // SAFETY: inside the title's `n` pages.
+                    shown_already(&physical, at, unsafe { std::slice::from_raw_parts(pages.add(i), 1) })
+                }
             })
             .collect()
     };

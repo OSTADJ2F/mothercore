@@ -199,6 +199,49 @@ pub fn nv_heap_mb(layer: &Layer) -> Option<u32> {
     Some(mb)
 }
 
+/// Applies NVIDIA's driver shader heap profile for `mothercore.exe` via UAC elevation
+/// (`nv-profile --mb <size>`, or `nv-profile --remove` for the 512 MiB driver default).
+pub fn apply_nv_heap_elevated(layer: &Layer, mb: u32) -> Result<(), String> {
+    use crate::paths::{wide, wide_path};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let args = if mb <= 512 {
+        "nv-profile --remove".to_owned()
+    } else {
+        format!("nv-profile --mb {mb}")
+    };
+    let verb = wide("runas");
+    let file = wide_path(&layer.exe);
+    let params = wide(&args);
+    let dir = wide_path(&layer.bin);
+
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params.as_ptr();
+    info.lpDirectory = dir.as_ptr();
+    info.nShow = SW_HIDE;
+
+    // SAFETY: all wide string pointers remain live across the synchronous ShellExecuteExW call.
+    let ok = unsafe { ShellExecuteExW(&mut info) };
+    if ok == 0 {
+        return Err("UAC prompt cancelled or elevation failed.".to_owned());
+    }
+    if !info.hProcess.is_null() {
+        // SAFETY: valid process handle returned by ShellExecuteExW with SEE_MASK_NOCLOSEPROCESS.
+        unsafe {
+            WaitForSingleObject(info.hProcess, INFINITE);
+            CloseHandle(info.hProcess);
+        }
+    }
+    Ok(())
+}
+
 /// Whether `what` says the card stopped (device removed, a list that did not reset).
 pub fn is_gpu_crash(what: &str) -> bool {
     let w = what.to_ascii_lowercase();

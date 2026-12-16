@@ -141,6 +141,14 @@ static HAS_WAITING: AtomicBool = AtomicBool::new(false);
 /// 0 until the detour is placed.
 static PUSH: AtomicUsize = AtomicUsize::new(0);
 
+/// Whether freed slots are being held back from the title's pool at all
+/// (`desc_view_pool_free` detoured): while they are, a slot that held a
+/// buffer view keeps its host descriptor until it goes back
+/// (`crate::descriptor::host` `HostHeap::buffer_slot_freeing`).
+pub(crate) fn active() -> bool {
+    PUSH.load(std::sync::atomic::Ordering::Relaxed) != 0
+}
+
 const DEFERRED: usize = 0;
 const PUSHED: usize = 1;
 const EARLY: usize = 2;

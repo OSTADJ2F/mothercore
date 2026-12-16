@@ -77,8 +77,116 @@ const READABLE: usize = 100;
 /// Every save operation, so none sees another's half-made version.
 static SAVES: Mutex<()> = Mutex::new(());
 
+/// The lock of [`SAVES`] for an operation the title asked for, once every
+/// update submitted before it is written ([`wait_for_writes`]): a read, an
+/// enumeration, the quota or a delete sees the saves as if each submit had
+/// written at once.
 fn saves_lock() -> std::sync::MutexGuard<'static, ()> {
+    wait_for_writes();
+    saves_lock_now()
+}
+
+/// The lock of [`SAVES`] without waiting for the writer: for the writer.
+fn saves_lock_now() -> std::sync::MutexGuard<'static, ()> {
     SAVES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `MOTHERCORE_ASYNC_SAVES`: on unless an off word (`0`, `off`, `false`, `no`).
+fn parse_async_saves(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// Whether a submitted update is written by [`writer`], not on the title's
+/// thread in the submit (`MOTHERCORE_ASYNC_SAVES`).
+fn async_saves() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_async_saves(std::env::var("MOTHERCORE_ASYNC_SAVES").ok().as_deref());
+        tracing::info!(
+            on,
+            "game save: updates are written on a thread of ours, in order, and complete once on disk (MOTHERCORE_ASYNC_SAVES)"
+        );
+        on
+    })
+}
+
+/// Updates handed to [`writer`] and updates it has written, counted.
+struct Writes {
+    submitted: u64,
+    written: u64,
+}
+
+static WRITES: Mutex<Writes> = Mutex::new(Writes { submitted: 0, written: 0 });
+static WRITTEN: std::sync::Condvar = std::sync::Condvar::new();
+
+fn writes() -> std::sync::MutexGuard<'static, Writes> {
+    WRITES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Returns once every update handed to [`writer`] before the call is written
+/// (or failed). Never called on the writer thread.
+pub(crate) fn wait_for_writes() {
+    let mut w = writes();
+    let target = w.submitted;
+    while w.written < target {
+        w = WRITTEN.wait(w).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+/// An update to write and where its result goes.
+type Write = (Update, std::sync::mpsc::Sender<HRESULT>);
+
+/// The thread that writes submitted updates one at a time, in the order they
+/// were submitted; `None` if it could not be started (updates are then
+/// written in the submit, as with `MOTHERCORE_ASYNC_SAVES=0`).
+fn writer() -> Option<&'static std::sync::mpsc::Sender<Write>> {
+    static WRITER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<Write>>> = std::sync::OnceLock::new();
+    WRITER
+        .get_or_init(|| {
+            let (send, receive) = std::sync::mpsc::channel::<Write>();
+            let spawned = std::thread::Builder::new().name("mothercore-game-saves".into()).spawn(move || {
+                for (update, result) in receive {
+                    let hr = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let _saves = saves_lock_now();
+                        update.apply()
+                    }))
+                    .unwrap_or_else(|_| {
+                        tracing::error!(container = %update.name, "game save: writing the update panicked");
+                        NO_ACCESS
+                    });
+                    // Counted before the result is given: the completion can
+                    // run the title's callback, which may read the save.
+                    {
+                        let mut w = writes();
+                        w.written += 1;
+                        WRITTEN.notify_all();
+                    }
+                    let _ = result.send(hr);
+                }
+            });
+            match spawned {
+                Ok(_) => Some(send),
+                Err(e) => {
+                    tracing::warn!(%e, "game save: no writer thread; updates are written in the submit");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+/// Hands `update` to [`writer`], behind every update handed to it before:
+/// where its result will come, or `None` (no writer) for the caller to
+/// write it itself.
+fn queue_write(update: Update) -> Option<std::sync::mpsc::Receiver<HRESULT>> {
+    let writer = writer()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    // Counted and sent under one lock: a waiter that saw it counted waits
+    // for it, and the channel's order is the order of the counts.
+    let mut w = writes();
+    writer.send((update, send)).ok()?;
+    w.submitted += 1;
+    Some(receive)
 }
 
 /// `name` as a file name: letters, digits, `-` and `_` stay, every other
@@ -484,6 +592,7 @@ struct Container {
     name: String,
     dir: PathBuf,
 }
+#[derive(Clone)]
 struct Update {
     name: String,
     dir: PathBuf,
@@ -568,9 +677,15 @@ fn io_error(dir: &Path, e: &std::io::Error) -> HRESULT {
 }
 
 impl Update {
-    /// Applies the update as one new version of the container.
+    /// Applies the update as one new version of the container, on this
+    /// thread, after the updates submitted before it.
     fn submit(&self) -> HRESULT {
         let _saves = saves_lock();
+        self.apply()
+    }
+
+    /// [`Update::submit`] with [`SAVES`] held.
+    fn apply(&self) -> HRESULT {
         let current = match current(&self.dir) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -1276,9 +1391,25 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
     }
 }
 
+/// With `MOTHERCORE_ASYNC_SAVES` on (the default), the update is copied and
+/// handed to [`writer`] here, so the title's thread does not wait for the
+/// disk (each blob file is flushed to it before the version's rename); the
+/// call completes only once the version is committed, with what writing it
+/// gave. Updates are written in the order they were submitted, and every
+/// other save operation waits for those submitted before it ([`saves_lock`]).
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
-    let hr = get(update).map_or(E_INVALIDARG, Update::submit);
-    xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+    let Some(update) = get(update) else {
+        return xasync::finished(block, (&raw const SUBMIT).cast(), E_INVALIDARG);
+    };
+    if async_saves()
+        && let Some(written) = queue_write(update.clone())
+    {
+        return xasync::pending_with(block, (&raw const SUBMIT).cast(), move || {
+            let hr = written.recv().unwrap_or(NO_ACCESS);
+            if hr < 0 { Err(hr) } else { Ok(Vec::new()) }
+        });
+    }
+    xasync::finished(block, (&raw const SUBMIT).cast(), update.submit())
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {
     let none = std::ptr::null_mut();
