@@ -869,13 +869,31 @@ pub fn XAsyncBegin(
     });
     {
         let mut calls = lock(&CALLS);
-        if calls.contains_key(&(block as usize)) {
-            return E_INVALIDARG;
+        if let Some(old) = calls.get(&(block as usize)).cloned() {
+            if !lock(&old.state).done {
+                return E_INVALIDARG;
+            }
+            // The title is reusing the block with the previous result untaken:
+            // the old call is finished, so retire it the way a result take
+            // would (remove first, cleanup outside the lock) and begin anew
+            // instead of failing every later begin on this block.
+            calls.remove(&(block as usize));
+            drop(calls);
+            old.provider(OP_CLEANUP, block, 0, std::ptr::null_mut());
+            let mut calls = lock(&CALLS);
+            if calls.contains_key(&(block as usize)) {
+                return E_INVALIDARG;
+            }
+            let (status, size) = words(block);
+            status.store(E_PENDING as u32 as usize, Ordering::Release);
+            size.store(0, Ordering::Release);
+            calls.insert(block as usize, call.clone());
+        } else {
+            let (status, size) = words(block);
+            status.store(E_PENDING as u32 as usize, Ordering::Release);
+            size.store(0, Ordering::Release);
+            calls.insert(block as usize, call.clone());
         }
-        let (status, size) = words(block);
-        status.store(E_PENDING as u32 as usize, Ordering::Release);
-        size.store(0, Ordering::Release);
-        calls.insert(block as usize, call.clone());
     }
     // A failed begin fails the call, so the completion routine still runs.
     let hr = call.provider(OP_BEGIN, block, 0, std::ptr::null_mut());
@@ -887,9 +905,19 @@ pub fn XAsyncBegin(
 
 /// Queues the provider's `DoWork` on the block's work port.
 pub fn XAsyncSchedule(block: *mut AsyncBlock, delay_ms: u32) -> HRESULT {
-    extern "system" fn work(block: *mut c_void, canceled: bool) {
-        let block = block.cast::<AsyncBlock>();
+    // The task carries the exact call it was scheduled for: a delayed task
+    // firing after the block was completed and reused must not run the new
+    // call's work. Holding the `Arc` in the token also keeps the call's
+    // allocation (and thus its address) stable while the task is queued.
+    extern "system" fn work(context: *mut c_void, canceled: bool) {
+        // SAFETY: boxed by `XAsyncSchedule`, reclaimed here exactly once; a
+        // task dropped without running simply leaks the small token.
+        let (block, scheduled) =
+            *unsafe { Box::from_raw(context.cast::<(*mut AsyncBlock, Arc<Call>)>()) };
         let Some(call) = call(block) else { return };
+        if !Arc::ptr_eq(&call, &scheduled) || lock(&call.state).done {
+            return;
+        }
         let hr = if canceled {
             E_ABORT
         } else {
@@ -899,15 +927,24 @@ pub fn XAsyncSchedule(block: *mut AsyncBlock, delay_ms: u32) -> HRESULT {
             XAsyncComplete(block, hr, 0);
         }
     }
-    if block.is_null() || call(block).is_none() {
+    if block.is_null() {
         return E_INVALIDARG;
     }
+    let Some(call) = call(block) else {
+        return E_INVALIDARG;
+    };
     // SAFETY: a block in flight is valid.
     let handle = unsafe { (*block).queue };
-    match queue(handle) {
-        Some(queue) => queue.submit(WORK, delay_ms, Task::new(block.cast(), work)),
-        None => E_INVALIDARG,
+    let Some(queue) = queue(handle) else {
+        return E_INVALIDARG;
+    };
+    let token = Box::into_raw(Box::new((block, call))) as *mut c_void;
+    let hr = queue.submit(WORK, delay_ms, Task::new(token, work));
+    if hr != S_OK {
+        // SAFETY: never queued, so nothing else will reclaim the token.
+        drop(unsafe { Box::from_raw(token.cast::<(*mut AsyncBlock, Arc<Call>)>()) });
     }
+    hr
 }
 
 /// Records the result (the first one wins), wakes waiters and queues the
@@ -1487,6 +1524,44 @@ mod tests {
         let mut out = [0u8; 2];
         let mut used = 0usize;
         assert_eq!(XAsyncGetResult(&mut *block, identity2, out.len(), out.as_mut_ptr().cast(), &mut used), S_OK);
+        assert_eq!(used, 2);
+        assert_eq!(out, [9, 8]);
+        XTaskQueueCloseHandle(q);
+    }
+
+    #[test]
+    fn a_block_reused_with_its_result_untaken_begins_again() {
+        let q = manual_queue();
+        let mut block = Box::new(AsyncBlock {
+            queue: q,
+            context: std::ptr::null_mut(),
+            callback: None,
+            internal: [0; 4],
+        });
+        // First call finishes with a result that is never taken.
+        assert_eq!(
+            finished_with(&mut *block, 0x4444usize as *const c_void, Ok(vec![1, 2, 3])),
+            S_OK
+        );
+        assert_eq!(XAsyncGetStatus(&mut *block, true), S_OK);
+        // Reusing the block must retire the abandoned call, not fail forever.
+        assert_eq!(
+            finished_with(&mut *block, 0x5555usize as *const c_void, Ok(vec![9, 8])),
+            S_OK
+        );
+        assert_eq!(XAsyncGetStatus(&mut *block, true), S_OK);
+        let mut out = [0u8; 2];
+        let mut used = 0usize;
+        assert_eq!(
+            XAsyncGetResult(
+                &mut *block,
+                0x5555usize as *const c_void,
+                out.len(),
+                out.as_mut_ptr().cast(),
+                &mut used
+            ),
+            S_OK
+        );
         assert_eq!(used, 2);
         assert_eq!(out, [9, 8]);
         XTaskQueueCloseHandle(q);
