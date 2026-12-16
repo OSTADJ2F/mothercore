@@ -650,7 +650,7 @@ fn lay_out(
             target_mb = crate::cardmem::figures().map_or(0, |f| f.target() >> 20),
             "alias pool: {} (MOTHERCORE_ALIAS_SHARE unset: memory of their own where it fits with the stream and {} MB more)",
             if apart { "each member with memory of its own" } else { "members shared, their own does not fit" },
-            crate::cardmem::APART_SLACK >> 20,
+            crate::cardmem::figures().map_or(crate::cardmem::APART_SLACK, crate::cardmem::apart_slack) >> 20,
         );
         if apart {
             return Ok(Layout { apart: true, range, placement, heaps: Vec::new(), places: HashMap::new() });
@@ -689,6 +689,18 @@ fn lay_out(
             held += of_spares[i].0;
             heaps.push(heap);
             continue;
+        }
+        // No spare is large enough: the spares go before a heap is made (they are a let-go
+        // layout's own heaps, dropped once nothing placed in them is left). Kept beside the
+        // new heap, a mode change to a larger layout held both, and the frame stayed slow
+        // on the new one, also when it was taken again later.
+        if !spares.is_empty() {
+            tracing::info!(
+                spares = spares.len(),
+                need_mb = desc.SizeInBytes >> 20,
+                "alias pool: no spare heap is large enough for this layout: the spares are let go before one is made"
+            );
+            spares.clear();
         }
         let mut heap: Option<ID3D12Heap> = None;
         // SAFETY: plain creation.
