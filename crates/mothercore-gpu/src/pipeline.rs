@@ -142,6 +142,14 @@ pub(crate) struct Translated {
 }
 
 impl Shader {
+    /// The translation if it has been made already; unlike [`Shader::translated`]
+    /// this never triggers one, so callers that only coalesce pipelines whose
+    /// host code already exists (the maker's canonical-key dedup) stay free of
+    /// translation work on paths that would otherwise pass a pipeline over.
+    pub(crate) fn translated_if_done(&self) -> Option<&Translated> {
+        self.translated.get().and_then(|done| done.as_ref())
+    }
+
     /// The translation, made on first use; a shader that does not
     /// translate is logged once.
     pub(crate) fn translated(&self) -> Option<&Translated> {

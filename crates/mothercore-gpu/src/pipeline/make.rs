@@ -698,11 +698,14 @@ fn parse_hold_drawn(value: Option<&str>) -> bool {
     }
 }
 
-/// `MOTHERCORE_PIPELINE_BACKGROUND_THREADS` (0 to 32, default 0): the workers
+/// `MOTHERCORE_PIPELINE_BACKGROUND_THREADS` (0 to 32, default 4): the workers
 /// that make the speculative rest after a `drawn` hold ([`role`]). Beside them
-/// one foreground worker makes what the title waits for; `0` avoids speculative
-/// background compilation contending with gameplay recording threads while
-/// keeping every drawn pipeline compiled synchronously with zero dropped draws.
+/// one foreground worker makes what the title waits for. The default was 0,
+/// which left the rest lane (tens of thousands of queued pipelines after the
+/// hold) to drain only through gameplay asks at a few pipelines a second; the
+/// rest makers run at idle thread priority once the hold lifts, so they do not
+/// contend with gameplay recording threads, and every drawn pipeline is still
+/// compiled synchronously with zero dropped draws.
 fn background_workers() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();
     *COUNT.get_or_init(|| parse_background_workers(std::env::var("MOTHERCORE_PIPELINE_BACKGROUND_THREADS").ok().as_deref()))
@@ -712,7 +715,7 @@ fn parse_background_workers(value: Option<&str>) -> usize {
     value.and_then(|v| v.trim().parse::<usize>().ok()).map_or(BACKGROUND_WORKERS, |n| n.clamp(0, 32))
 }
 
-const BACKGROUND_WORKERS: usize = 0;
+const BACKGROUND_WORKERS: usize = 4;
 
 /// What a pipeline worker makes ([`role`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1358,6 +1361,44 @@ fn quad_key(key: &str) -> String {
 /// the same.
 static SHARED: Mutex<Option<HashMap<String, Arc<Pending>>>> = Mutex::new(None);
 
+/// Pipelines by canonical host key ([`canonical_host_key`]): distinct guest
+/// pipelines whose translated DXIL and host state are identical coalesce onto
+/// the one `Pending` already queued or made for them, instead of compiling
+/// the same host pipeline again. Only pipelines whose shaders are already
+/// translated take part (see [`canonical_host_key`]), so this never triggers
+/// translation work on creation paths that pass pipelines over untranslated.
+static HOST_SHARED: Mutex<Option<HashMap<String, Arc<Pending>>>> = Mutex::new(None);
+
+/// The canonical host identity of `p`: a BLAKE3 over each shader's stage and
+/// translated DXIL bytes (in order), plus the described graphics state (or
+/// "compute"). Two pipelines with the same key build the same host pipeline,
+/// so the second can share the first's build. `None` when the pipeline must
+/// not coalesce: a quad mask variant (its host code differs from its base's),
+/// or any shader not yet translated (reading it would force the translation
+/// this dedup exists to avoid repeating only once it has happened).
+fn canonical_host_key(p: &Pending) -> Option<String> {
+    if p.base.is_some() {
+        return None;
+    }
+    let mut hasher = blake3::Hasher::new();
+    for shader in &p.shaders {
+        let translated = shader.translated_if_done()?;
+        hasher.update(shader.stage.as_bytes());
+        hasher.update(&(translated.host.dxil.len() as u64).to_le_bytes());
+        hasher.update(&translated.host.dxil);
+    }
+    match &p.graphics {
+        Some(graphics) => {
+            hasher.update(b"gfx");
+            hasher.update(graphics.describe().as_bytes());
+        }
+        None => {
+            hasher.update(b"compute");
+        }
+    }
+    Some(hasher.finalize().to_hex()[..32].to_owned())
+}
+
 /// Graphics pipelines made and kept, and of them those a draw asked for
 /// in the last `frames` frames (for the metrics' lines: what releasing
 /// the long unused ones would give back). Walks every pipeline under the
@@ -1376,8 +1417,13 @@ pub(crate) fn use_counts(frames: u64) -> [u64; 2] {
     counts
 }
 
-/// The one pipeline with `p`'s key.
+/// The one pipeline with `p`'s key, or — when `p`'s translated host code and
+/// state match a pipeline already queued or made — that pipeline, so the
+/// identical host build is made once ([`canonical_host_key`]).
 pub(crate) fn shared(p: Pending) -> Arc<Pending> {
+    // Computed here, before the table's lock: hashing DXIL under the lock
+    // would stall every other creation behind it.
+    let host_key = canonical_host_key(&p);
     let mut shared = {
         let _diag = crate::telemetry::StageTimer::start(crate::telemetry::Stage::PsoWait);
         SHARED.lock().unwrap_or_else(|e| e.into_inner())
@@ -1387,6 +1433,17 @@ pub(crate) fn shared(p: Pending) -> Arc<Pending> {
     // where the new entry needs its own copy.
     if let Some(existing) = all.get(&p.key) {
         return existing.clone();
+    }
+    if let Some(host_key) = &host_key {
+        let mut hosts = HOST_SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        let hosts = hosts.get_or_insert_with(HashMap::new);
+        if let Some(leader) = hosts.get(host_key) {
+            return leader.clone();
+        }
+        let arc = Arc::new(p);
+        all.insert(arc.key.clone(), arc.clone());
+        hosts.insert(host_key.clone(), arc.clone());
+        return arc;
     }
     let arc = Arc::new(p);
     all.insert(arc.key.clone(), arc.clone());
@@ -2213,17 +2270,30 @@ impl Queue {
 
     /// Queues a pipeline (in the first lane if `first`, and counted in it
     /// then: [`Pending::first`]), or puts a queued one among those asked
-    /// for. Returns whether it is new to the queue, or `None` if nothing
-    /// changed.
+    /// for. An ask always promotes to the front of the asked lane — a draw
+    /// is waiting on it (`wait_for`), so the most recent ask is made first;
+    /// re-asking moves it there too and still reports the change (so
+    /// [`start`] wakes a worker), but is not new to the queue. Returns
+    /// whether it is new to the queue, or `None` if nothing changed.
     fn push(&mut self, p: &Arc<Pending>, priority: u8, first: bool) -> Option<bool> {
         let prev = p.queue_state.load(Ordering::Relaxed);
+        if priority == REQUESTED {
+            if prev >= MAKING {
+                // Already being made by a worker: nothing to queue or wake.
+                return None;
+            }
+            p.queue_state.store(REQUESTED, Ordering::Relaxed);
+            // One entry per pipeline in the lane: drop any earlier ask (and
+            // any stale copies of it) before promoting this one to the front.
+            self.requested.retain(|q| !Arc::ptr_eq(q, p));
+            self.requested.push_front(p.clone());
+            return Some(prev == NOT_QUEUED);
+        }
         if prev >= priority {
             return None;
         }
         p.queue_state.store(priority, Ordering::Relaxed);
-        if priority == REQUESTED {
-            self.requested.push_back(p.clone());
-        } else if first {
+        if first {
             p.first.store(true, Ordering::Relaxed);
             if p.computes() {
                 self.first_compute.push_back(p.clone());
@@ -3866,6 +3936,30 @@ mod tests {
     }
 
     #[test]
+    fn requested_asks_promote_to_the_front() {
+        let mut queue = Queue::new();
+        let [a, b] = [pending("vertex", "pa"), pending("vertex", "pb")];
+        assert_eq!(queue.push(&a, REQUESTED, false), Some(true));
+        assert_eq!(queue.push(&b, REQUESTED, false), Some(true));
+        // The newest ask is made first, and re-asking an already-asked
+        // pipeline promotes it again without counting it new (no second
+        // WAITING) while still reporting the change so a worker wakes.
+        assert_eq!(queue.push(&a, REQUESTED, false), Some(false));
+        assert_eq!(drained(&mut queue), ["pa", "pb"]);
+    }
+
+    #[test]
+    fn canonical_host_key_needs_translations_and_no_quad_base() {
+        // Nothing translated yet: reading a translation to dedup would force
+        // the very work coalescing avoids, so such pipelines never coalesce.
+        let p = pending("vertex", "fresh");
+        assert_eq!(canonical_host_key(&p), None);
+        // A quad mask variant's host code differs from its base's.
+        let quad = Pending::quad_of(&p);
+        assert_eq!(canonical_host_key(&quad), None);
+    }
+
+    #[test]
     fn queue_passes_over_one_a_title_thread_claimed() {
         let mut queue = Queue::new();
         let [a, b] = [pending("compute", "a"), pending("compute", "b")];
@@ -4087,6 +4181,7 @@ mod tests {
 
     #[test]
     fn background_workers_parse_within_0_to_32() {
+        assert_eq!(BACKGROUND_WORKERS, 4);
         assert_eq!(parse_background_workers(None), BACKGROUND_WORKERS);
         assert_eq!(parse_background_workers(Some("x")), BACKGROUND_WORKERS);
         assert_eq!(parse_background_workers(Some(" 4 ")), 4);
