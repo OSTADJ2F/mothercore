@@ -17,6 +17,9 @@ pub struct Hardware {
     pub screen_h: u32,
     pub hz: u32,
     pub ram_gb: f64,
+    /// The page files' total and still-available size, in GiB.
+    pub pagefile_total_gb: f64,
+    pub pagefile_avail_gb: f64,
     /// The card's driver as the registry has it: its version and its date (year, month, day).
     pub driver: Option<Driver>,
     /// Resizable BAR as `mothercore.exe adapter` finds it (the card's memory the processor maps),
@@ -205,6 +208,17 @@ pub fn memory() -> (u64, u64) {
     (m.ullTotalPhys, m.ullTotalPageFile)
 }
 
+/// The page files' still-available and total size, in bytes.
+pub fn pagefile() -> (u64, u64) {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: a sized structure.
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+        return (0, 0);
+    }
+    (m.ullAvailPageFile, m.ullTotalPageFile)
+}
+
 /// The primary screen's size in pixels and its refresh rate.
 fn screen() -> (u32, u32, u32) {
     use windows_sys::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
@@ -341,8 +355,9 @@ pub fn hardware(layer: Option<&Layer>) -> Hardware {
     }
     let (w, h, hz) = screen();
     let (ram, _) = memory();
+    let (pf_avail, pf_total) = pagefile();
     let driver = driver_of(&gpu);
-    Hardware { gpu, vram_gb, screen_w: w, screen_h: h, hz, ram_gb: ram as f64 / f64::from(1u32 << 30), driver, rebar, bar, bar_none }
+    Hardware { gpu, vram_gb, screen_w: w, screen_h: h, hz, ram_gb: ram as f64 / f64::from(1u32 << 30), pagefile_total_gb: pf_total as f64 / f64::from(1u32 << 30), pagefile_avail_gb: pf_avail as f64 / f64::from(1u32 << 30), driver, rebar, bar, bar_none }
 }
 
 /// The version of [`recommendation`]: a launcher that finds an older one in its settings
@@ -587,7 +602,7 @@ mod tests {
     }
 
     fn hw(gpu: &str, vram: f64, w: u32, h: u32, hz: u32) -> Hardware {
-        Hardware { gpu: gpu.into(), vram_gb: vram, screen_w: w, screen_h: h, hz, ram_gb: 32.0, driver: None, rebar: None, bar: None, bar_none: false }
+        Hardware { gpu: gpu.into(), vram_gb: vram, screen_w: w, screen_h: h, hz, ram_gb: 32.0, pagefile_total_gb: 48.0, pagefile_avail_gb: 40.0, driver: None, rebar: None, bar: None, bar_none: false }
     }
 
     #[test]

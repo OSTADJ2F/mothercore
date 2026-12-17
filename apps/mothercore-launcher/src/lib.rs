@@ -34,7 +34,7 @@ pub fn run_launcher(args: &[String]) -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1080.0, first_height(screen_height())])
+            .with_inner_size([1100.0, first_height(screen_height())])
             .with_min_inner_size([840.0, 580.0])
             .with_title("Mothercore Launcher")
             .with_icon(std::sync::Arc::new(ui::window_icon())),

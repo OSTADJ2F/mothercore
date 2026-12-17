@@ -27,6 +27,7 @@ pub(crate) enum Face {
     #[default]
     Plain,
     Names,
+    Mono,
 }
 
 impl Face {
@@ -35,6 +36,7 @@ impl Face {
         match self {
             Face::Plain => "Verdana",
             Face::Names => "Bahnschrift SemiBold Condensed",
+            Face::Mono => "Consolas",
         }
     }
 }
@@ -85,21 +87,25 @@ impl Canvas {
         align: Align,
         text: &str,
     ) -> f32 {
+        let mono = self.face == Face::Mono;
         // (Bahnschrift's condensed figures look smaller than Verdana's labels at one size.)
-        let size = if weight >= 600 && size <= 18.0 * self.k {
+        let size = if !mono && weight >= 600 && size <= 18.0 * self.k {
             size * FIGURES
         } else {
             size
+        };
+        let draw_face = if mono {
+            Face::Mono
+        } else if weight >= 600 {
+            Face::Names
+        } else {
+            self.face
         };
         let Some(found) = GDI.with(|g| {
             let mut g = g.borrow_mut();
             let g = g.get_or_insert_with(Gdi::new);
             // (As the settings menu: figures and headings in Bahnschrift, the rest in Verdana.)
-            g.choose(if weight >= 600 {
-                Face::Names
-            } else {
-                self.face
-            });
+            g.choose(draw_face);
             g.cached(size, weight, text)
         }) else {
             return 0.0;
@@ -110,11 +116,7 @@ impl Canvas {
         }
         .round() as i32;
         // (Bahnschrift's letters sit higher in their cell: the same middle as Segoe UI's.)
-        let lower = if narrow_here(if weight >= 600 {
-            Face::Names
-        } else {
-            self.face
-        }) {
+        let lower = if narrow_here(draw_face) {
             size * 0.08
         } else {
             0.0
@@ -149,15 +151,23 @@ impl Canvas {
     }
 
     pub fn measure(&self, size: f32, weight: i32, text: &str) -> f32 {
-        let size = if weight >= 600 && size <= 18.0 * self.k {
+        let mono = self.face == Face::Mono;
+        let size = if !mono && weight >= 600 && size <= 18.0 * self.k {
             size * FIGURES
         } else {
             size
         };
+        let draw_face = if mono {
+            Face::Mono
+        } else if weight >= 600 {
+            Face::Names
+        } else {
+            self.face
+        };
         GDI.with(|g| {
             let mut g = g.borrow_mut();
             let g = g.get_or_insert_with(Gdi::new);
-            g.choose(if weight >= 600 { Face::Names } else { self.face });
+            g.choose(draw_face);
             g.cached(size, weight, text).map_or(0.0, |f| f.0 as f32)
         })
     }
@@ -245,7 +255,7 @@ impl Canvas {
 
 /// Whether this thread's GDI draws `face` in one of Bahnschrift's.
 fn narrow_here(face: Face) -> bool {
-    face != Face::Plain
+    face == Face::Names
         && GDI.with(|g| {
             g.borrow()
                 .as_ref()

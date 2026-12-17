@@ -1,13 +1,15 @@
-//! The window's colour scheme (`theme` in the launcher's own settings): Mothercore's navy and
-//! coral, or the near-black violet-grey of the Dora launcher. Every colour the window paints —
-//! the panels, the cards, the buttons and the hero banner — is read from here while a frame is
-//! drawn, so the choice recolours the whole window and not only egui's own widgets.
+//! The window's colour schemes. Built-ins ship as embedded `themes/*.json` (Luna Bench default,
+//! Dora, Mothercore); extra or overriding files dropped in a `themes` folder beside the exe, in
+//! the working directory, or in the crate's `themes` folder are read at startup. Every colour
+//! the window paints is read from here while a frame is drawn.
 
 use eframe::egui::Color32;
 use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 /// One colour scheme: the window's own colours, plus the two that only the hero artwork needs.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub base: Color32,
     pub side: Color32,
@@ -41,7 +43,6 @@ pub struct Theme {
     pub nav_hint: Color32,
     pub banner_text: Color32,
     pub keycap: Color32,
-    /// The tint the hero artwork is drawn with: white leaves it as it was painted.
     pub hero_tint: Color32,
 }
 
@@ -82,45 +83,91 @@ pub const MOTHERCORE: Theme = Theme {
     hero_tint: Color32::from_rgb(255, 255, 255),
 };
 
-/// The near-black violet-grey of the Dora launcher.
+/// Dora's deep neutral dark-slate: `#0E0E12` grounds, `#16161D` cards, `#2A2A36` borders and
+/// the `#E8457C` pink accent used sparingly.
 pub const DORA: Theme = Theme {
-    base: Color32::from_rgb(16, 15, 22),
-    side: Color32::from_rgb(20, 19, 28),
-    page: Color32::from_rgb(24, 23, 32),
-    card: Color32::from_rgb(29, 28, 39),
-    card_line: Color32::from_rgb(52, 50, 68),
-    field: Color32::from_rgb(36, 35, 48),
-    field_hover: Color32::from_rgb(45, 44, 60),
-    field_down: Color32::from_rgb(29, 28, 39),
-    field_line: Color32::from_rgb(62, 59, 82),
-    field_off: Color32::from_rgb(29, 28, 39),
-    text: Color32::from_rgb(233, 231, 242),
-    sub: Color32::from_rgb(168, 162, 186),
-    dim: Color32::from_rgb(122, 117, 140),
-    white: Color32::from_rgb(255, 255, 255),
-    line: Color32::from_rgb(38, 36, 50),
-    accent: Color32::from_rgb(124, 108, 220),
-    accent_hover: Color32::from_rgb(142, 128, 236),
-    accent_down: Color32::from_rgb(96, 84, 190),
-    cyan: Color32::from_rgb(167, 152, 255),
-    cyan_hover: Color32::from_rgb(188, 176, 255),
-    off: Color32::from_rgb(54, 51, 70),
-    focus: Color32::from_rgb(167, 152, 255),
-    good: Color32::from_rgb(52, 211, 153),
-    warn: Color32::from_rgb(245, 196, 66),
-    bad: Color32::from_rgb(242, 92, 92),
-    nav_hover: Color32::from_rgb(32, 31, 44),
-    nav_sel: Color32::from_rgb(38, 36, 52),
-    nav_text: Color32::from_rgb(226, 223, 238),
-    nav_icon: Color32::from_rgb(186, 180, 206),
-    nav_hint: Color32::from_rgb(140, 135, 162),
-    banner_text: Color32::from_rgb(222, 219, 236),
-    keycap: Color32::from_rgb(80, 76, 104),
-    hero_tint: Color32::from_rgb(205, 195, 255),
+    base: Color32::from_rgb(14, 14, 18),
+    side: Color32::from_rgb(18, 18, 24),
+    page: Color32::from_rgb(14, 14, 18),
+    card: Color32::from_rgb(22, 22, 29),
+    card_line: Color32::from_rgb(42, 42, 54),
+    field: Color32::from_rgb(30, 30, 40),
+    field_hover: Color32::from_rgb(38, 38, 48),
+    field_down: Color32::from_rgb(22, 22, 29),
+    field_line: Color32::from_rgb(42, 42, 54),
+    field_off: Color32::from_rgb(22, 22, 29),
+    text: Color32::from_rgb(242, 243, 247),
+    sub: Color32::from_rgb(154, 156, 168),
+    dim: Color32::from_rgb(110, 112, 124),
+    white: Color32::from_rgb(242, 243, 247),
+    line: Color32::from_rgb(42, 42, 54),
+    accent: Color32::from_rgb(232, 69, 124),
+    accent_hover: Color32::from_rgb(255, 90, 146),
+    accent_down: Color32::from_rgb(210, 58, 108),
+    cyan: Color32::from_rgb(232, 69, 124),
+    cyan_hover: Color32::from_rgb(255, 90, 146),
+    off: Color32::from_rgb(40, 40, 52),
+    focus: Color32::from_rgb(232, 69, 124),
+    good: Color32::from_rgb(126, 216, 160),
+    warn: Color32::from_rgb(245, 184, 76),
+    bad: Color32::from_rgb(255, 130, 130),
+    nav_hover: Color32::from_rgb(30, 30, 40),
+    nav_sel: Color32::from_rgb(30, 30, 40),
+    nav_text: Color32::from_rgb(242, 243, 247),
+    nav_icon: Color32::from_rgb(154, 156, 168),
+    nav_hint: Color32::from_rgb(110, 112, 124),
+    banner_text: Color32::from_rgb(242, 243, 247),
+    keycap: Color32::from_rgb(42, 42, 54),
+    hero_tint: Color32::from_rgb(255, 255, 255),
 };
 
+/// Luna Bench: deep navy grounds (`#040B18`), glassy blue-black surfaces, crisp cyan-blue
+/// 1px borders and the `#0EA5E9` / `#38BDF8` accent. This is the unified launcher's default.
+pub const LUNA: Theme = Theme {
+    base: Color32::from_rgb(4, 11, 24),
+    side: Color32::from_rgb(7, 14, 28),
+    page: Color32::from_rgb(6, 13, 26),
+    card: Color32::from_rgb(11, 21, 38),
+    card_line: Color32::from_rgb(27, 53, 80),
+    field: Color32::from_rgb(14, 27, 46),
+    field_hover: Color32::from_rgb(22, 36, 54),
+    field_down: Color32::from_rgb(11, 21, 38),
+    field_line: Color32::from_rgb(30, 59, 87),
+    field_off: Color32::from_rgb(10, 19, 34),
+    text: Color32::from_rgb(232, 238, 249),
+    sub: Color32::from_rgb(135, 149, 173),
+    dim: Color32::from_rgb(95, 108, 131),
+    white: Color32::from_rgb(255, 255, 255),
+    line: Color32::from_rgb(16, 36, 58),
+    accent: Color32::from_rgb(14, 165, 233),
+    accent_hover: Color32::from_rgb(34, 211, 238),
+    accent_down: Color32::from_rgb(2, 132, 199),
+    cyan: Color32::from_rgb(56, 189, 248),
+    cyan_hover: Color32::from_rgb(125, 211, 252),
+    off: Color32::from_rgb(27, 42, 61),
+    focus: Color32::from_rgb(56, 189, 248),
+    good: Color32::from_rgb(34, 197, 94),
+    warn: Color32::from_rgb(245, 158, 11),
+    bad: Color32::from_rgb(239, 68, 68),
+    nav_hover: Color32::from_rgb(13, 26, 44),
+    nav_sel: Color32::from_rgb(19, 37, 59),
+    nav_text: Color32::from_rgb(232, 238, 249),
+    nav_icon: Color32::from_rgb(135, 149, 173),
+    nav_hint: Color32::from_rgb(95, 108, 131),
+    banner_text: Color32::from_rgb(215, 228, 245),
+    keycap: Color32::from_rgb(34, 56, 79),
+    hero_tint: Color32::from_rgb(255, 255, 255),
+};
+
+#[derive(Clone, Debug)]
+pub struct ThemeEntry {
+    pub id: String,
+    pub name: String,
+    pub theme: Theme,
+}
+
 thread_local! {
-    static CURRENT: RefCell<Theme> = const { RefCell::new(MOTHERCORE) };
+    static CURRENT: RefCell<Theme> = const { RefCell::new(LUNA) };
 }
 
 /// The scheme this frame is drawn in.
@@ -128,9 +175,225 @@ pub fn current() -> Theme {
     CURRENT.with(|c| *c.borrow())
 }
 
-/// Makes `theme` the scheme: `dora` for the violet-grey one, anything else for Mothercore's.
+/// Makes `theme` the scheme: an id or display name from [`catalogue`]; an unknown name falls back
+/// to Luna Bench.
 pub fn set(theme: &str) {
-    CURRENT.with(|c| *c.borrow_mut() = if theme == "dora" { DORA } else { MOTHERCORE });
+    let found = catalogue()
+        .iter()
+        .find(|e| e.id.eq_ignore_ascii_case(theme.trim()) || e.name.eq_ignore_ascii_case(theme.trim()))
+        .map(|e| e.theme)
+        .unwrap_or(LUNA);
+    CURRENT.with(|c| *c.borrow_mut() = found);
+}
+
+/// The default theme id.
+pub fn default_id() -> &'static str {
+    "luna"
+}
+
+fn embedded() -> [(&'static str, &'static str); 3] {
+    [
+        ("luna", include_str!("../themes/luna.json")),
+        ("dora", include_str!("../themes/dora.json")),
+        ("mothercore", include_str!("../themes/mothercore.json")),
+    ]
+}
+
+/// A theme's JSON: either flat colour keys or nested under `"colors"` / `"vars"`; string values
+/// are `#RRGGBB`, `#RRGGBBAA` or `#RGB`.
+pub fn parse_theme(text: &str, fallback_id: &str) -> Option<ThemeEntry> {
+    let pairs = json_string_pairs(text);
+    let get = |key: &str| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+    let id = get("id").unwrap_or(fallback_id).trim().to_owned();
+    let name = get("name").unwrap_or(&id).trim().to_owned();
+    let mut theme = match id.to_ascii_lowercase().as_str() {
+        "mothercore" => MOTHERCORE,
+        "dora" => DORA,
+        _ => LUNA,
+    };
+    for (key, value) in &pairs {
+        if let Some(c) = parse_colour(value) {
+            match key.as_str() {
+                "base" => theme.base = c,
+                "side" => theme.side = c,
+                "page" => theme.page = c,
+                "card" => theme.card = c,
+                "card_line" => theme.card_line = c,
+                "field" => theme.field = c,
+                "field_hover" => theme.field_hover = c,
+                "field_down" => theme.field_down = c,
+                "field_line" => theme.field_line = c,
+                "field_off" => theme.field_off = c,
+                "text" => theme.text = c,
+                "sub" => theme.sub = c,
+                "dim" => theme.dim = c,
+                "white" => theme.white = c,
+                "line" => theme.line = c,
+                "accent" => theme.accent = c,
+                "accent_hover" => theme.accent_hover = c,
+                "accent_down" => theme.accent_down = c,
+                "cyan" => theme.cyan = c,
+                "cyan_hover" => theme.cyan_hover = c,
+                "off" => theme.off = c,
+                "focus" => theme.focus = c,
+                "good" => theme.good = c,
+                "warn" => theme.warn = c,
+                "bad" => theme.bad = c,
+                "nav_hover" => theme.nav_hover = c,
+                "nav_sel" => theme.nav_sel = c,
+                "nav_text" => theme.nav_text = c,
+                "nav_icon" => theme.nav_icon = c,
+                "nav_hint" => theme.nav_hint = c,
+                "banner_text" => theme.banner_text = c,
+                "keycap" => theme.keycap = c,
+                "hero_tint" => theme.hero_tint = c,
+                _ => {}
+            }
+        }
+    }
+    Some(ThemeEntry { id, name, theme })
+}
+
+fn parse_colour(s: &str) -> Option<Color32> {
+    let t = s.trim();
+    let hex = t.strip_prefix('#')?;
+    let h = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let b = hex.as_bytes();
+    let byte = |i: usize| -> Option<u8> { Some(h(*b.get(i)?)? * 16 + h(*b.get(i + 1)?)?) };
+    match b.len() {
+        3 => {
+            let n = |i: usize| h(*b.get(i)?).map(|v| v * 17);
+            Some(Color32::from_rgb(n(0)?, n(1)?, n(2)?))
+        }
+        6 => Some(Color32::from_rgb(byte(0)?, byte(2)?, byte(4)?)),
+        8 => Some(Color32::from_rgba_unmultiplied(byte(0)?, byte(2)?, byte(4)?, byte(6)?)),
+        _ => None,
+    }
+}
+
+fn parse_json_string(text: &str, i: &mut usize) -> Option<String> {
+    let bytes = text.as_bytes();
+    while *i < bytes.len() && bytes[*i].is_ascii_whitespace() {
+        *i += 1;
+    }
+    if *i >= bytes.len() || bytes[*i] != b'"' {
+        return None;
+    }
+    *i += 1;
+    let mut out = String::new();
+    while *i < bytes.len() {
+        match bytes[*i] {
+            b'"' => {
+                *i += 1;
+                return Some(out);
+            }
+            b'\\' => {
+                *i += 1;
+                if *i >= bytes.len() {
+                    break;
+                }
+                match bytes[*i] {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let hex = text.get(*i + 1..*i + 5)?;
+                        let code = u32::from_str_radix(hex, 16).ok()?;
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                        }
+                        *i += 4;
+                    }
+                    other => out.push(other as char),
+                }
+                *i += 1;
+            }
+            _ => {
+                let ch = text[*i..].chars().next()?;
+                out.push(ch);
+                *i += ch.len_utf8();
+            }
+        }
+    }
+    None
+}
+
+/// Every `"key": "string"` pair in a JSON document, in order (any nesting).
+fn json_string_pairs(text: &str) -> Vec<(String, String)> {
+    let bytes = text.as_bytes();
+    let mut pairs = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i] != b'"' {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let Some(key) = parse_json_string(text, &mut i) else { break };
+        let mut j = i;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b':' {
+            let mut k = j + 1;
+            if let Some(value) = parse_json_string(text, &mut k) {
+                pairs.push((key, value));
+                i = k;
+            }
+        }
+    }
+    pairs
+}
+
+/// Every theme found at startup: embedded Luna/Dora/Mothercore, then any `themes/*.json` beside
+/// the exe, in the working directory, or in the crate folder (an entry with the same id replaces
+/// an earlier one; new ids are appended).
+pub fn catalogue() -> &'static [ThemeEntry] {
+    static CATALOGUE: OnceLock<Vec<ThemeEntry>> = OnceLock::new();
+    CATALOGUE.get_or_init(|| {
+        let mut list: Vec<ThemeEntry> = Vec::new();
+        for (id, json) in embedded() {
+            if let Some(entry) = parse_theme(json, id) {
+                list.push(entry);
+            }
+        }
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(parent) = exe.parent()
+        {
+            dirs.push(parent.join("themes"));
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            dirs.push(cwd.join("themes"));
+        }
+        dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("themes"));
+        for dir in dirs {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("json"))).collect();
+            files.sort();
+            for path in files {
+                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                let Some(entry) = parse_theme(&text, path.file_stem().and_then(|s| s.to_str()).unwrap_or("custom")) else { continue };
+                if let Some(slot) = list.iter_mut().find(|e| e.id.eq_ignore_ascii_case(&entry.id)) {
+                    *slot = entry;
+                } else {
+                    list.push(entry);
+                }
+            }
+        }
+        list
+    })
 }
 
 /// `c` at the alpha `a` of 255, as the window's overlays are painted.
@@ -185,3 +448,30 @@ colours!(
     keycap,
     hero_tint,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtins_parse_and_luna_is_default() {
+        for (id, json) in embedded() {
+            let entry = parse_theme(json, id).expect("theme");
+            assert_eq!(entry.id, id);
+        }
+        assert_eq!(parse_theme(include_str!("../themes/luna.json"), "luna").unwrap().theme, LUNA);
+        assert_eq!(parse_theme(include_str!("../themes/dora.json"), "dora").unwrap().theme, DORA);
+        assert_eq!(parse_theme(include_str!("../themes/mothercore.json"), "mothercore").unwrap().theme, MOTHERCORE);
+        assert!(catalogue().iter().any(|e| e.id == default_id()));
+    }
+
+    #[test]
+    fn custom_theme_json_overrides_colours() {
+        let json = r##"{ "id": "custom", "name": "Custom", "colors": { "base": "#010203", "accent": "#AABBCC", "badge": "#112233" } }"##;
+        let entry = parse_theme(json, "custom").unwrap();
+        assert_eq!(entry.name, "Custom");
+        assert_eq!(entry.theme.base, Color32::from_rgb(1, 2, 3));
+        assert_eq!(entry.theme.accent, Color32::from_rgb(0xAA, 0xBB, 0xCC));
+        assert_eq!(parse_colour("#abc"), Some(Color32::from_rgb(0xAA, 0xBB, 0xCC)));
+    }
+}

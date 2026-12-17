@@ -7,6 +7,7 @@ mod canvas;
 pub(crate) mod medium;
 mod paint;
 mod small;
+mod steam;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +30,13 @@ const MIN_RATE_MS: f64 = 100.0;
 /// Paints and displays the Mothercore Cyber-Glass Medium Performance HUD in the chosen corner.
 pub(crate) fn show_medium(snap: medium::MediumSnapshot) {
     let canvas = medium::paint(&snap);
+    let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
+    super::show_painted_in_corner(Arc::new(move |_w, _h| Some((strip.0, strip.1, strip.2.clone()))));
+}
+
+/// Paints and displays the compact Steam-style performance bar in the chosen corner.
+pub(crate) fn show_steam(snap: medium::MediumSnapshot) {
+    let canvas = steam::paint(&snap);
     let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
     super::show_painted_in_corner(Arc::new(move |_w, _h| Some((strip.0, strip.1, strip.2.clone()))));
 }

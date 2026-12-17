@@ -29,6 +29,44 @@ pub enum Size {
     Medium = 2,
 }
 
+/// The overlay's look: the stock Cyber-Glass Classic HUD, or the compact Steam-style bar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Style {
+    Classic,
+    Steam,
+}
+
+impl Style {
+    /// `MOTHERCORE_OVERLAY_STYLE`: `steam` selects the compact bar, anything else Classic.
+    pub fn of(value: &str) -> Style {
+        if value.trim().eq_ignore_ascii_case("steam") {
+            Style::Steam
+        } else {
+            Style::Classic
+        }
+    }
+}
+
+/// Set from the in-game settings menu (`overlay_style`); 0 follows `MOTHERCORE_OVERLAY_STYLE`.
+static STYLE: AtomicU32 = AtomicU32::new(0);
+
+/// Sets the overlay style at once from the settings menu (0: follow the environment/default).
+pub fn set_style(style: Style) {
+    STYLE.store(match style {
+        Style::Classic => 1,
+        Style::Steam => 2,
+    }, Ordering::Relaxed);
+}
+
+/// The overlay style: the in-game menu's choice, else `MOTHERCORE_OVERLAY_STYLE` (default Classic).
+pub fn style() -> Style {
+    match STYLE.load(Ordering::Relaxed) {
+        1 => Style::Classic,
+        2 => Style::Steam,
+        _ => Style::of(&std::env::var("MOTHERCORE_OVERLAY_STYLE").unwrap_or_default()),
+    }
+}
+
 impl Size {
     pub fn of(n: u32) -> Size {
         match n % 3 {
@@ -237,6 +275,15 @@ pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
 
 pub(crate) use sampler::frame;
 
+#[test]
+fn overlay_style_parses_steam_and_defaults_classic() {
+    assert_eq!(Style::of("steam"), Style::Steam);
+    assert_eq!(Style::of(" Steam "), Style::Steam);
+    assert_eq!(Style::of(""), Style::Classic);
+    assert_eq!(Style::of("classic"), Style::Classic);
+    assert_eq!(Style::of("other"), Style::Classic);
+}
+
 /// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Both F9
 /// panels use the mean duration of the slowest fraction of title frames.
 pub(super) fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f32; 3]> {
@@ -378,7 +425,10 @@ mod sampler {
             s.presents.pop_front();
         }
         let snap = s.medium_snapshot();
-        super::super::painted::show_medium(snap);
+        match super::style() {
+            super::Style::Steam => super::super::painted::show_steam(snap),
+            super::Style::Classic => super::super::painted::show_medium(snap),
+        }
     }
 
     fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
@@ -524,6 +574,7 @@ mod sampler {
                     _ => None,
                 }
             };
+            let low1_fps = super::frame_lows(self.minute.iter().copied()).map_or(0.0, |[one, _, _]| 1000.0 / f64::from(one.max(0.001)));
             let mut sorted: Vec<f32> = self.times.iter().copied().collect();
             sorted.sort_by(f32::total_cmp);
             let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
@@ -559,10 +610,15 @@ mod sampler {
             let dlss_on = dlss_name.as_deref().is_some_and(|n| n.to_ascii_uppercase().contains("DLSS"));
             let rt_on = crate::bvh::hooked();
             let antilag_on = crate::antilag::panel_status().is_some_and(|(on, _)| on);
+            let [_, _, pso_active, pso_being_made] = crate::pipeline::host_counts();
             super::super::painted::medium::MediumSnapshot {
                 fps,
                 shown_fps,
                 frame_ms,
+                low1_fps,
+                series_s: crate::console::current() == crate::console::Console::SeriesS,
+                pso_active,
+                pso_being_made,
                 stable,
                 counted: n > 0,
                 times: self.times.iter().copied().collect(),

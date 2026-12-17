@@ -137,6 +137,12 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
         first: Some("MOTHERCORE_PERF_OVERLAY"),
     },
+    Start {
+        key: "overlay_style",
+        store: Store::Menu,
+        values: &[("classic", "Classic"), ("steam", "Steam")],
+        first: Some("MOTHERCORE_OVERLAY_STYLE"),
+    },
     Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("MOTHERCORE_NO_ADVISOR") },
     Start {
         key: "panel_shown",
@@ -435,6 +441,11 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         // At once: the panels read it at their next painting.
         mothercore_gpu::overlay::panels::set(o.key, value);
         println!("settings       menu: {} -> {}", o.key, name(o.values[to].1));
+        return;
+    }
+    if o.key == "overlay_style" {
+        mothercore_gpu::overlay::perf::set_style(mothercore_gpu::overlay::perf::Style::of(value));
+        println!("settings       menu: overlay_style -> {}", name(o.values[to].1));
         return;
     }
     if o.key == "display_mode" {

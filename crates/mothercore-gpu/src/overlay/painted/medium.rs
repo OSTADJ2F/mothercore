@@ -22,6 +22,13 @@ pub(crate) struct MediumSnapshot {
     /// per game frame (`None` when FG is off or SDK reports <= 1 frame).
     pub shown_fps: Option<f64>,
     pub frame_ms: f64,
+    /// The 1% low of the last minute's frames, in frames per second (0 before enough frames).
+    pub low1_fps: f64,
+    /// Whether the title is running as Xbox Series S (otherwise Series X).
+    pub series_s: bool,
+    /// Host pipelines being made right now, and queued to be made (the `being_made` count).
+    pub pso_active: u64,
+    pub pso_being_made: u64,
     pub stable: bool,
     pub counted: bool,
     pub times: Vec<f32>,

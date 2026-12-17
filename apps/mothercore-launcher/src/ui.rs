@@ -1,7 +1,7 @@
-//! The window: the pages on the left (Game, Display, Quality, Controls, Advanced, Mods, Tools,
-//! and the language at the rail's foot), the footer (close on play, PLAY), as `launcher.ps1` drew
-//! them, and the work behind them (the update check, the downloads, the update) on threads of
-//! their own so that the window is never held.
+//! The window: the header (name, version, status, language), the pages on the left (Game,
+//! Display, Quality, Controls, Advanced, Mods, Tools), the footer (close on play, PLAY), as
+//! `launcher.ps1` drew them, and the work behind them (the update check, the downloads, the
+//! update) on threads of their own so that the window is never held.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -49,18 +49,17 @@ fn icon(points: f32) -> FontId {
 }
 
 /// The pages: id, text key, glyph.
-const PAGES: [(&str, &str, char); 8] = [
-    ("game", "tab_game", '\u{E7FC}'),
-    ("display", "tab_display", '\u{E7F4}'),
-    ("quality", "tab_quality", '\u{E91B}'),
-    ("controls", "tab_controls", '\u{E962}'),
-    ("options", "tab_options", '\u{E713}'),
-    ("advanced", "tab_advanced", '\u{E9E9}'),
+/// Dora's five tabs, in Dora's order (ids double as `last_tab` values).
+const PAGES: [(&str, &str, char); 5] = [
+    ("library", "tab_game", '\u{E7FC}'),
+    ("settings", "tab_options", '\u{E713}'),
     ("mods", "tab_mods", '\u{EA86}'),
-    ("tools", "tab_tools", '\u{E90F}'),
+    ("pcsetup", "tab_tools", '\u{E90F}'),
+    ("logs", "tab_display", '\u{E7F4}'),
 ];
 
-/// The system fonts the launcher draws with (Segoe UI, Bahnschrift, Segoe's icons), egui's own
+/// The system fonts the launcher draws with (Segoe UI Variable, then Segoe UI, then Inter
+/// where installed, Bahnschrift for the condensed faces, Segoe's icons), egui's own
 /// where one is missing; with `cjk`, Windows' Chinese fonts (Microsoft YaHei, JhengHei) behind
 /// them, for the Chinese texts (Segoe UI has no Han characters). Loaded only then: 20 MB and more.
 pub fn fonts(ctx: &egui::Context, cjk: bool) {
@@ -75,7 +74,9 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
         }
         false
     };
+    let var = load("segoe-var", &["SegUIVar.ttf", "segoeui-var.ttf", "seguivar.ttf"]);
     let ui = load("segoe", &["segoeui.ttf"]);
+    let inter = load("inter", &["Inter-Regular.otf", "Inter-Regular.ttf", "InterDisplay-Regular.otf"]);
     let semi = load("segoe-semibold", &["seguisb.ttf"]);
     let bahn = load("bahnschrift", &["bahnschrift.ttf"]);
     let icons = load("icons", &["SegoeIcons.ttf", "segmdl2.ttf"]);
@@ -88,10 +89,11 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
         }
     }
     let with = |first: &[&str]| -> Vec<String> { first.iter().map(|s| (*s).to_owned()).chain(fallback.iter().cloned()).collect() };
-    if ui {
-        defs.families.insert(FontFamily::Proportional, with(&["segoe"]));
+    let chain: Vec<&str> = [var.then_some("segoe-var"), ui.then_some("segoe"), inter.then_some("inter")].into_iter().flatten().collect();
+    if !chain.is_empty() {
+        defs.families.insert(FontFamily::Proportional, with(&chain));
     }
-    let semibold = if semi { with(&["segoe-semibold", "segoe"]) } else { with(&["segoe"]) };
+    let semibold = if semi { with(&["segoe-semibold", "segoe"]) } else { with(&chain) };
     defs.families.insert(FontFamily::Name("semibold".into()), semibold.clone());
     defs.families.insert(FontFamily::Name("cond".into()), if bahn { with(&["bahnschrift"]) } else { semibold.clone() });
     defs.families.insert(FontFamily::Name("head".into()), if bahn { with(&["bahnschrift"]) } else { semibold });
@@ -116,33 +118,18 @@ struct Palette {
     focus: Color32,
 }
 
-fn palette(theme: &str) -> Palette {
-    if theme == "dora" {
-        Palette {
-            page: Color32::from_rgb(24, 23, 32),
-            card: Color32::from_rgb(29, 28, 39),
-            field: Color32::from_rgb(36, 35, 48),
-            field_hover: Color32::from_rgb(45, 44, 60),
-            field_down: Color32::from_rgb(29, 28, 39),
-            field_line: Color32::from_rgb(62, 59, 82),
-            card_line: Color32::from_rgb(52, 50, 68),
-            text: Color32::from_rgb(233, 231, 242),
-            accent: Color32::from_rgb(124, 108, 220),
-            focus: Color32::from_rgb(167, 152, 255),
-        }
-    } else {
-        Palette {
-            page: c::page(),
-            card: c::card(),
-            field: c::field(),
-            field_hover: c::field_hover(),
-            field_down: c::field_down(),
-            field_line: c::field_line(),
-            card_line: c::card_line(),
-            text: c::text(),
-            accent: c::accent(),
-            focus: c::focus(),
-        }
+fn palette(_theme: &str) -> Palette {
+    Palette {
+        page: c::page(),
+        card: c::card(),
+        field: c::field(),
+        field_hover: c::field_hover(),
+        field_down: c::field_down(),
+        field_line: c::field_line(),
+        card_line: c::card_line(),
+        text: c::text(),
+        accent: c::accent(),
+        focus: c::focus(),
     }
 }
 
@@ -175,7 +162,7 @@ pub fn style(ctx: &egui::Context, theme: &str) {
         v.widgets.open.bg_stroke = Stroke::new(1.0, p.focus);
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.card_line);
         s.spacing.item_spacing = vec2(8.0, 4.0);
-        s.spacing.button_padding = vec2(12.0, 6.0);
+        s.spacing.button_padding = vec2(16.0, 7.0);
         s.spacing.interact_size = vec2(40.0, 32.0);
         s.text_styles.insert(egui::TextStyle::Body, body());
         s.text_styles.insert(egui::TextStyle::Button, body());
@@ -305,7 +292,7 @@ enum Missing {
     Agility,
 }
 
-/// Where the Game page goes on a click on what setup lacks (the rail's logo, the note beside
+/// Where the Game page goes on a click on what setup lacks (the header's pill, the note beside
 /// the hero's PLAY).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Goto {
@@ -332,7 +319,7 @@ pub struct App {
     /// When the window hid to the tray; the game must be seen running before its end brings
     /// the window back.
     tray_since: Option<std::time::Instant>,
-    /// What setup lacks, read once a frame (the rail's logo, the PLAY buttons and Enter go by it).
+    /// What setup lacks, read once a frame (the header, the PLAY buttons and Enter go by it).
     setup: Option<Missing>,
     /// Where the Game page is to go next, once drawn.
     goto: Option<Goto>,
@@ -385,6 +372,12 @@ pub struct App {
     textures: Option<crate::theme_fx::Textures>,
     /// A `Preload Shaders` run, in flight or finished, with its last progress.
     preload: Option<PreloadUi>,
+    /// Shader-cache file count/size and when they were last counted (the
+    /// Library numbers), and the Logs page's last-read log tail.
+    cache_files: u64,
+    cache_at: Option<std::time::Instant>,
+    log_tail: Vec<String>,
+    log_at: Option<std::time::Instant>,
 }
 
 /// A `Preload Shaders` run: the child, its last `PRELOAD_PROGRESS` counts, and its state.
@@ -501,6 +494,10 @@ impl App {
             scroll_to_memory: false,
             textures: None,
             preload: None,
+            cache_files: 0,
+            cache_at: None,
+            log_tail: Vec::new(),
+            log_at: None,
             root,
         };
         app.take_f10_changes();
@@ -532,12 +529,10 @@ impl App {
         matches!(self.lang, Lang::ZhCn | Lang::ZhTw)
     }
 
-    /// The chosen colour scheme (`mothercore` or `dora`); anything else is Mothercore's.
+    /// The chosen colour scheme id from `themes/*.json` (Luna Bench by default).
     pub fn theme(&self) -> &str {
-        match self.s.get("theme") {
-            "dora" => "dora",
-            _ => "mothercore",
-        }
+        let t = self.s.get("theme");
+        if t.is_empty() { crate::theme::default_id() } else { t }
     }
 
     /// Hides the window to the tray instead of closing it when the game starts (`tray` with
@@ -674,12 +669,12 @@ impl App {
             // As tall as the buttons (a layout of its own would take the height left).
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
                 if let Some(no) = no_label
-                    && button(ui, no, false, 96.0, 32.0).clicked()
+                    && button(ui, no, false, 112.0, 34.0).clicked()
                 {
                     answer = Some(false);
                 }
                 ui.add_space(8.0);
-                if button(ui, yes_label, true, 96.0, 32.0).clicked() {
+                if button(ui, yes_label, true, 112.0, 34.0).clicked() {
                     answer = Some(true);
                 }
             });
@@ -1682,7 +1677,7 @@ impl App {
         let mut play = false;
         ctx.input(|i| {
             if i.modifiers.ctrl && !i.modifiers.alt {
-                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8];
+                let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5];
                 for (n, k) in keys.iter().enumerate() {
                     if i.key_pressed(*k) {
                         self.page = n;
@@ -1711,7 +1706,8 @@ fn paint_text(ui: &egui::Ui, pos: egui::Pos2, anchor: Align2, s: &str, font: Fon
     ui.painter().text(pos, anchor, s, font, color)
 }
 
-/// A section heading (upper case, electric cyan accent, with subtle horizontal rule).
+/// A section heading (upper case, secondary text colour, with subtle horizontal rule;
+/// the accent is kept for the active tab, primary buttons and status indicators only).
 fn head(ui: &mut egui::Ui, s: &str, first: bool) {
     if !first {
         ui.add_space(14.0);
@@ -1719,10 +1715,10 @@ fn head(ui: &mut egui::Ui, s: &str, first: bool) {
     ui.add_space(4.0);
     let text = s.to_uppercase();
     let font = cond(11.5);
-    let tw = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), c::cyan()).size().x);
+    let tw = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), c::sub()).size().x);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(120.0), 20.0), Sense::hover());
     let p = ui.painter();
-    p.text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, text, font, c::cyan());
+    p.text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, text, font, c::sub());
     let line_x = rect.left() + tw + 12.0;
     if line_x < rect.right() {
         p.hline(line_x..=rect.right(), rect.center().y, Stroke::new(1.0, c::line()));
@@ -1741,8 +1737,8 @@ fn card_why(ui: &mut egui::Ui, title: &str, note: &str, more: &str, why: &str, e
     egui::Frame::new()
         .fill(c::card())
         .stroke(Stroke::new(1.0, c::card_line()))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(16, 11))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::Sides::new().shrink_left().spacing(24.0).show(
@@ -1858,15 +1854,22 @@ fn picker(ui: &mut egui::Ui, id: &str, values: &[String], labels: &[String], cur
     false
 }
 
-/// A button: the accent's (`primary`) or the fields' colours.
+/// A button: the accent's (`primary`) or the fields' colours. Both at a standard
+/// 13-14px semibold size; the primary stands out by its solid accent fill, a crisp
+/// 1px inner highlight and generous horizontal padding, not by giant text.
 fn button(ui: &mut egui::Ui, s: &str, primary: bool, min_width: f32, height: f32) -> egui::Response {
     let enabled = ui.is_enabled();
     let (fill, stroke, color) = if primary {
-        (if enabled { c::accent() } else { c::off() }, Stroke::NONE, if enabled { c::white() } else { c::dim() })
+        (
+            if enabled { c::accent() } else { c::off() },
+            Stroke::new(1.0, Color32::from_white_alpha(70)),
+            if enabled { Color32::WHITE } else { c::dim() },
+        )
     } else {
         (if enabled { c::field() } else { c::field_off() }, Stroke::new(1.0, c::field_line()), if enabled { c::text() } else { c::dim() })
     };
-    let b = egui::Button::new(RichText::new(s).color(color).font(if primary { cond(17.0) } else { body() }))
+    let font = FontId::new(pt(10.5), FontFamily::Name("semibold".into()));
+    let b = egui::Button::new(RichText::new(s).color(color).font(font))
         .fill(fill)
         .stroke(stroke)
         .corner_radius(CornerRadius::same(if primary { 6 } else { 5 }))
@@ -1903,6 +1906,40 @@ fn banner(ui: &mut egui::Ui, s: &str, warn: bool) {
     ui.add_space(4.0);
 }
 
+/// A sidebar block: 10 in from the sidebar's left and as wide as its navigation rows, laid out
+/// top down. A frame shown straight in a row lays its texts side by side, past the sidebar's edge.
+fn column(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - 10.0).max(120.0));
+            add(ui);
+        });
+    });
+}
+
+/// `s` with its end kept and a leading ellipsis where it was cut, to fit `max_w` in `font`:
+/// a game path ends in the game's name, which `fit_text` would cut off.
+fn tail_text(ui: &egui::Ui, s: &str, font: &FontId, max_w: f32) -> String {
+    let width = |t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE).size().x);
+    if width(s) <= max_w {
+        return s.to_owned();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let tail = |kept: usize| format!("…{}", chars[chars.len() - kept..].iter().collect::<String>());
+    // The longest tail that fits, found by halving what is left to look at.
+    let (mut fits, mut over) = (1, chars.len());
+    while fits < over {
+        let mid = (fits + over).div_ceil(2);
+        if width(&tail(mid)) <= max_w {
+            fits = mid;
+        } else {
+            over = mid - 1;
+        }
+    }
+    tail(fits)
+}
+
 impl App {
     fn toggle_card(&mut self, ui: &mut egui::Ui, key: &str, title: &str, note: &str, enabled: bool) {
         let (on, off) = (self.t("on"), self.t("off"));
@@ -1926,47 +1963,511 @@ impl App {
         changed
     }
 
-    /// The language, chosen at the foot of the rail: the current one's short name on the button
-    /// (English as EN; a region's own variant, such as the two Chinese, as its word, which fits
-    /// where its code does not), the full names in the list.
-    fn language(&mut self, ui: &mut egui::Ui) {
-        let code = self.lang.code().to_owned();
+    fn header(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        let cy = rect.center().y;
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c::line()));
+
+        // Left: subtle current page label & build version.
+        let page_title = self.t(PAGES[self.page].1).to_uppercase();
+        paint_text(ui, pos2(rect.left() + 24.0, cy), Align2::LEFT_CENTER, &page_title, cond(12.5), c::text());
+        let ver_text = match &self.check {
+            Check::New(r) => format!("v{}  ·  {}", self.root.version, fmt(self.t("upd_banner"), &[&r.version_text()])),
+            _ => format!("v{}", self.root.version),
+        };
+        let ver_col = if matches!(self.check, Check::New(_)) { c::accent() } else { c::dim() };
+        let tw = ui.fonts_mut(|f| f.layout_no_wrap(page_title, cond(12.5), c::text()).size().x);
+        paint_text(ui, pos2(rect.left() + 36.0 + tw, cy), Align2::LEFT_CENTER, &ver_text, small(), ver_col);
+
+        // Right: compact language picker and spaced uppercase quick navigation.
+        let mut lang_value = self.lang.code().to_owned();
         let langs: Vec<String> = Lang::ALL.iter().map(|l| l.code().to_owned()).collect();
         let names: Vec<String> = Lang::ALL.iter().map(|l| l.name().to_owned()).collect();
-        let current = langs.iter().position(|l| l == &code).unwrap_or(usize::MAX);
-        let short = match names.get(current) {
-            Some(name) if code.contains('-') => name.chars().take(2).collect::<String>(),
-            _ => code.to_uppercase(),
-        };
-        let mut picked = current;
-        // The rail is 68 wide: the button is centred in it, above the divider, and its text is
-        // cut rather than wrapped or widened.
-        let rail = ui.max_rect();
-        let slot = Rect::from_center_size(pos2(rail.center().x, rail.bottom() - 108.0 - 36.0), vec2(56.0, 26.0));
-        let combo = ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
-            ui.with_layout(Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
-                egui::ComboBox::from_id_salt("ui_language")
-                    .width(56.0)
-                    .wrap_mode(egui::TextWrapMode::Truncate)
-                    .selected_text(RichText::new(short).font(strong()).color(c::text()))
-                    .icon(|ui, rect, visuals, _| crate::theme_fx::paint_chevron(ui.painter(), rect.center(), visuals.fg_stroke.color))
-                    .show_ui(ui, |ui| {
-                        for (i, l) in names.iter().enumerate() {
-                            ui.selectable_value(&mut picked, i, RichText::new(l).font(body()));
-                        }
-                    });
-            });
-        });
-        combo.response.on_hover_text(self.t("lang_tip"));
-        // A pick the list offers, and another language than the one in use.
-        if let Some(chosen) = langs.get(picked).filter(|l| **l != code) {
-            self.s.set("ui_language", chosen.as_str());
-            self.lang = App::lang_of(chosen);
+        let lang_rect = Rect::from_min_size(pos2(rect.right() - 20.0 - 118.0, cy - 13.0), vec2(118.0, 26.0));
+        let mut changed = false;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(lang_rect), |ui| {
+            changed = picker(ui, "ui_language", &langs, &names, &mut lang_value, 114.0);
+        })
+        .response
+        .on_hover_text(self.t("lang_tip"));
+        if changed {
+            self.s.set("ui_language", lang_value.as_str());
+            self.lang = App::lang_of(&lang_value);
             if matches!(self.lang, Lang::ZhCn | Lang::ZhTw) {
                 fonts(ui.ctx(), true);
             }
             self.lang_arg = None;
         }
+
+        let quick_tabs: [(&str, usize); 5] = [
+            ("HOME", 0),
+            ("QUALITY", 2),
+            ("MEMORY", 2),
+            ("MODS", 6),
+            ("TOOLS", 7),
+        ];
+        let nav_font = FontId::new(11.0, FontFamily::Name("semibold".into()));
+        let mut x = lang_rect.left() - 24.0;
+        for (label, target_page) in quick_tabs.iter().rev() {
+            let tracked = label.chars().map(|ch| ch.to_string()).collect::<Vec<_>>().join(" ");
+            let w = ui.fonts_mut(|f| f.layout_no_wrap(tracked.clone(), nav_font.clone(), c::text()).size().x);
+            let r = Rect::from_min_size(pos2(x - w - 12.0, cy - 13.0), vec2(w + 12.0, 26.0));
+            let resp = ui.interact(r, ui.scope_id().with(("top_nav", *label)), Sense::click());
+            let active = self.page == *target_page && *label != "MEMORY";
+            let col = if active {
+                c::white()
+            } else if resp.hovered() {
+                c::cyan_hover()
+            } else {
+                c::sub()
+            };
+            paint_text(ui, r.center(), Align2::CENTER_CENTER, &tracked, nav_font.clone(), col);
+            if active {
+                ui.painter().hline(r.left() + 6.0..=r.right() - 6.0, rect.bottom() - 1.5, Stroke::new(1.5, c::cyan()));
+            }
+            if resp.clicked() {
+                self.page = *target_page;
+                if *label == "MEMORY" {
+                    self.scroll_to_memory = true;
+                }
+            }
+            x = r.left() - 14.0;
+        }
+
+        // What setup lacks, named (the Status list's words), and a click leads to where it is
+        // put right; "Ready to play" when nothing lacks. The pill grows left from the quick
+        // tabs; a long text is cut to fit (the tooltip has all of it).
+        let t = ui.input(|i| i.time);
+        let missing = self.setup;
+        let full = match missing {
+            Some(m) => self.missing_text(m),
+            None => self.t("ready").to_owned(),
+        };
+        let room = x - 12.0 - (rect.left() + 340.0);
+        if room > 40.0 {
+            let label = crate::theme_fx::fit_text(ui, &full, &strong(), room.max(120.0));
+            let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), strong(), c::text()).size().x);
+            let w = tw + if missing.is_some() { 62.0 } else { 44.0 };
+            let pill = Rect::from_min_size(pos2(x - 12.0 - w, cy - 15.0), vec2(w, 30.0));
+            let resp = ui.interact(pill, ui.scope_id().with("pill"), if missing.is_some() { Sense::click() } else { Sense::hover() });
+            let p = ui.painter();
+            if let Some(m) = missing {
+                p.rect_filled(pill, CornerRadius::same(15), if resp.hovered() { c::accent_hover() } else { c::accent() });
+                p.circle_filled(pos2(pill.left() + 16.0, cy), 3.8, c::white());
+                paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::white());
+                crate::theme_fx::paint_chevron(ui.painter(), pos2(pill.right() - 18.0, cy), c::white());
+                let tip = self.t(if matches!(m, Missing::Game(_)) { "missing_tip_game" } else { "missing_tip" });
+                if resp.on_hover_text(format!("{full}\n{tip}")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.fix_setup();
+                }
+            } else {
+                p.rect_filled(pill, CornerRadius::same(15), c::card());
+                p.rect_stroke(pill, CornerRadius::same(15), Stroke::new(1.0, c::alpha(c::good(), 85)), StrokeKind::Inside);
+                crate::theme_fx::paint_pulse_dot(ui, pos2(pill.left() + 16.0, cy), c::good(), t);
+                paint_text(ui, pos2(pill.left() + 28.0, cy), Align2::LEFT_CENTER, &label, strong(), c::text());
+            }
+        }
+    }
+
+    /// Dora's top bar: the mark and wordmark, the divider, the five tabs, then the
+
+
+    /// The left sidebar: the one game (folder path, readiness), its console and bench
+    /// profiles, the find-game auto-detect, and the shader-cache numbers. Mothercore is
+    /// for Mothercore alone, so there is no game list here: the single game folder is
+    /// picked in Library (or found by the scan), never added to a library.
+    ///
+    /// The blocks stack taller than the sidebar is in the least window, so they scroll above a
+    /// strip kept for the version.
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        let body = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 20.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            egui::ScrollArea::vertical().id_salt("sidebar").auto_shrink([false, false]).show(ui, |ui| self.sidebar_body(ui));
+        });
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            ui.label(RichText::new(format!("v{}", self.root.version)).font(small()).color(c::dim()));
+        });
+    }
+
+    fn sidebar_body(&mut self, ui: &mut egui::Ui) {
+        let nav_w = (ui.available_width() - 20.0).max(120.0);
+        let dir = self.s.get("game_dir").to_owned();
+        let name = if dir.is_empty() {
+            "No game selected".to_owned()
+        } else {
+            paths::GAME_EXE.to_owned()
+        };
+        // Header: the exact Mothercore emblem (same asset and rail rendering as
+        // mothercore-launcher) beside the Mothercore wordmark and version badge.
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            let (mark_rect, mark_resp) = ui.allocate_exact_size(vec2(36.0, 36.0), egui::Sense::click());
+            match &self.textures {
+                Some(tex) => crate::theme_fx::paint_rail_logo(ui, &tex.logo, mark_rect.center(), 36.0, self.setup.is_none()),
+                None => {
+                    ui.painter().rect_filled(mark_rect, CornerRadius::same(8), c::accent());
+                    paint_text(ui, mark_rect.center(), Align2::CENTER_CENTER, "F", head_font(20.0), c::white());
+                }
+            }
+            if mark_resp.clicked() {
+                if self.setup.is_some() {
+                    self.fix_setup();
+                } else {
+                    self.page = 0;
+                }
+            }
+            mark_resp.on_hover_text(match self.setup {
+                Some(m) => self.missing_text(m),
+                None => self.t("ready").to_owned(),
+            });
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Mothercore").font(FontId::new(14.5, FontFamily::Name("semibold".into()))).color(c::text()));
+                ui.label(RichText::new(format!("LUNA BENCH · v{}", self.root.version)).font(small()).color(c::dim()));
+            });
+        });
+        ui.add_space(14.0);
+        // Primary navigation: a vertical stack (Ctrl+1-5 and PageUp/PageDown still cycle).
+        for (n, label) in ["Library", "Settings", "Mods", "PC Setup", "Logs"].iter().enumerate() {
+            let active = self.page == n;
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                let (r, resp) = ui.allocate_exact_size(vec2(nav_w, 36.0), egui::Sense::click());
+                if active {
+                    ui.painter().rect_filled(r, CornerRadius::same(5), c::nav_sel());
+                    let bar = Rect::from_min_size(pos2(r.left(), r.top() + 7.0), vec2(3.0, r.height() - 14.0));
+                    ui.painter().rect_filled(bar, CornerRadius::same(1), c::accent());
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(r, CornerRadius::same(5), c::nav_hover());
+                }
+                let col = if active { c::text() } else { c::sub() };
+                let glyph = PAGES[n].2.to_string();
+                paint_text(ui, pos2(r.left() + 16.0, r.center().y), Align2::CENTER_CENTER, &glyph, icon(13.0), col);
+                paint_text(
+                    ui,
+                    pos2(r.left() + 40.0, r.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::new(13.0, FontFamily::Name("semibold".into())),
+                    col,
+                );
+                if resp.clicked() {
+                    self.page = n;
+                }
+            });
+            ui.add_space(2.0);
+        }
+        ui.add_space(12.0);
+        // The blocks below are each as wide as the navigation rows and laid out top down, so
+        // nothing in them runs past the sidebar's edge.
+        column(ui, |ui| {
+            egui::Frame::new()
+                .fill(c::nav_sel())
+                .stroke(Stroke::new(1.0, c::line()))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(name).font(body()).color(c::text()).strong()).wrap());
+                    // The path ends in the game's name, so its end is kept and the whole of it
+                    // waits under the pointer.
+                    let sub = if dir.is_empty() {
+                        "Pick the game folder to begin".to_owned()
+                    } else {
+                        tail_text(ui, &dir, &desc(), ui.available_width())
+                    };
+                    let shown = ui.add(egui::Label::new(RichText::new(sub).font(desc()).color(c::sub())).truncate());
+                    if !dir.is_empty() {
+                        shown.on_hover_text(dir.as_str());
+                    }
+                    match self.setup {
+                        Some(m) => {
+                            ui.add(egui::Label::new(RichText::new(self.missing_text(m)).font(small()).color(c::accent())).wrap());
+                        }
+                        None => {
+                            ui.add(egui::Label::new(RichText::new(self.t("ready")).font(small()).color(c::good())).wrap());
+                        }
+                    }
+                });
+        });
+        ui.add_space(10.0);
+        // The two consoles split the row between them.
+        column(ui, |ui| {
+            let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+            let series = self.s.get("console").to_owned();
+            ui.horizontal(|ui| {
+                if chip(ui, "Series S", series == "series-s", w, 32.0).clicked() {
+                    self.s.set("console", "series-s");
+                }
+                if chip(ui, "Series X", series == "series-x", w, 32.0).clicked() {
+                    self.s.set("console", "series-x");
+                }
+            });
+        });
+        ui.add_space(10.0);
+        // The bench profile as a compact dropdown, above the find-game button.
+        column(ui, |ui| {
+            ui.label(RichText::new("Bench profile").font(small()).color(c::dim()));
+            let room = ui.available_width();
+            let mut bench = self.s.get("bench_mode").to_owned();
+            let values: Vec<String> = ["off", "series-s", "series-x"].iter().map(|s| (*s).to_owned()).collect();
+            let labels: Vec<String> = ["Off", "Series S", "Series X"].iter().map(|s| (*s).to_owned()).collect();
+            if picker(ui, "bench_mode", &values, &labels, &mut bench, room) {
+                self.s.set("bench_mode", &bench);
+            }
+            ui.add_space(4.0);
+            if button(ui, "Find game", false, room, 34.0).clicked() && self.folder_rx.is_none() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::paths::find_game());
+                });
+                self.folder_rx = Some((rx, "game_dir"));
+            }
+        });
+        ui.add_space(14.0);
+        column(ui, |ui| {
+            egui::Frame::new()
+                .fill(c::card())
+                .stroke(Stroke::new(1.0, c::card_line()))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new("SHADER CACHE").font(cond(11.5)).color(c::dim())).wrap());
+                    ui.add(egui::Label::new(RichText::new(format!("{} pipelines", self.cache_files)).font(body()).color(c::text())).wrap());
+                    ui.add(egui::Label::new(RichText::new(format!("{} MB on disk", self.cache_mb.unwrap_or(0))).font(desc()).color(c::sub())).wrap());
+                });
+        });
+        // The language picker, moved down from the old top bar.
+        ui.add_space(10.0);
+        let mut lang_value = self.lang.code().to_owned();
+        let langs: Vec<String> = Lang::ALL.iter().map(|l| l.code().to_owned()).collect();
+        let names: Vec<String> = Lang::ALL.iter().map(|l| l.name().to_owned()).collect();
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            let start = ui.cursor().min;
+            let lang_rect = Rect::from_min_size(start, vec2(200.0, 26.0));
+            let mut changed = false;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(lang_rect), |ui| {
+                changed = picker(ui, "ui_language", &langs, &names, &mut lang_value, 196.0);
+            })
+            .response
+            .on_hover_text(self.t("lang_tip"));
+            if changed {
+                self.s.set("ui_language", &lang_value);
+                self.lang = App::lang_of(&lang_value);
+                if matches!(self.lang, Lang::ZhCn | Lang::ZhTw) {
+                    fonts(ui.ctx(), true);
+                }
+                self.lang_arg = None;
+            }
+        });
+    }
+
+    /// Counts the on-disk shader cache (files and megabytes) for the sidebar and
+    /// the Library numbers. Cheap enough at this size to run every few seconds.
+    fn refresh_cache_stats(&mut self) {
+        fn walk(dir: &std::path::Path, count: &mut u64) {
+            if *count > 300_000 {
+                return;
+            }
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, count);
+                } else {
+                    *count += 1;
+                }
+            }
+        }
+        let Some(layer) = self.root.layer.clone() else {
+            self.cache_files = 0;
+            self.cache_mb = Some(0);
+            return;
+        };
+        let dir = paths::cache_dir(&layer.home, self.s.get("cache_dir"));
+        let mut count = 0u64;
+        walk(&dir, &mut count);
+        self.cache_files = count;
+        self.cache_mb = Some(paths::folder_mb(&dir));
+    }
+
+    /// Dora's Settings tab: every option page in one scroll, then the launcher's
+    /// own files/launcher groups from Tools.
+    fn page_settings(&mut self, ui: &mut egui::Ui) {
+        self.page_display(ui);
+        self.page_quality(ui);
+        self.page_controls(ui);
+        self.page_options(ui);
+        self.page_advanced(ui);
+        {
+            let mut args = self.s.get("custom_args").to_owned();
+            card(ui, "Custom launch args", "Extra mothercore.exe arguments, split on whitespace.", true, |ui| {
+                if ui.add(egui::TextEdit::singleline(&mut args).desired_width(f32::INFINITY)).changed() {
+                    self.s.set("custom_args", &args);
+                }
+            });
+        }
+        self.page_tools(ui, 1);
+    }
+
+    /// Dora's PC Setup tab: what the PC has (from the hardware probe), then the
+    /// memory/cache diagnostics from Tools.
+    fn page_pcsetup(&mut self, ui: &mut egui::Ui) {
+        fn row(ui: &mut egui::Ui, cap: &str, val: &str, col: egui::Color32) {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(cap.to_owned()).font(desc()).color(c::dim()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(val.to_owned()).font(body()).color(col));
+                });
+            });
+        }
+        fn drive_of(p: &str) -> String {
+            let b = p.as_bytes();
+            if b.len() >= 2 && b[1] == b':' {
+                p[..2].to_owned()
+            } else {
+                "—".into()
+            }
+        }
+        ui.label(RichText::new("PC Setup").font(head_font(22.0)).color(c::text()));
+        ui.label(
+            RichText::new("What the PC has, and whether the game's runtime pieces are there.")
+                .font(desc())
+                .color(c::sub()),
+        );
+        ui.add_space(8.0);
+        if button(ui, "Refresh", false, 120.0, 32.0).clicked() {
+            self.hw = Some(system::hardware(self.root.layer.as_ref()));
+        }
+        ui.add_space(8.0);
+        match &self.hw {
+            None => {
+                card(ui, "Collecting hardware info…", "", true, |ui| {
+                    ui.label(RichText::new("One moment — the probe is still running.").font(desc()).color(c::dim()));
+                });
+            }
+            Some(hw) => {
+                let driver = hw
+                    .driver
+                    .as_ref()
+                    .map(|d| format!("{} · {}", d.version, d.month_year()))
+                    .unwrap_or_else(|| "—".into());
+                let driver_col = if hw.driver.as_ref().is_some_and(|d| d.age_days() > 180) {
+                    c::warn()
+                } else {
+                    c::text()
+                };
+                let (rebar, rebar_col) = match hw.rebar {
+                    Some(true) => ("Enabled", c::good()),
+                    _ => ("Not detected", c::sub()),
+                };
+                card(ui, "GPU and display", "", true, |ui| {
+                    row(ui, "Adapter", &hw.gpu, c::text());
+                    row(ui, "VRAM", &format!("{:.1} GB", hw.vram_gb), c::text());
+                    row(ui, "Driver", &driver, driver_col);
+                    row(ui, "Display", &format!("{}×{} @ {} Hz", hw.screen_w, hw.screen_h, hw.hz), c::text());
+                    row(ui, "Resizable BAR", rebar, rebar_col);
+                });
+                card(ui, "Memory", "", true, |ui| {
+                    row(ui, "System RAM", &format!("{:.1} GB", hw.ram_gb), c::text());
+                    row(ui, "Pagefile", &format!("{:.1} of {:.1} GB free", hw.pagefile_avail_gb, hw.pagefile_total_gb), c::text());
+                    row(ui, "Shader cache", &format!("{} pipelines · {} MB", self.cache_files, self.cache_mb.unwrap_or(0)), c::text());
+                });
+                let (setup_txt, setup_col) = match self.setup {
+                    Some(m) => (self.missing_text(m), c::warn()),
+                    None => ("All pieces present".to_owned(), c::good()),
+                };
+                let game_drive = drive_of(&self.s.get("game_dir"));
+                let cache_drive = self
+                    .root
+                    .layer
+                    .as_ref()
+                    .map(|l| drive_of(&paths::cache_dir(&l.home, self.s.get("cache_dir")).display().to_string()))
+                    .unwrap_or_else(|| "—".into());
+                card(ui, "Runtime and storage", "", true, |ui| {
+                    row(ui, "Runtime", &setup_txt, setup_col);
+                    row(ui, "Game drive", &game_drive, c::sub());
+                    row(ui, "Cache drive", &cache_drive, c::sub());
+                });
+            }
+        }
+        self.page_tools(ui, 2);
+    }
+
+    /// Dora's Logs tab: the tail of the run log, then the Tools file actions.
+    fn page_logs(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Logs").font(head_font(22.0)).color(c::text()));
+        ui.label(
+            RichText::new("The end of logs\\play.log — the game writes it while it runs.")
+                .font(desc())
+                .color(c::sub()),
+        );
+        ui.add_space(8.0);
+        let mut open = false;
+        ui.horizontal(|ui| {
+            if button(ui, "Refresh", false, 110.0, 32.0).clicked() {
+                self.log_at = None;
+            }
+            if button(ui, "Open log folder", false, 150.0, 32.0).clicked() {
+                open = true;
+            }
+        });
+        if open {
+            if let Some(l) = self.root.layer.clone() {
+                let d = l.home.join("logs");
+                let _ = std::fs::create_dir_all(&d);
+                paths::open(&d.display().to_string());
+            }
+        }
+        if self.log_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1)) {
+            self.log_at = Some(std::time::Instant::now());
+            self.log_tail = match &self.root.layer {
+                Some(l) => {
+                    let p = l.home.join("logs").join("play.log");
+                    match std::fs::read_to_string(&p) {
+                        Ok(s) => {
+                            let lines: Vec<String> = s.lines().map(|x| x.to_owned()).collect();
+                            let n = lines.len();
+                            if n > 200 {
+                                lines[n - 200..].to_vec()
+                            } else {
+                                lines
+                            }
+                        }
+                        Err(_) => Vec::new(),
+                    }
+                }
+                None => Vec::new(),
+            };
+        }
+        ui.add_space(8.0);
+        egui::Frame::new()
+            .fill(c::page())
+            .stroke(Stroke::new(1.0, c::line()))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, false]).show(ui, |ui| {
+                    if self.log_tail.is_empty() {
+                        ui.label(RichText::new("No log yet — play once and the run log appears here.").font(desc()).color(c::dim()));
+                    } else {
+                        let text = self.log_tail.join("\n");
+                        ui.label(RichText::new(text).font(egui::FontId::monospace(11.0)).color(c::sub()));
+                    }
+                });
+            });
+        let path_txt = self
+            .root
+            .layer
+            .as_ref()
+            .map(|l| l.home.join("logs").join("play.log").display().to_string())
+            .unwrap_or_default();
+        ui.label(RichText::new(path_txt).font(small()).color(c::dim()));
+        self.page_tools(ui, 0);
     }
 
     fn nav(&mut self, ui: &mut egui::Ui) {
@@ -2008,7 +2509,7 @@ impl App {
             let p = ui.painter();
             if sel {
                 p.rect_filled(r, CornerRadius::same(8), c::nav_sel());
-                p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, Color32::from_rgba_unmultiplied(56, 189, 248, 65)), StrokeKind::Inside);
+                p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, Color32::from_rgba_unmultiplied(232, 69, 124, 65)), StrokeKind::Inside);
                 let bar = Rect::from_min_size(pos2(rect.left() + 1.0, r.top() + 8.0), vec2(2.5, r.height() - 16.0));
                 p.rect_filled(bar, CornerRadius::same(2), c::cyan());
             } else if resp.hovered() {
@@ -2028,8 +2529,6 @@ impl App {
         for (i, &n) in bot_pages.iter().enumerate() {
             draw_icon(n, rect.bottom() - 78.0 + i as f32 * 44.0);
         }
-        // The language sits in the rail's free room, just above the divider.
-        self.language(ui);
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, nav_w: f32) {
@@ -2040,11 +2539,90 @@ impl App {
         let ending = !self.running.1.is_empty();
         let play_label = if ending { self.t("end_game") } else { self.t("play") };
         let play_w = 148.0_f32;
-        let play_rect = Rect::from_min_size(pos2(rect.right() - 24.0 - play_w, cy - 19.0), vec2(play_w, 38.0));
+        // The split pill: PLAY, a 4px seam, then the chevron's 36px half, which ends 24 in from
+        // the window's edge. The chevron never takes any of PLAY's place.
+        let (chev_w, chev_gap) = (36.0_f32, 4.0_f32);
+        let chev_rect = Rect::from_min_max(pos2(rect.right() - 24.0 - chev_w, cy - 19.0), pos2(rect.right() - 24.0, cy + 19.0));
+        let play_rect = Rect::from_min_max(pos2(chev_rect.left() - chev_gap - play_w, cy - 19.0), pos2(chev_rect.left() - chev_gap, cy + 19.0));
         let enabled = self.play_ready();
         let clicked = crate::theme_fx::paint_play_pill(ui, play_rect, play_label, ending, enabled, "footer_play")
             .on_hover_text(self.play_tip())
             .clicked();
+
+        // Dora's split pill: the chevron carries the same actions behind one menu. Its button
+        // is bare and exactly the chevron's place, so no frame of its own spreads over the seam
+        // or PLAY: the pill's colours and the glyph are painted below.
+        let chev = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(chev_rect), |ui| {
+                ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+                    egui::menu::MenuButton::from_button(egui::Button::new("").frame(false).min_size(chev_rect.size()))
+                        .ui(ui, |ui| {
+                            let preload_running = matches!(self.preload.as_ref().map(|p| &p.state), Some(PreloadState::Running));
+                            if ui.add_enabled(!preload_running && self.play_ready(), egui::Button::new("Preload Shaders")).clicked() {
+                                ui.close();
+                                self.start_preload();
+                            }
+                            if ending {
+                                if ui.button(self.t("end_game")).clicked() {
+                                    ui.close();
+                                    self.ask(self.t("m_end_game"), Kind::Question, Then::EndOnly(self.running.1.clone()));
+                                }
+                            } else if ui.button(self.t("play")).clicked() {
+                                ui.close();
+                                self.play(ctx, 0);
+                            }
+                            ui.separator();
+                            if ui.selectable_label(self.s.get("console") == "series-s", "Series S").clicked() {
+                                self.s.set("console", "series-s");
+                                ui.close();
+                            }
+                            if ui.selectable_label(self.s.get("console") == "series-x", "Series X").clicked() {
+                                self.s.set("console", "series-x");
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Open logs folder").clicked() {
+                                ui.close();
+                                if let Some(l) = self.root.layer.clone() {
+                                    let d = l.home.join("logs");
+                                    let _ = std::fs::create_dir_all(&d);
+                                    paths::open(&d.display().to_string());
+                                }
+                            }
+                            if ui.button("Logs & diagnostics").clicked() {
+                                ui.close();
+                                self.page = 4;
+                            }
+                        })
+                        .0
+                })
+            })
+            .inner
+            .inner;
+        // As the PLAY pill is painted: tinted in the accent while a game runs, otherwise in the
+        // theme's colour. It stays lit while PLAY is off: logs and the console choice are then
+        // what it is for.
+        let (fill, stroke, ink) = if ending {
+            (if chev.hovered() { c::alpha(c::accent(), 62) } else { c::alpha(c::accent(), 38) }, c::alpha(c::accent(), 155), c::white())
+        } else {
+            let fill = if chev.is_pointer_button_down_on() {
+                c::alpha(c::cyan(), 72)
+            } else if chev.hovered() {
+                c::alpha(c::cyan(), 54)
+            } else {
+                c::alpha(c::cyan(), 34)
+            };
+            let stroke = if chev.hovered() { c::alpha(c::cyan_hover(), 165) } else { c::alpha(c::cyan_hover(), 95) };
+            (fill, stroke, c::white())
+        };
+        let corner = CornerRadius::same(19);
+        ui.painter().rect_filled(chev_rect, corner, fill);
+        ui.painter().rect_stroke(chev_rect, corner, Stroke::new(1.0, stroke), StrokeKind::Inside);
+        // The head font has no glyph for a down chevron, so two strokes stand in for it.
+        let (cx, cy_glyph) = (chev_rect.center().x, chev_rect.center().y);
+        let glyph = Stroke::new(1.6, ink);
+        ui.painter().line_segment([pos2(cx - 4.0, cy_glyph - 2.0), pos2(cx, cy_glyph + 2.0)], glyph);
+        ui.painter().line_segment([pos2(cx, cy_glyph + 2.0), pos2(cx + 4.0, cy_glyph - 2.0)], glyph);
 
         let mut close = self.s.on("close_on_play");
         let cap = self.t("close_on_play");
@@ -2135,12 +2713,57 @@ impl App {
                     }
                 }
                 crate::theme_fx::HomeAction::OpenMemory => {
-                    self.page = 2;
+                    self.page = 1;
                     self.scroll_to_memory = true;
                 }
                 crate::theme_fx::HomeAction::Fix => self.fix_setup(),
                 crate::theme_fx::HomeAction::None => {}
             }
+        }
+        // Dora's three numbers under the hero: equal-width cards, one label size and one
+        // value size so they line up, and every value cut to its card at the default width.
+        {
+            let session = self
+                .running
+                .0
+                .map(|t| {
+                    let s = t.elapsed().as_secs();
+                    format!("{}:{:02}", s / 60, s % 60)
+                })
+                .unwrap_or_else(|| "—".into());
+            let game_name = if self.s.get("game_dir").is_empty() {
+                "—".to_owned()
+            } else {
+                paths::GAME_EXE.to_owned()
+            };
+            let gap = 8.0_f32;
+            let w = ((ui.available_width() - 2.0 * gap) / 3.0).max(80.0);
+            let value_font = FontId::new(pt(11.0), FontFamily::Name("semibold".into()));
+            let inner_w = (w - 28.0).max(20.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (cap, val) in [
+                    ("SHADER CACHE", format!("{} · {} MB", self.cache_files, self.cache_mb.unwrap_or(0))),
+                    ("SESSION", session),
+                    ("GAME", game_name),
+                ] {
+                    egui::Frame::new()
+                        .fill(c::card())
+                        .stroke(Stroke::new(1.0, c::card_line()))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(inner_w);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(cap).font(cond(9.5)).color(c::dim()));
+                                ui.add_space(2.0);
+                                let shown = crate::theme_fx::fit_text(ui, &val, &value_font, inner_w);
+                                ui.label(RichText::new(shown).font(value_font.clone()).color(c::text()));
+                            });
+                        });
+                }
+            });
+            ui.add_space(10.0);
         }
         {
             let preload_running = matches!(
@@ -2172,7 +2795,7 @@ impl App {
                             }
                             PreloadState::Failed(msg) => {
                                 ui.set_max_width(400.0);
-                                ui.add(egui::Label::new(RichText::new(msg.as_str()).font(desc()).color(c::cyan())).wrap());
+                                ui.add(egui::Label::new(RichText::new(msg.as_str()).font(desc()).color(c::accent())).wrap());
                                 if button(ui, "Preload Shaders", false, 150.0, 32.0).clicked() {
                                     start_clicked = true;
                                 }
@@ -2265,7 +2888,7 @@ impl App {
         });
         ui.add_space(4.0);
         let typing = field.as_ref().is_some_and(egui::Response::has_focus);
-        // Sent here by the rail's logo or the hero's note: the field in view, the cursor in it.
+        // Sent here by the header's pill or the hero's note: the field in view, the cursor in it.
         if self.goto == Some(Goto::GameFolder) {
             self.goto = None;
             // Scrolled to only where it is not in view, clear of the fades at the page's edges.
@@ -3123,6 +3746,7 @@ impl App {
         let mods_dir = mods::main_dir(layer);
         let done_word = self.t("m_mod_installed").to_owned();
         let mut start = false;
+        // Drop ticks for mods that are already installed (or were installed meanwhile).
         self.preload_sel.retain(|k| !mods::preload_installed(*k, &layer.bin, &mods_dir));
         for p in &mods::PRELOADS {
             let done = mods::preload_installed(p.kind, &layer.bin, &mods_dir);
@@ -3297,8 +3921,8 @@ impl App {
         }
     }
 
-    /// Saves in the Game (Library) page: open the saves folder, import saves from another
-    /// build or launcher (backed up first), and the pre-launch backup switch.
+    /// Saves in the Library: open the saves folder, import saves from another build or
+    /// launcher (backed up first), and the pre-launch backup switch.
     fn saves_section(&mut self, ui: &mut egui::Ui) {
         let layer = self.root.layer.clone();
         let keys = ["b_open", "b_import"];
@@ -3323,6 +3947,7 @@ impl App {
                 paths::open(&d.display().to_string());
             }
         } else if act == "import" {
+            // A backup is the likeliest pick: the dialog opens on the backups folder.
             if paths::game_running() {
                 self.say(self.t("m_close_game"), Kind::Warning);
             } else if let Some((layer, _)) = self.title_data()
@@ -3340,13 +3965,16 @@ impl App {
         }
     }
 
-    fn page_tools(&mut self, ui: &mut egui::Ui) {
+    fn page_tools(&mut self, ui: &mut egui::Ui, part: u8) {
         let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_tdr_raise", "b_tdr_reset"];
         let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::text()).size().x) + 36.0).fold(120.0, f32::max);
         let layer = self.root.layer.clone();
         head(ui, self.t("grp_files"), true);
-        self.toggle_card(ui, "memory_check", "mem_check", "mem_check_note", true);
+        if part == 2 {
+            self.toggle_card(ui, "memory_check", "mem_check", "mem_check_note", true);
+        }
         let mut act = "";
+        if part == 0 {
         card(ui, self.t("t_logs"), self.t("t_logs_note"), true, |ui| {
             if button(ui, self.t("b_open"), false, bw, 32.0).clicked() {
                 act = "logs";
@@ -3357,6 +3985,8 @@ impl App {
                 act = "zip";
             }
         });
+        }
+        if part == 2 {
         card(ui, self.t("t_cache"), self.t("t_cache_note"), true, |ui| {
             if button(ui, self.t("b_clear"), false, bw, 32.0).clicked() {
                 act = "cache";
@@ -3364,20 +3994,38 @@ impl App {
         });
         self.cache_folder_card(ui, bw);
         self.tdr_card(ui, bw);
+        }
+        if part == 1 {
         head(ui, self.t("grp_launcher"), false);
         let theme_now = self.theme().to_owned();
+        let themes: Vec<(String, String)> = crate::theme::catalogue().iter().map(|e| (e.id.clone(), e.name.clone())).collect();
         let (theme_title, theme_note) = (self.t("t_theme").to_owned(), self.t("t_theme_note").to_owned());
         let set_theme = &mut self.s;
         card(ui, &theme_title, &theme_note, true, |ui| {
-            ui.horizontal(|ui| {
-                if chip(ui, "Mothercore", theme_now == "mothercore", 120.0, 32.0).clicked() {
-                    set_theme.set("theme", "mothercore");
-                }
-                if chip(ui, "Dora", theme_now == "dora", 120.0, 32.0).clicked() {
-                    set_theme.set("theme", "dora");
+            ui.horizontal_wrapped(|ui| {
+                for (id, name) in &themes {
+                    if chip(ui, name, theme_now.eq_ignore_ascii_case(id), 120.0, 32.0).clicked() {
+                        set_theme.set("theme", id.as_str());
+                    }
                 }
             });
         });
+        {
+            let style_now = self.s.get("overlay_style").to_owned();
+            let set_style = &mut self.s;
+            let title = "Performance overlay style".to_owned();
+            let note = "Classic keeps Mothercore's stock Cyber-Glass HUD; Steam renders the compact top-bar overlay from live telemetry.".to_owned();
+            card(ui, &title, &note, true, |ui| {
+                ui.horizontal(|ui| {
+                    if chip(ui, "Classic", style_now != "steam", 110.0, 32.0).clicked() {
+                        set_style.set("overlay_style", "classic");
+                    }
+                    if chip(ui, "Steam", style_now == "steam", 110.0, 32.0).clicked() {
+                        set_style.set("overlay_style", "steam");
+                    }
+                });
+            });
+        }
         self.toggle_card(ui, "tray", "t_tray", "t_tray_note", true);
         card(ui, self.t("t_reset"), self.t("t_reset_note"), true, |ui| {
             if button(ui, self.t("b_reset"), false, bw, 32.0).clicked() {
@@ -3430,6 +4078,7 @@ impl App {
         {
             let p = task.progress.lock().map(|p| p.clone()).unwrap_or_default();
             banner(ui, &format!("… {p}"), false);
+        }
         }
         if matches!(act, "logs" | "zip" | "cache") && layer.is_none() {
             self.say(self.t("m_no_layer"), Kind::Warning);
@@ -3487,14 +4136,15 @@ impl eframe::App for App {
         self.poll(&ctx);
         self.poll_preload(&ctx);
         self.tray_poll(&ctx);
-        // What setup lacks, read once for this frame: the rail's logo, both PLAY buttons and Enter
-        // go by it.
+        // What setup lacks, read once for this frame: the sidebar's logo, both PLAY buttons and Enter go by it.
         self.setup = self.missing();
         let enter = self.keys(&ctx);
-        let nav_w = 68.0_f32;
-        egui::Panel::left("nav").exact_size(nav_w).resizable(false).frame(egui::Frame::new().fill(c::side())).show(ui, |ui| self.nav(ui));
-        egui::Panel::top("stripe").exact_size(2.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| crate::theme_fx::paint_animated_stripe(ui, ui.input(|i| i.time)));
-        egui::Panel::bottom("footer").exact_size(56.0).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.footer(ui, &ctx, nav_w));
+        if self.cache_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5)) {
+            self.refresh_cache_stats();
+            self.cache_at = Some(std::time::Instant::now());
+        }
+        egui::Panel::left("sidebar").exact_size(232.0).resizable(false).frame(egui::Frame::new().fill(c::side())).show(ui, |ui| self.sidebar(ui));
+        egui::Panel::bottom("footer").exact_size(56.0).resizable(false).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.footer(ui, &ctx, 0.0));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c::page())).show(ui, |ui| {
             // Each page keeps its own place: the Display page scrolled down no longer leaves Quality half way.
             egui::ScrollArea::vertical().id_salt(("page", self.page)).auto_shrink([false, false]).show(ui, |ui| {
@@ -3502,13 +4152,10 @@ impl eframe::App for App {
                     ui.set_width((ui.available_width()).max(360.0));
                     match self.page {
                         0 => self.page_game(ui, &ctx),
-                        1 => self.page_display(ui),
-                        2 => self.page_quality(ui),
-                        3 => self.page_controls(ui),
-                        4 => self.page_options(ui),
-                        5 => self.page_advanced(ui),
-                        6 => self.page_mods(ui),
-                        _ => self.page_tools(ui),
+                        1 => self.page_settings(ui),
+                        2 => self.page_mods(ui),
+                        3 => self.page_pcsetup(ui),
+                        _ => self.page_logs(ui),
                     }
                 });
             });
@@ -3517,6 +4164,19 @@ impl eframe::App for App {
         // The mods folders read again when the Mods page is next shown.
         if PAGES[self.page].0 != "mods" {
             self.mods_view = None;
+        }
+        // Ctrl+Alt+P toggles play (Dora's hotkey): ends the game when one is running.
+        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.alt && !i.modifiers.shift && i.key_pressed(egui::Key::P))
+            && self.task.is_none()
+            && self.dialogs.is_empty()
+            && self.folder_rx.is_none()
+            && !ctx.text_edit_focused()
+        {
+            if !self.running.1.is_empty() {
+                self.ask(self.t("m_end_game"), Kind::Question, Then::EndOnly(self.running.1.clone()));
+            } else if self.play_ready() {
+                self.play(&ctx, 0);
+            }
         }
         // Enter is PLAY's key: it does nothing while PLAY is off (setup lacks something).
         if enter && self.play_ready() {
@@ -3650,7 +4310,7 @@ mod tests {
         std::fs::write(dir.join("bin").join("dlss").join("nvngx_dlss.dll"), b"x").unwrap();
         let (mut app, _ctx) = app_in(&dir);
         app.has_nvidia = true;
-        app.hw = Some(Hardware { gpu: "NVIDIA GeForce RTX 5070".into(), vram_gb: 12.0, screen_w: 2560, screen_h: 1440, hz: 240, ram_gb: 32.0, driver: None, rebar: None, bar: None, bar_none: false });
+        app.hw = Some(Hardware { gpu: "NVIDIA GeForce RTX 5070".into(), vram_gb: 12.0, screen_w: 2560, screen_h: 1440, hz: 240, ram_gb: 32.0, pagefile_total_gb: 48.0, pagefile_avail_gb: 40.0, driver: None, rebar: None, bar: None, bar_none: false });
         // Not a first start: the saved choice (here the default) stays.
         app.nv_default_pending = false;
         app.nvidia_default();
@@ -3731,7 +4391,7 @@ mod tests {
         };
         assert!(pressed(&mut app, &ctx));
         // The game folder's field in use: Enter is the field's (the focus comes with the frame after
-        // the one that asked for it, as the rail's logo asks for it).
+        // the one that asked for it, as the header's pill asks for it).
         app.goto = Some(Goto::GameFolder);
         frames(&mut app, &ctx, 3);
         assert!(ctx.text_edit_focused());

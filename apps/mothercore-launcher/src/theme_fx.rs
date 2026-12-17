@@ -205,7 +205,7 @@ pub fn paint_abyssal_home(
         p.rect_filled(
             Rect::from_min_max(pos2(x0, rect.top()), pos2(x1.min(rect.right()), rect.bottom())),
             CornerRadius::ZERO,
-            Color32::from_rgba_unmultiplied(6, 10, 15, alpha),
+            Color32::from_rgba_unmultiplied(10, 10, 14, alpha),
         );
     }
 
@@ -219,7 +219,7 @@ pub fn paint_abyssal_home(
         p.rect_filled(
             Rect::from_min_max(pos2(rect.left(), y0), pos2(rect.right(), y1.min(rect.bottom()))),
             CornerRadius::ZERO,
-            Color32::from_rgba_unmultiplied(6, 10, 15, alpha),
+            Color32::from_rgba_unmultiplied(10, 10, 14, alpha),
         );
     }
 
@@ -229,7 +229,7 @@ pub fn paint_abyssal_home(
     let title_font = FontId::new(40.0, FontFamily::Name("cond".into()));
     let wordmark = "M O T H E R C O R E";
     p.text(pos2(title_x, title_y + 2.0), Align2::RIGHT_CENTER, wordmark, title_font.clone(), Color32::from_rgba_unmultiplied(0, 0, 0, 150));
-    p.text(pos2(title_x, title_y), Align2::RIGHT_CENTER, wordmark, title_font, Color32::from_rgb(232, 244, 252));
+    p.text(pos2(title_x, title_y), Align2::RIGHT_CENTER, wordmark, title_font, Color32::from_rgb(242, 242, 246));
 
     let sub_text = format!("S E R I E S  X  C O M P A T I B I L I T Y  L A Y E R   ·   V {version}");
     p.text(

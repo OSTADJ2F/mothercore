@@ -43,6 +43,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("sdl_pads", "off"),
     ("first_person", "off"),
     ("perf_panel", "off"),
+    ("overlay_style", "classic"),
     ("audio_lock", "auto"),
     ("weather_fix", "off"),
     ("cache_dir", ""),
@@ -65,7 +66,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("memory_check", "on"),
     ("close_on_play", "on"),
     ("last_tab", "game"),
-    ("theme", "mothercore"),
+    ("theme", "luna"),
     ("tray", "off"),
     ("nv_heap", "ask"),
     ("nv_heap_crash", "0"),
@@ -73,6 +74,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("update_tests", "off"),
     ("saves_import", "ask"),
     ("crash_seen", "0"),
+    ("custom_args", ""),
+    ("bench_mode", "off"),
 ];
 
 /// The keys a Reset puts back to their defaults: every choice of the pages (the game folder is
