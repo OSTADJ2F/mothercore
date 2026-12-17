@@ -1977,6 +1977,9 @@ impl App {
     /// with the explicit override ON; every profile keeps `allow_gate_violations` off by default.
     fn apply_profile_hooks(&mut self, id: &str) {
         let Some(def) = crate::profiles::get(id) else { return };
+        if def.id != "performance" {
+            self.s.set("allow_gate_violations", "off");
+        }
         let was_ultra = self.s.on("quality_ultra");
         for &(key, value) in def.hooks {
             self.s.set(key, value);
@@ -1997,33 +2000,54 @@ impl App {
         self.apply_profile_hooks(id);
     }
 
-    /// Shows the active profile and the explicit Allow Gate Violations override (default OFF).
+    /// Shows the explicit Allow Gate Violations override (default OFF). It only applies to the
+    /// Performance profile; on other profiles it stays visibly disabled/off.
     fn profile_card(&mut self, ui: &mut egui::Ui) {
         let id = self.s.get("console").to_owned();
-        let def = crate::profiles::get(&id);
-        let label = def.map_or("Series X", |p| p.label);
-        let desc = def.map_or("", |p| p.description);
-        let title = format!("Profile: {label}");
+        let performance = id == "performance";
+        if !performance && self.s.on("allow_gate_violations") {
+            self.s.set("allow_gate_violations", "off");
+        }
         let mut allow = self.s.on("allow_gate_violations");
+        let desc = if performance {
+            "Relaxes parity/loop/scaling gates in Performance mode only. Default: Off."
+        } else {
+            "Only applies to the Performance profile. Select Performance to enable this override. Default: Off."
+        };
         let (on_word, off_word) = (self.t("on").to_owned(), self.t("off").to_owned());
-        card_why(ui, &title, desc, "", "", true, |ui| {
+        card_why(ui, "Allow Gate Violations", desc, "", "", performance, |ui| {
             toggle(ui, &mut allow, &on_word, &off_word);
         });
         if allow != self.s.on("allow_gate_violations") {
             self.s.set("allow_gate_violations", if allow { "on" } else { "off" });
-            if id == "performance" {
+            if performance {
                 self.apply_profile_hooks(&id);
             }
         }
-        if allow {
+        if allow && performance {
             banner(
                 ui,
-                "Warning: Allow Gate Violations is ON — Performance runs are non-parity (gate_violations=true); parity/loop/scaling relaxations apply and the run is not gate-passing.",
+                "Warning: Allow Gate Violations is ON - Performance runs are non-parity (gate_violations=true); parity/loop/scaling relaxations apply and the run is not gate-passing.",
                 true,
             );
         }
     }
 
+    /// The Console profile picker with a subtitle that follows the active profile.
+    fn console_picker_card(&mut self, ui: &mut egui::Ui) -> bool {
+        let (values, labels) = self.choices("console");
+        let mut cur = self.s.get("console").to_owned();
+        let desc = crate::profiles::get(&cur).map_or("", |p| p.description);
+        let mut changed = false;
+        card_why(ui, self.t("console"), desc, "", "", true, |ui| {
+            changed = picker(ui, "console", &values, &labels, &mut cur, 250.0);
+        });
+        if changed {
+            self.s.set("console", cur.as_str());
+            self.apply_profile_hooks(&cur);
+        }
+        changed
+    }
     fn header(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         let cy = rect.center().y;
@@ -2907,13 +2931,7 @@ impl App {
         if let Some(why) = self.power.1 {
             banner(ui, &fmt(self.t("power_note"), &[self.t(why)]), true);
         }
-        let before_profile = self.s.get("console").to_owned();
-        if self.picker_card(ui, "console", "console", "console_note", true) {
-            let after_profile = self.s.get("console").to_owned();
-            if after_profile != before_profile {
-                self.apply_profile_hooks(&after_profile);
-            }
-        }
+        self.console_picker_card(ui);
         self.profile_card(ui);
         self.picker_card(ui, "language", "game_language", "game_language_note", true);
         self.picker_card(ui, "prompts", "prompts", "prompts_note", true);
