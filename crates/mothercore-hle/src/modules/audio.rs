@@ -45,6 +45,61 @@ pub fn timing_probe() {
     });
 }
 
+/// Headless runs (`--headless` / `--preload-shaders`): mutes this process's own
+/// audio sessions on the default playback endpoint as soon as they appear, so
+/// preloading shaders never plays title audio. Best-effort; absence of a device
+/// or COM simply leaves it silent or unmuted.
+#[cfg(windows)]
+pub fn mute_this_process() {
+    use windows::Win32::Media::Audio::{
+        IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+        eConsole, eRender,
+    };
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::core::Interface;
+    std::thread::Builder::new()
+        .name("mothercore: mute headless audio".into())
+        .spawn(|| {
+            // SAFETY: COM initialized on this thread and only used while it runs.
+            unsafe {
+                if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                    return;
+                }
+                let manager = (|| -> windows::core::Result<IAudioSessionManager2> {
+                    let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                    let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                    device.Activate(CLSCTX_ALL, None)
+                })();
+                let Ok(manager) = manager else { return };
+                let pid = std::process::id();
+                loop {
+                    if super::lifecycle::title_ending() {
+                        break;
+                    }
+                    if let Ok(sessions) = manager.GetSessionEnumerator()
+                        && let Ok(count) = sessions.GetCount()
+                    {
+                        for i in 0..count {
+                            let Ok(control) = sessions.GetSession(i) else { continue };
+                            let Ok(control) = control.cast::<IAudioSessionControl2>() else { continue };
+                            if control.GetProcessId().ok() != Some(pid) {
+                                continue;
+                            }
+                            if let Ok(volume) = control.cast::<ISimpleAudioVolume>() {
+                                let _ = volume.SetMute(true, std::ptr::null());
+                            }
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        })
+        .ok();
+}
+
+#[cfg(not(windows))]
+pub fn mute_this_process() {}
+
 const E_FAIL: HRESULT = 0x8000_4005_u32 as i32;
 const E_OUTOFMEMORY: HRESULT = 0x8007_000E_u32 as i32;
 

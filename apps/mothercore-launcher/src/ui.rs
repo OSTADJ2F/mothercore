@@ -907,6 +907,7 @@ impl App {
             return;
         }
         self.offer_deps();
+        self.migrate_legacy_saves();
         self.offer_saves();
         self.offer_crash();
         if self.s.get("update_check") == "on" {
@@ -931,6 +932,52 @@ impl App {
         self.ask(self.t("m_deps_first"), Kind::Question, Then::Deps(sets));
     }
 
+    /// Auto-detects legacy saves left in this build folder's `data\<title>` (e.g.
+    /// `target\release\data\7952987A`) after the `%LOCALAPPDATA%\mothercore` redirect.
+    /// With no active saves they are copied into the active title folder so the game
+    /// loads them; when active saves exist, warns with both paths. The legacy files
+    /// are left untouched.
+    fn migrate_legacy_saves(&mut self) {
+        let Some((layer, id, data)) = self.current_title_data() else { return };
+        let Some(legacy) = services::legacy_saves(&self.root, &id) else { return };
+        let active = services::files_in(&data.join("saves")).0;
+        if active > 0 {
+            self.say(
+                format!(
+                    "Legacy saves were found in {} ({} files); this build loads saves from {}. Use Import saves on the Library tab to copy them.",
+                    legacy.path.display(),
+                    legacy.files,
+                    data.display()
+                ),
+                Kind::Warning,
+            );
+            return;
+        }
+        let _ = std::fs::create_dir_all(&data);
+        let backups = layer.home.join("backups");
+        match play::replace_saves(&legacy.path, &data, &backups, &paths::stamp_now()) {
+            Ok(kept) => {
+                let mut text = format!(
+                    "Legacy saves found in {} were copied to {} so the game loads them.",
+                    legacy.path.display(),
+                    data.display()
+                );
+                if let Some(kept) = kept {
+                    text.push_str(&format!(" Previous saves backed up to {}.", kept.display()));
+                }
+                self.say(text, Kind::Info);
+            }
+            Err(e) => self.say(
+                format!(
+                    "Legacy saves were found in {} but could not be copied to {}: {e}",
+                    legacy.path.display(),
+                    data.display()
+                ),
+                Kind::Warning,
+            ),
+        }
+    }
+
     fn offer_saves(&mut self) {
         if self.s.get("saves_import") != "ask" {
             return;
@@ -945,14 +992,31 @@ impl App {
             self.say(self.t("m_close_game"), Kind::Warning);
             return;
         }
-        let Some(layer) = self.root.layer.clone() else { return };
-        let code = services::robocopy(&folder.join("data"), &layer.home.join("data"), &["/E"]);
+        let Some((_layer, id, data)) = self.current_title_data() else {
+            self.say(self.t("opt_no_game"), Kind::Warning);
+            return;
+        };
+        let from = play::saves_source(folder, &id).unwrap_or_else(|| folder.join("data").join(&id));
+        if !from.is_dir() {
+            self.say(fmt(self.t("m_import_none"), &[&folder.display().to_string()]), Kind::Warning);
+            return;
+        }
+        let code = services::robocopy(&from, &data, &["/E"]);
         if code >= 8 {
             self.say(fmt(self.t("m_saves_failed"), &[&format!("robocopy {code}")]), Kind::Warning);
             return;
         }
         self.s.set("saves_import", "done");
         self.say(self.t("m_saves_copied"), Kind::Info);
+    }
+
+    /// The title's data folder (`<home>\data\<title>`) and id from the game folder chosen,
+    /// without a dialog when none is known yet.
+    fn current_title_data(&self) -> Option<(paths::Layer, String, PathBuf)> {
+        let layer = self.root.layer.clone()?;
+        let id = paths::title_id(self.s.get("game_dir"))?;
+        let data = layer.home.join("data").join(&id);
+        Some((layer, id, data))
     }
 
     /// The title's data folder of this install (`data\<title>`), from the game folder chosen.
@@ -4167,9 +4231,23 @@ impl App {
         let layer = self.root.layer.clone();
         let keys = ["b_open", "b_import"];
         let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::text()).size().x) + 36.0).fold(120.0, f32::max);
+        let saves_target = self.current_title_data().map(|(_, _, data)| data);
+        let legacy = self.current_title_data().and_then(|(_, id, data)| {
+            services::legacy_saves(&self.root, &id).map(|legacy| (legacy, data))
+        });
+        let note = if let (Some((legacy, _)), Some(active)) = (legacy, &saves_target) {
+            format!(
+                "{} Legacy saves found in {} ΓÇö this build uses {}.",
+                self.t("t_saves_note"),
+                legacy.path.display(),
+                active.display()
+            )
+        } else {
+            self.t("t_saves_note").to_owned()
+        };
         head(ui, self.t("t_saves"), true);
         let mut act = "";
-        card(ui, self.t("t_saves"), self.t("t_saves_note"), true, |ui| {
+        card(ui, self.t("t_saves"), &note, true, |ui| {
             if button(ui, self.t("b_open"), false, bw, 32.0).clicked() {
                 act = "saves";
             }
@@ -4182,7 +4260,7 @@ impl App {
             self.say(self.t("m_no_layer"), Kind::Warning);
         } else if act == "saves" {
             if let Some(l) = layer {
-                let d = l.home.join("data");
+                let d = saves_target.unwrap_or_else(|| l.home.join("data"));
                 let _ = std::fs::create_dir_all(&d);
                 paths::open(&d.display().to_string());
             }

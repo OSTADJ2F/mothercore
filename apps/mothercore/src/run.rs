@@ -15,12 +15,24 @@ pub fn run(
     stream_budget: Option<u64>,
     card_budget: Option<u64>,
     preload: bool,
+    headless: bool,
     title_args: &[String],
 ) -> Result<()> {
     use std::sync::Arc;
     use mothercore_hle::{HleResolver, HostPolicy};
     use mothercore_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
 
+    if headless || preload {
+        // SAFETY: at the start of the run, before any title thread, host window
+        // or audio hook reads these: all title/host windows stay hidden and
+        // controller haptics audio is disabled.
+        unsafe {
+            std::env::set_var("MOTHERCORE_HEADLESS", "1");
+            std::env::set_var("MOTHERCORE_DS_HAPTICS", "0");
+        }
+        // Mute any audio session the title opens while hidden.
+        mothercore_hle::modules::audio::mute_this_process();
+    }
     // A title that relaunched itself: the old process must be gone first.
     mothercore_hle::modules::lifecycle::wait_for_previous();
     let cfg = mothercore_core::Config::load()?;

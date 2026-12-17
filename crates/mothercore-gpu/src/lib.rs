@@ -243,3 +243,15 @@ pub fn switched(switch: &str) -> Option<bool> {
     ab::pick(switch)
 }
 pub mod hud_layout;
+
+/// Whether this process is a headless run (`MOTHERCORE_HEADLESS=1` or the
+/// `--preload-shaders` run's `MOTHERCORE_PRELOAD=1`): title windows stay hidden,
+/// no display mode is applied, and no game window is opened for the presenter.
+pub fn headless() -> bool {
+    let on = |name: &str| {
+        std::env::var(name).ok().is_some_and(|v| {
+            !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no")
+        })
+    };
+    on("MOTHERCORE_HEADLESS") || on("MOTHERCORE_PRELOAD")
+}

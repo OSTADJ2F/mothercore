@@ -132,6 +132,44 @@ fn saves_in(data: &Path) -> (usize, Option<std::time::SystemTime>) {
     (n, newest)
 }
 
+/// Legacy saves found in the launcher's own build folder (`target\release\data\<title>`)
+/// after the `%LOCALAPPDATA%\mothercore` redirect: the folder, file count and newest time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LegacySaves {
+    pub path: PathBuf,
+    pub files: usize,
+    pub newest: i64,
+}
+
+/// Whether two folders name the same place (canonicalized when possible, case-insensitive on Windows).
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        let full = std::fs::canonicalize(p).unwrap_or_else(|_| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+        full.to_string_lossy().replace('/', "\\").to_ascii_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+/// Legacy saves for `title` under `<root>/data/<title>/saves` when that folder differs
+/// from the active `layer.home/data/<title>` home (a build tree redirected to
+/// `%LOCALAPPDATA%\mothercore`) and contains save files.
+pub fn legacy_saves(root: &Root, title: &str) -> Option<LegacySaves> {
+    let layer = root.layer.as_ref()?;
+    let active = layer.home.join("data").join(title);
+    let legacy = root.dir.join("data").join(title);
+    if same_folder(&active, &legacy) || !legacy.join("saves").is_dir() {
+        return None;
+    }
+    let (files, newest) = files_in(&legacy.join("saves"));
+    if files == 0 {
+        return None;
+    }
+    let newest = newest?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    Some(LegacySaves { path: legacy, files, newest })
+}
+
 /// A Mothercore folder beside this one with saves, when this one has none: (folder, files, newest).
 pub fn other_saves(root: &Root) -> Option<(PathBuf, usize, i64)> {
     let layer = root.layer.as_ref()?;
@@ -251,6 +289,36 @@ pub fn is_gpu_crash(what: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_saves_are_detected_in_the_build_folder_when_the_home_moved() {
+        let d = std::env::temp_dir().join(format!("mothercore-legacy-saves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let dir = d.join("target").join("release");
+        let home = d.join("localappdata").join("mothercore");
+        let legacy = dir.join("data").join("7952987A");
+        std::fs::create_dir_all(legacy.join("saves").join("0009000000000001").join("slot").join("v1")).unwrap();
+        std::fs::write(legacy.join("saves").join("0009000000000001").join("slot").join("v1").join("0"), b"save").unwrap();
+        let layer = Layer {
+            exe: dir.join("mothercore.exe"),
+            bin: dir.clone(),
+            replace: None,
+            home: home.clone(),
+        };
+        let root = Root { dir: dir.clone(), layer: Some(layer), packaged: false, version: "test".into() };
+        let found = legacy_saves(&root, "7952987A").expect("legacy saves");
+        assert_eq!(found.path, legacy);
+        assert_eq!(found.files, 1);
+        // When the active home is the build folder itself, it is not a separate legacy folder.
+        let same = Root {
+            dir: dir.clone(),
+            layer: Some(Layer { home: dir.clone(), ..root.layer.clone().unwrap() }),
+            packaged: true,
+            version: "test".into(),
+        };
+        assert_eq!(legacy_saves(&same, "7952987A"), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn the_newest_crash_of_a_log() {

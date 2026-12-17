@@ -1024,6 +1024,7 @@ pub fn preload_arguments(s: &Settings) -> Vec<String> {
     let mut a = arguments(s);
     if let Some(at) = a.iter().position(|x| x == "--execute") {
         a.insert(at + 1, "--preload-shaders".to_owned());
+        a.insert(at + 2, "--headless".to_owned());
     }
     a
 }
@@ -1157,8 +1158,16 @@ mod tests {
         s.set("console", "series-s");
         let a = preload_arguments(&s);
         assert_eq!(a[0], "run");
-        assert_eq!(a[2..5], ["--execute".to_owned(), "--preload-shaders".to_owned(), "--console".to_owned()]);
-        assert_eq!(a[5], "series-s");
+        assert_eq!(
+            a[2..6],
+            [
+                "--execute".to_owned(),
+                "--preload-shaders".to_owned(),
+                "--headless".to_owned(),
+                "--console".to_owned()
+            ]
+        );
+        assert_eq!(a[6], "series-s");
     }
 
     #[test]

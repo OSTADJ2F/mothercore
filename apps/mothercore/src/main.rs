@@ -340,6 +340,10 @@ enum Command {
         /// Implies `--execute`.
         #[arg(long = "preload-shaders")]
         preload_shaders: bool,
+        /// Run without showing any game window or playing audio (implied by
+        /// `--preload-shaders`): pipelines still compile into the cache.
+        #[arg(long)]
+        headless: bool,
         /// The console model the title sees (device type, memory). Without
         /// it, the one chosen in the settings menu, else Series X.
         #[arg(long, value_enum)]
@@ -551,6 +555,7 @@ fn main() -> Result<()> {
             strict,
             execute,
             preload_shaders,
+            headless,
             console,
             stream_budget,
             card_budget,
@@ -559,6 +564,7 @@ fn main() -> Result<()> {
             // A preload run starts the title like Play does; it only leaves
             // early, from the progress watcher in `run`, once all is cached.
             let execute = execute || preload_shaders;
+            let headless = headless || preload_shaders;
             // The log's first lines: which mothercore this is and what it runs on.
             header::print(&run_options(unimplemented, strict, execute, console, stream_budget, card_budget, title_args.len()));
             // Save the real executable path, then apply the mod alias before
@@ -591,6 +597,7 @@ fn main() -> Result<()> {
                 stream_budget,
                 card_budget,
                 preload_shaders,
+                headless,
                 &title_args,
             )
         }

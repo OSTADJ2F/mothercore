@@ -182,6 +182,7 @@ pub extern "system" fn CreateWindowExW(
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
     let title = if parent.is_null() { WINDOW_TITLE_W.as_ptr() } else { name };
+    let style = if mothercore_gpu::headless() { style & !wm::WS_VISIBLE } else { style };
     // SAFETY: the title's own arguments, forwarded (the size fitted and top-level caption branded).
     let hwnd = unsafe {
         wm::CreateWindowExW(
@@ -192,6 +193,10 @@ pub extern "system" fn CreateWindowExW(
         apply_window_icon(hwnd);
     }
     hook(hwnd);
+    if mothercore_gpu::headless() && !hwnd.is_null() {
+        // SAFETY: a live window just made for the title; a headless run never shows it.
+        unsafe { wm::ShowWindow(hwnd, wm::SW_HIDE) };
+    }
     hwnd
 }
 
@@ -212,6 +217,7 @@ pub extern "system" fn CreateWindowExA(
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
     let title = if parent.is_null() { WINDOW_TITLE_A.as_ptr() } else { name };
+    let style = if mothercore_gpu::headless() { style & !wm::WS_VISIBLE } else { style };
     // SAFETY: the title's own arguments, forwarded (the size fitted and top-level caption branded).
     let hwnd = unsafe {
         wm::CreateWindowExA(
@@ -222,6 +228,10 @@ pub extern "system" fn CreateWindowExA(
         apply_window_icon(hwnd);
     }
     hook(hwnd);
+    if mothercore_gpu::headless() && !hwnd.is_null() {
+        // SAFETY: a live window just made for the title; a headless run never shows it.
+        unsafe { wm::ShowWindow(hwnd, wm::SW_HIDE) };
+    }
     hwnd
 }
 
@@ -376,6 +386,26 @@ extern "system" fn window_proc(
     }
     if message == wm::WM_SETFOCUS {
         detach_ime(hwnd);
+    }
+    if mothercore_gpu::headless() {
+        if message == wm::WM_WINDOWPOSCHANGING && lparam != 0 {
+            // SAFETY: WM_WINDOWPOSCHANGING carries a WINDOWPOS pointer for this call.
+            let wp = lparam as *mut wm::WINDOWPOS;
+            unsafe { (*wp).flags &= !wm::SWP_SHOWWINDOW };
+        }
+        if message == wm::WM_SHOWWINDOW {
+            // A headless run (preload) keeps every title window hidden, even if
+            // the title calls ShowWindow(SW_SHOW) itself.
+            if wparam != 0 {
+                // SAFETY: a live title window on its own thread.
+                unsafe {
+                    let style = wm::GetWindowLongPtrW(hwnd, wm::GWL_STYLE) as u32;
+                    wm::SetWindowLongPtrW(hwnd, wm::GWL_STYLE, (style & !wm::WS_VISIBLE) as isize);
+                    wm::ShowWindow(hwnd, wm::SW_HIDE);
+                }
+            }
+            return 0;
+        }
     }
     if mothercore_gpu::alt_enter(hwnd, message, wparam, lparam) {
         return 0;

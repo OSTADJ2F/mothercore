@@ -16704,10 +16704,14 @@ impl Host {
             // Apply startup display mode (`MOTHERCORE_DISPLAY_MODE=borderless|fullscreen|windowed`)
             // asynchronously via PostMessageW to the window thread so we never deadlock the
             // Win32 message loop from the render thread (Issue #31 & Wine PR #23).
-            let display_mode = std::env::var("MOTHERCORE_DISPLAY_MODE")
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
+            let display_mode = if crate::headless() {
+                String::new()
+            } else {
+                std::env::var("MOTHERCORE_DISPLAY_MODE")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+            };
             match display_mode.as_str() {
                 "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" => {
                     let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
@@ -18192,6 +18196,27 @@ extern "system" fn window_proc(
     if message == WM_NCDESTROY {
         window_destroyed(hwnd.0);
     }
+    if crate::headless() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GWL_STYLE, GetWindowLongPtrW, SWP_SHOWWINDOW, SW_HIDE, SetWindowLongPtrW, ShowWindow, WM_SHOWWINDOW,
+            WM_WINDOWPOSCHANGING, WINDOWPOS, WS_VISIBLE,
+        };
+        if message == WM_WINDOWPOSCHANGING && lparam.0 != 0 {
+            // SAFETY: WM_WINDOWPOSCHANGING carries a WINDOWPOS pointer for this call.
+            unsafe { (*(lparam.0 as *mut WINDOWPOS)).flags &= !SWP_SHOWWINDOW };
+        }
+        if message == WM_SHOWWINDOW {
+            if wparam.0 != 0 {
+                // SAFETY: a live window on its own thread; headless runs never show it.
+                unsafe {
+                    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, (style & !WS_VISIBLE.0) as isize);
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            }
+            return LRESULT(0);
+        }
+    }
     if handle_presenter_window_proc(hwnd.0, message, wparam.0, lparam.0) {
         // A handled WM_SETCURSOR must return TRUE to stop child-window fallback.
         return LRESULT(isize::from(message == WM_SETCURSOR));
@@ -18450,6 +18475,9 @@ impl Drop for Switched {
 }
 
 fn switch_borderless(hwnd: HWND) {
+    if crate::headless() {
+        return;
+    }
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     SWITCHING.store(true, Ordering::Relaxed);
     let _done = Switched;
@@ -18845,6 +18873,7 @@ mod presenter_window_proc_tests {
 fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
     use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH};
     const CLASS: PCWSTR = w!("mothercore");
+    let style = if crate::headless() { WS_OVERLAPPEDWINDOW } else { WS_OVERLAPPEDWINDOW | WS_VISIBLE };
     // SAFETY: registers our class once and creates a window of it.
     unsafe {
         let instance = GetModuleHandleW(None)?;
@@ -18876,7 +18905,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             WINDOW_EX_STYLE(0),
             CLASS,
             w!("Mothercore by Mother"),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             rect.right - rect.left,
