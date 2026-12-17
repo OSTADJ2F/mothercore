@@ -102,7 +102,7 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     let scale = crate::overlay::panels::scale();
     let k = (s.height as f32 / 1080.0).clamp(0.65, 2.2) * scale;
     let cw = (456.0 * k).round() as u32;
-    let ch = (366.0 * k).round() as u32;
+    let ch = (326.0 * k).round() as u32;
     let mut c = Canvas::new(cw, ch);
     c.face = Face::Plain;
     c.k = k;
@@ -112,9 +112,11 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     let right_x = cw as f32 - pad;
     let op = (0.92 * crate::overlay::panels::opacity()).clamp(0.25, 0.98);
 
-    // 1. Cyber-Glass rounded card background + border
+    // 1. Cyber-Glass rounded card background, soft border and subtle top inner sheen
     c.fill_round_rect(1.0, 1.0, cw as f32 - 2.0, ch as f32 - 2.0, 12.0 * k, CARD_BG, op);
-    c.stroke_round_rect(1.0, 1.0, cw as f32 - 2.0, ch as f32 - 2.0, 12.0 * k, (1.2 * k).max(1.0), CARD_BORDER, 0.90);
+    c.fill_rect(14.0 * k, 1.8 * k, cw as f32 - 28.0 * k, (1.0 * k).max(1.0), O_WHITE, 0.08);
+    c.stroke_round_rect(2.0 * k, 2.0 * k, cw as f32 - 4.0 * k, ch as f32 - 4.0 * k, 10.5 * k, (1.0 * k).max(1.0), O_WHITE, 0.055);
+    c.stroke_round_rect(1.0, 1.0, cw as f32 - 2.0, ch as f32 - 2.0, 12.0 * k, (1.0 * k).max(1.0), CARD_BORDER, 0.70);
 
     // 2. Header: Mothercore Logo + Title + Subtitle
     let mut y = 16.0 * k;
@@ -124,38 +126,48 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     c.text(tx, y + 1.0 * k, 15.0 * k, 700, O_CYAN, 1.0, Align::Left, concat!("MOTHERCORE ", env!("CARGO_PKG_VERSION")));
     c.text(tx, y + 18.0 * k, 9.5 * k, 400, O_LABEL, 0.9, Align::Left, "SYSTEM PERFORMANCE HUD");
 
-    // Top-right: Series S/X badge and the plain-English overlay status pill.
+    // Top-right: profile badge and the single concise overlay state indicator.
     let compiling = s.pso_being_made > 0 || s.pso_active > 0;
-    let series_txt = if s.series_s { "SERIES S" } else { "SERIES X" };
-    let series_col = if s.series_s { PURPLE } else { O_CYAN };
+    let series_fallback = if s.series_s { "SERIES S" } else { "SERIES X" };
+    let series_txt = if s.profile_label.is_empty() { series_fallback } else { s.profile_label.as_str() };
+    let series_col = if series_txt.contains("PERFORMANCE") {
+        AMBER
+    } else if s.series_s || series_txt.contains("PS5") {
+        PURPLE
+    } else {
+        O_CYAN
+    };
+    let idle = !s.counted || s.fps <= 0.0;
     let status_txt = if compiling {
         "PSO COMPILING"
-    } else if s.stable {
-        "OPTIMAL"
+    } else if idle {
+        "IDLE"
     } else {
         "ACTIVE"
     };
     let status_col = if compiling {
         AMBER
-    } else if s.stable {
-        EMERALD
+    } else if idle {
+        O_LABEL
     } else {
         O_CORAL
     };
+    let badge_y = 22.0 * k;
+    let badge_h = 18.0 * k;
     let mut bx = right_x;
     for (text, col) in [(status_txt, status_col), (series_txt, series_col)] {
         let tw = c.measure(9.0 * k, 600, text);
         let bw = tw + 14.0 * k;
         bx -= bw;
-        c.fill_round_rect(bx, 18.0 * k, bw, 16.0 * k, 4.0 * k, col, 0.11);
-        c.stroke_round_rect(bx, 18.0 * k, bw, 16.0 * k, 4.0 * k, 1.0, col, 0.42);
-        c.text(bx + 7.0 * k, 20.5 * k, 9.0 * k, 600, col, 1.0, Align::Left, text);
+        c.fill_round_rect(bx, badge_y, bw, badge_h, 4.0 * k, col, 0.14);
+        c.stroke_round_rect(bx, badge_y, bw, badge_h, 4.0 * k, 1.0, col, 0.42);
+        c.text(bx + 7.0 * k, badge_y + 3.4 * k, 9.0 * k, 600, col, 1.0, Align::Left, text);
         bx -= 6.0 * k;
     }
 
     y += logo_sz + 10.0 * k;
     c.fill_rect(pad, y, inner_w, (1.0 * k).max(1.0), RULE_COL, 0.85);
-    y += 12.0 * k;
+    y += 6.0 * k;
 
     // 3. FPS + Frametime + Live Sparkline Graph
     let fps_str = if s.counted { format!("{:.0}", s.fps) } else { "--".to_owned() };
@@ -164,18 +176,16 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     let unit_x = pad + fps_w + 8.0 * k;
     let u_w = c.text(unit_x, y + 2.0 * k, 15.0 * k, 700, O_CYAN, 0.95, Align::Left, "FPS");
 
-    // Separate FG presented-rate badge when FG outputs >1 frame per game frame,
-    // otherwise the STABLE / ACTIVE pacing pill.
-    let (pill_txt, pill_col) = match (s.counted, s.shown_fps) {
-        (true, Some(shown)) => (format!("({shown:.0} FG)"), EMERALD),
-        _ if s.stable => ("STABLE".to_owned(), O_CYAN),
-        _ => ("ACTIVE".to_owned(), O_CORAL),
-    };
-    let pill_x = unit_x + u_w + 8.0 * k;
-    let pill_w = c.measure(9.0 * k, 600, &pill_txt) + 14.0 * k;
-    c.fill_round_rect(pill_x, y + 4.0 * k, pill_w, 16.0 * k, 4.0 * k, BAR_TRACK, 0.95);
-    c.stroke_round_rect(pill_x, y + 4.0 * k, pill_w, 16.0 * k, 4.0 * k, 1.0, CARD_BORDER, 0.8);
-    c.text(pill_x + 7.0 * k, y + 6.0 * k, 9.0 * k, 600, pill_col, 1.0, Align::Left, &pill_txt);
+    // Only the FG presented-rate badge remains beside FPS; the active/compiling state lives in
+    // the top-right header badge so it is never shown twice.
+    if let (true, Some(shown)) = (s.counted, s.shown_fps) {
+        let pill_txt = format!("({shown:.0} FG)");
+        let pill_x = unit_x + u_w + 8.0 * k;
+        let pill_w = c.measure(9.0 * k, 600, &pill_txt) + 14.0 * k;
+        c.fill_round_rect(pill_x, y + 4.0 * k, pill_w, 16.0 * k, 4.0 * k, EMERALD, 0.14);
+        c.stroke_round_rect(pill_x, y + 4.0 * k, pill_w, 16.0 * k, 4.0 * k, 1.0, EMERALD, 0.42);
+        c.text(pill_x + 7.0 * k, y + 6.0 * k, 9.0 * k, 600, EMERALD, 1.0, Align::Left, &pill_txt);
+    }
 
     c.text(unit_x, y + 23.0 * k, 15.0 * k, 700, O_CORAL, 1.0, Align::Left, &ms_str);
     let low_str = if s.counted && s.low1_fps > 0.0 {
@@ -190,10 +200,12 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     let gw = right_x - gx;
     let gh = 42.0 * k;
     let gy = y + 2.0 * k;
-    // Guide lines
-    for i in 0..3 {
-        let ly = gy + gh * (i as f32 / 2.0);
-        c.fill_rect(gx, ly, gw, 1.0, RULE_COL, 0.65);
+    // Subtle dashed baseline
+    let base_y = gy + gh * 0.5;
+    let mut dx = 0.0;
+    while dx < gw {
+        c.fill_rect(gx + dx, base_y, (3.0 * k).min(gw - dx), (1.0 * k).max(1.0), RULE_COL, 0.78);
+        dx += 6.0 * k;
     }
     if s.times.len() >= 2 {
         let max_ms = s.times.iter().copied().fold(33.3f32, f32::max);
@@ -213,9 +225,9 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
         }
     }
 
-    y += 64.0 * k;
+    y += 59.0 * k;
     c.fill_rect(pad, y, inner_w, (1.0 * k).max(1.0), RULE_COL, 0.65);
-    y += 12.0 * k;
+    y += 8.0 * k;
 
     // 4. CPU Row
     let cpu_label = if s.cpu_name.is_empty() { "CPU".to_owned() } else { short_name(&s.cpu_name, 22) };
@@ -237,7 +249,7 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     if cpu_frac > 0.01 {
         c.fill_round_rect(pad, y, inner_w * cpu_frac, bar_h, bar_h * 0.5, O_CYAN, 0.90);
     }
-    y += 16.0 * k;
+    y += 14.0 * k;
 
     // 5. GPU Row
     let gpu_label = if s.gpu_name.is_empty() { "GPU".to_owned() } else { short_name(&s.gpu_name, 16) };
@@ -275,7 +287,7 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     if gpu_frac > 0.01 {
         c.fill_round_rect(pad, y, inner_w * gpu_frac, bar_h, bar_h * 0.5, O_CYAN, 0.90);
     }
-    y += 18.0 * k;
+    y += 14.0 * k;
 
     // 6. System Memory & Video Memory (2 columns)
     let col2 = pad + inner_w * 0.50;
@@ -293,9 +305,9 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     c.text(pad, y + 16.0 * k, 9.5 * k, 400, O_LABEL, 0.9, Align::Left, "System Memory");
     c.text(col2, y, 12.5 * k, 600, O_WHITE, 1.0, Align::Left, &vram_str);
     c.text(col2, y + 16.0 * k, 9.5 * k, 400, O_LABEL, 0.9, Align::Left, "Video Memory");
-    y += 38.0 * k;
+    y += 37.0 * k;
 
-    // 7. Segmented VRAM Breakdown Bar + Legend
+    // 7. Segmented VRAM Breakdown Bar + Legend (three segments, matching the three legend rows)
     let seg_h = (7.0 * k).max(4.0);
     c.fill_round_rect(pad, y, inner_w, seg_h, seg_h * 0.5, BAR_TRACK, 0.95);
     let total_v = (s.vram_textures_gb + s.vram_geometry_gb + s.vram_other_gb).max(0.01);
@@ -304,18 +316,17 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     let w_oth = (inner_w - w_tex - w_geo).max(0.0);
     let mut sx = pad;
     if w_tex > 1.0 {
-        c.fill_round_rect(sx, y, w_tex - 1.0, seg_h, 2.0 * k, O_CORAL, 0.95);
+        c.fill_round_rect(sx, y, (w_tex - 1.0).max(1.0), seg_h, 2.0 * k, O_CORAL, 0.95);
         sx += w_tex;
     }
     if w_geo > 1.0 {
-        c.fill_rect(sx, y, (w_geo * 0.55).max(1.0), seg_h, BLUE, 0.95);
-        c.fill_rect(sx + w_geo * 0.55, y, (w_geo * 0.45 - 1.0).max(1.0), seg_h, PURPLE, 0.95);
+        c.fill_rect(sx, y, (w_geo - 1.0).max(1.0), seg_h, BLUE, 0.95);
         sx += w_geo;
     }
     if w_oth > 1.0 {
         c.fill_round_rect(sx, y, w_oth, seg_h, 2.0 * k, EMERALD, 0.95);
     }
-    y += seg_h + 10.0 * k;
+    y += seg_h + 7.0 * k;
 
     let leg = [
         (pad, O_CORAL, "Textures", format!("{:.1} GB", s.vram_textures_gb)),
@@ -329,8 +340,8 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     }
 
     // 8. Bottom Status Strip
-    let foot_y = ch as f32 - 24.0 * k;
-    c.fill_rect(pad, foot_y - 8.0 * k, inner_w, (1.0 * k).max(1.0), RULE_COL, 0.65);
+    let foot_y = ch as f32 - 28.0 * k;
+    c.fill_rect(pad, foot_y - 6.0 * k, inner_w, (1.0 * k).max(1.0), RULE_COL, 0.55);
     let range = if s.hdr { "HDR10" } else { "SDR" };
     let mut parts = Vec::new();
     if s.output_w > 0 {
@@ -351,7 +362,7 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     } else {
         "PSO 0 active".to_owned()
     });
-    c.text(pad, foot_y, 9.5 * k, 600, O_CYAN, 0.90, Align::Left, &parts.join("  ·  "));
+    c.text(pad, foot_y, 9.5 * k, 600, O_CYAN, 0.72, Align::Left, &parts.join("  ·  "));
 
     c
 }
@@ -400,7 +411,7 @@ mod tests {
             height: 1440,
         };
         let c = paint(&s);
-        assert_eq!(c.h, 488);
+        assert_eq!(c.h, 435);
         assert!(c.px.iter().any(|&b| b != 0));
         if let Some(path) = std::env::var_os("MOTHERCORE_CLASSIC_PICTURE") {
             let mut out = format!("P6 {} {} 255\n", c.w, c.h).into_bytes();
