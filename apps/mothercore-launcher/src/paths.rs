@@ -65,12 +65,16 @@ impl Root {
             let target = dir.parent().unwrap_or(dir);
             let replace = target.join("shader-replace");
             let standalone = dir.join(GAME_EXE).is_file() || dir.join("launcher.ini").is_file() || !target.join("release").is_dir();
+            let home = if standalone { dir.to_path_buf() } else { target.join("play") };
             (
                 Some(Layer {
                     exe: dir.join("mothercore.exe"),
                     bin: dir.to_path_buf(),
                     replace: replace.is_dir().then_some(replace),
-                    home: if standalone { dir.to_path_buf() } else { target.join("play") },
+                    // A build tree inside the repository must not keep game-derived data or
+                    // caches there (the runtime refuses source-tree paths): use the same
+                    // `%LOCALAPPDATA%\mothercore` home the runtime defaults to.
+                    home: usable_home(home),
                 }),
                 false,
             )
@@ -344,10 +348,40 @@ pub enum Kind {
 }
 
 /// The folder the user picks (Windows' folder dialog), starting at `start` if it exists.
+/// Whether `path` sits inside a Mothercore source tree (`.mothercore-root` at an ancestor).
+fn inside_source_tree(path: &Path) -> bool {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let resolved = std::fs::canonicalize(&absolute).unwrap_or(absolute);
+    resolved.ancestors().any(|a| a.join(".mothercore-root").is_file())
+}
+
+/// `%LOCALAPPDATA%\mothercore` (else `%USERPROFILE%\AppData\Local\mothercore`), the runtime's
+/// default cache/data root when the launcher runs from a build folder inside the repository.
+fn user_mothercore_home() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| {
+        std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData").join("Local"))
+    });
+    local.map(|base| base.join("mothercore"))
+}
+
+/// `candidate` when it is safe for game-derived data, else the user's Mothercore folder.
+fn usable_home(candidate: PathBuf) -> PathBuf {
+    if !inside_source_tree(&candidate) {
+        return candidate;
+    }
+    user_mothercore_home().filter(|home| !inside_source_tree(home)).unwrap_or(candidate)
+}
+
 /// The shader cache's folder: the one chosen in the launcher (Tools), else `cache` in Mothercore's.
 pub fn cache_dir(home: &Path, chosen: &str) -> PathBuf {
     let chosen = chosen.trim().trim_end_matches('\\');
-    if chosen.is_empty() { home.join("cache") } else { PathBuf::from(chosen) }
+    if chosen.is_empty() {
+        home.join("cache")
+    } else {
+        let chosen = PathBuf::from(chosen);
+        // The runtime refuses a cache inside the repository; use the safe default instead.
+        if inside_source_tree(&chosen) { home.join("cache") } else { chosen }
+    }
 }
 
 /// Finds the game folder by looking in the usual places on every drive: a `GTA VI`

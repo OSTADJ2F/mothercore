@@ -945,6 +945,51 @@ pub fn start(s: &Settings, layer: &Layer) -> anyhow::Result<()> {
 pub struct PreloadRun {
     pub child: std::process::Child,
     pub rx: std::sync::mpsc::Receiver<(u64, u64, u64)>,
+    /// The redirected stderr log; read after the child leaves to show the failure reason.
+    pub stderr_log: std::path::PathBuf,
+}
+
+impl PreloadRun {
+    /// The last meaningful line of the child's stderr log (ANSI escapes and controls stripped),
+    /// for the card's error text when the preload exits non-zero.
+    pub fn last_error_line(&self) -> Option<String> {
+        let text = crate::options::read_text(&self.stderr_log);
+        for raw in text.lines().rev() {
+            let line = strip_ansi(raw);
+            if line.is_empty() {
+                continue;
+            }
+            let mut out: String = line.chars().take(280).collect();
+            if line.chars().count() > 280 {
+                out.push_str("...");
+            }
+            return Some(out);
+        }
+        None
+    }
+}
+
+/// Drops terminal ANSI SGR/CSI sequences and control characters from a log line.
+fn strip_ansi(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if !c.is_control() {
+            out.push(c);
+        }
+    }
+    out.trim().to_owned()
 }
 
 /// Starts `mothercore.exe --preload-shaders` for the chosen game and console, its
@@ -1031,7 +1076,8 @@ fn launch(s: &Settings, layer: &Layer, args: Vec<String>, piped_stdout: bool) ->
     }
     let env = environment(s, layer, id.is_some(), &crate::paths::stamp_now());
     let logs = layer.home.join("logs");
-    let err = std::fs::File::create(logs.join(if piped_stdout { "preload.log" } else { "play.log" }))?;
+    let err_path = logs.join(if piped_stdout { "preload.log" } else { "play.log" });
+    let err = std::fs::File::create(&err_path)?;
     let out = if piped_stdout {
         std::process::Stdio::piped()
     } else {
@@ -1068,7 +1114,7 @@ fn launch(s: &Settings, layer: &Layer, args: Vec<String>, piped_stdout: bool) ->
             }
         }
     });
-    Ok(Some(PreloadRun { child, rx }))
+    Ok(Some(PreloadRun { child, rx, stderr_log: err_path }))
 }
 
 #[cfg(test)]

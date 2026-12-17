@@ -1295,7 +1295,12 @@ impl App {
                     p.state = if p.remaining == 0 && status.success() {
                         PreloadState::Done
                     } else {
-                        PreloadState::Failed(format!("mothercore.exe exited with {status}"))
+                        let detail = p.run.last_error_line();
+                        let msg = match detail {
+                            Some(line) => format!("mothercore.exe exited with {status}: {line}"),
+                            None => format!("mothercore.exe exited with {status}"),
+                        };
+                        PreloadState::Failed(msg)
                     };
                     ctx.request_repaint();
                 }
@@ -2971,49 +2976,36 @@ impl App {
             ui.add_space(10.0);
         }
         {
+            const PRELOAD_NOTE: &str =
+                "Compiles every pipeline into the on-disk shader cache now, so the game starts without the hitches.";
             let preload_running = matches!(
                 self.preload.as_ref().map(|p| &p.state),
                 Some(PreloadState::Running)
             );
             let (mut start_clicked, mut cancel_clicked) = (false, false);
-            card(
-                ui,
-                "Preload Shaders",
-                "Compiles every pipeline into the on-disk shader cache now, so the game starts without the hitches.",
-                self.play_ready() && !preload_running,
-                |ui| {
-                    match &self.preload {
-                        Some(p) => match &p.state {
-                            PreloadState::Running => {
-                                let fraction = if p.total > 0 { p.compiled as f32 / p.total as f32 } else { 0.0 };
-                                ui.add(egui::ProgressBar::new(fraction).desired_width(180.0));
-                                ui.label(format!("Compiling shaders: {} / {}", p.compiled, p.total));
-                                if button(ui, "Cancel", false, 120.0, 32.0).clicked() {
-                                    cancel_clicked = true;
-                                }
-                            }
-                            PreloadState::Done => {
-                                ui.label("Shaders cached");
-                                if button(ui, "Preload Shaders", false, 150.0, 32.0).clicked() {
-                                    start_clicked = true;
-                                }
-                            }
-                            PreloadState::Failed(msg) => {
-                                ui.set_max_width(400.0);
-                                ui.add(egui::Label::new(RichText::new(msg.as_str()).font(desc()).color(c::accent())).wrap());
-                                if button(ui, "Preload Shaders", false, 150.0, 32.0).clicked() {
-                                    start_clicked = true;
-                                }
-                            }
-                        },
-                        None => {
-                            if button(ui, "Preload Shaders", true, 150.0, 32.0).clicked() {
-                                start_clicked = true;
-                            }
+            if preload_running {
+                card(ui, "Preload Shaders", PRELOAD_NOTE, self.play_ready(), |ui| {
+                    if let Some(p) = &self.preload {
+                        let fraction = if p.total > 0 { p.compiled as f32 / p.total as f32 } else { 0.0 };
+                        ui.add(egui::ProgressBar::new(fraction).desired_width(180.0));
+                        ui.label(format!("Compiling shaders: {} / {}", p.compiled, p.total));
+                        if button(ui, "Cancel", false, 120.0, 32.0).clicked() {
+                            cancel_clicked = true;
                         }
                     }
-                },
-            );
+                });
+            } else {
+                let note = match self.preload.as_ref().map(|p| &p.state) {
+                    Some(PreloadState::Done) => format!("Shaders cached. {PRELOAD_NOTE}"),
+                    Some(PreloadState::Failed(msg)) => format!("{PRELOAD_NOTE} Error: {msg}"),
+                    _ => PRELOAD_NOTE.to_owned(),
+                };
+                card_why(ui, "Preload Shaders", &note, "", "", self.play_ready(), 170.0, |ui| {
+                    if button(ui, "Preload Shaders", true, 150.0, 32.0).clicked() {
+                        start_clicked = true;
+                    }
+                });
+            }
             if cancel_clicked && let Some(p) = &mut self.preload {
                 let _ = p.run.child.kill();
                 let _ = p.run.child.wait();
