@@ -820,23 +820,17 @@ impl<'a> ListedShaders<'a> {
 }
 
 /// Deduplicates identical raw graphics-state subobject slices across the
-/// pipeline catalog into shared `Arc<GraphicsState>` instances paired with
-/// their startup-scoped `GraphicsState::describe()` text. Both decoding and
-/// formatting run once per distinct render state (~1.6k states across ~81k
+/// pipeline catalog into shared `Arc<GraphicsState>` instances. Both decoding
+/// and formatting run once per distinct render state (~1.6k states across ~81k
 /// graphics pipelines), `Pending` objects share the immutable state in memory,
-/// and the temporary description strings are freed as soon as catalog loading
-/// finishes (so cold-start unshared `GraphicsState`s never retain ~4 KiB each).
+/// and each state memoizes its own `describe()` text.
 #[derive(Default)]
-pub(crate) struct GraphicsStates<'a>(HashMap<&'a [u8], (Arc<GraphicsState>, String)>);
+pub(crate) struct GraphicsStates<'a>(HashMap<&'a [u8], Arc<GraphicsState>>);
 
 impl<'a> GraphicsStates<'a> {
     pub(crate) fn get(&mut self, raw: &'a [u8]) -> (Arc<GraphicsState>, &str) {
-        let (state, described) = self.0.entry(raw).or_insert_with(|| {
-            let built = decode_graphics_state(raw);
-            let desc = built.describe();
-            (Arc::new(built), desc)
-        });
-        (Arc::clone(state), described.as_str())
+        let state = self.0.entry(raw).or_insert_with(|| Arc::new(decode_graphics_state(raw)));
+        (Arc::clone(state), state.described())
     }
 }
 

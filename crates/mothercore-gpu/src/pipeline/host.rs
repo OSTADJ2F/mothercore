@@ -38,6 +38,8 @@ pub(crate) struct GraphicsState {
     pub(crate) targets: D3D12_RT_FORMAT_ARRAY,
     depth_format: DXGI_FORMAT,
     samples: DXGI_SAMPLE_DESC,
+    /// Memoized [`Self::describe`] text. Invalidated by every mutation.
+    described: OnceLock<String>,
 }
 
 // SAFETY: `inputs`'s `SemanticName` pointers reference the `CString` heap buffers owned by
@@ -98,6 +100,7 @@ impl Default for GraphicsState {
                 Count: 1,
                 Quality: 0,
             },
+            described: OnceLock::new(),
         }
     }
 }
@@ -251,6 +254,7 @@ impl GraphicsState {
                 _ => return false,
             }
         }
+        self.described.take();
         true
     }
 
@@ -277,39 +281,47 @@ impl GraphicsState {
                 InstanceDataStepRate: f[5],
             })
             .collect();
+        self.described.take();
     }
 
     /// Everything the state holds, as text: part of a pipeline's name in
     /// its blob on disk and of the key a title pipeline has across runs.
+    pub(crate) fn described(&self) -> &str {
+        self.described.get_or_init(|| {
+            let inputs: Vec<String> = self
+                .inputs
+                .iter()
+                .zip(&self.names)
+                .map(|(e, name)| {
+                    format!(
+                        "{name:?} {} {} {} {} {} {}",
+                        e.SemanticIndex, e.Format.0, e.InputSlot, e.AlignedByteOffset, e.InputSlotClass.0, e.InstanceDataStepRate
+                    )
+                })
+                .collect();
+            let bounds = if self.depth_bounds {
+                " depth-bounds"
+            } else {
+                ""
+            };
+            format!(
+                "{:?} {} {:?} {:?}{bounds} {inputs:?} {} {} {:?} {} {:?}",
+                self.blend,
+                self.sample_mask,
+                self.rasterizer,
+                self.depth,
+                self.strip_cut.0,
+                self.topology.0,
+                self.targets,
+                self.depth_format.0,
+                self.samples
+            )
+        })
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn describe(&self) -> String {
-        let inputs: Vec<String> = self
-            .inputs
-            .iter()
-            .zip(&self.names)
-            .map(|(e, name)| {
-                format!(
-                    "{name:?} {} {} {} {} {} {}",
-                    e.SemanticIndex, e.Format.0, e.InputSlot, e.AlignedByteOffset, e.InputSlotClass.0, e.InstanceDataStepRate
-                )
-            })
-            .collect();
-        let bounds = if self.depth_bounds {
-            " depth-bounds"
-        } else {
-            ""
-        };
-        format!(
-            "{:?} {} {:?} {:?}{bounds} {inputs:?} {} {} {:?} {} {:?}",
-            self.blend,
-            self.sample_mask,
-            self.rasterizer,
-            self.depth,
-            self.strip_cut.0,
-            self.topology.0,
-            self.targets,
-            self.depth_format.0,
-            self.samples
-        )
+        self.described().to_owned()
     }
 
     fn depth1(&self) -> D3D12_DEPTH_STENCIL_DESC1 {
@@ -1030,15 +1042,15 @@ impl HostPipeline {
             }
             bound.push(stage);
         }
-        let (root, mut root_blob) = match root_signature(&host.device, &params, &samplers, compute.is_some()) {
+        let (root, root_bytes) = match root_signature(&host.device, &params, &samplers, compute.is_some()) {
             Ok(root) => root,
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "host root signature: refused");
                 return None;
             }
         };
-        // Only names the cached blobs from here on.
-        root_blob.extend(places);
+        // The root's serialized bytes followed by `places` only name the
+        // cached blobs from here on.
         let code = |i: usize| {
             stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)).map_or(
                 D3D12_SHADER_BYTECODE::default(),
@@ -1062,7 +1074,7 @@ impl HostPipeline {
                     Flags: flags,
                     ..Default::default()
                 };
-                let name = super::blobs::name("compute", &root_blob, &[dxil(0)], tag);
+                let name = super::blobs::name_cached("compute", &root_bytes, &places, &[dxil(0)], tag);
                 // Before the host compiles it: a crash in the driver's compiler
                 // leaves this line without the "made" line after it.
                 tracing::trace!(?shaders, "host pipeline: creating");
@@ -1147,10 +1159,11 @@ impl HostPipeline {
         };
         // The variant's sample mask: all enabled, the quad mask in its place.
         let sample_mask = if quad { u32::MAX } else { g.sample_mask };
-        let state = if quad { format!("{} quad mask", g.describe()) } else { g.describe() };
+        let quad_state = quad.then(|| format!("{} quad mask", g.described()));
+        let state = quad_state.as_deref().unwrap_or_else(|| g.described());
         if mesh.is_some() {
             // "triangles": the stream names its topology (`mesh_pipeline`).
-            let name = super::blobs::name("mesh triangles", &root_blob, &[dxil(0), dxil(1)], &state);
+            let name = super::blobs::name_cached("mesh triangles", &root_bytes, &places, &[dxil(0), dxil(1)], state);
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
@@ -1234,8 +1247,14 @@ impl HostPipeline {
         // A pipeline with the geometry stage has a name of its own on
         // disk; the others keep theirs.
         let name = |gs: Option<&Vec<u8>>| match gs {
-            Some(gs) => super::blobs::name("graphics rectangles", &root_blob, &[dxil(0), dxil(1), &gs[..]], &state),
-            None => super::blobs::name("graphics", &root_blob, &[dxil(0), dxil(1)], &state),
+            Some(gs) => super::blobs::name_root_places(
+                "graphics rectangles",
+                &root_bytes,
+                &places,
+                &[dxil(0), dxil(1), &gs[..]],
+                state,
+            ),
+            None => super::blobs::name_cached("graphics", &root_bytes, &places, &[dxil(0), dxil(1)], state),
         };
         let make = |desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC, name: &str| {
             if depth_bounds {
@@ -1585,12 +1604,122 @@ fn code_slice(t: Option<&Translated>) -> &[u8] {
     t.map_or(&[], |t| &t.host.dxil[..])
 }
 
+#[inline]
+fn hash_u32(h: &mut blake3::Hasher, value: u32) {
+    h.update(&value.to_le_bytes());
+}
+
+#[inline]
+fn hash_i32(h: &mut blake3::Hasher, value: i32) {
+    h.update(&value.to_le_bytes());
+}
+
+#[inline]
+fn hash_f32(h: &mut blake3::Hasher, value: f32) {
+    h.update(&value.to_bits().to_le_bytes());
+}
+
+/// A fingerprint of everything in the root signature description that is
+/// not a fixed constant of [`root_signature`]: the compute flag, every root
+/// parameter and every static sampler. The cache uses it to return the
+/// already-serialized bytes without calling the serializer again.
+fn root_fingerprint(
+    params: &[D3D12_ROOT_PARAMETER1],
+    samplers: &[D3D12_STATIC_SAMPLER_DESC],
+    compute: bool,
+) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(&[u8::from(compute)]);
+    hash_u32(&mut h, params.len() as u32);
+    for p in params {
+        hash_i32(&mut h, p.ParameterType.0);
+        hash_i32(&mut h, p.ShaderVisibility.0);
+        if p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE {
+            // SAFETY: the parameter type selects this union variant.
+            let table = unsafe { p.Anonymous.DescriptorTable };
+            hash_u32(&mut h, table.NumDescriptorRanges);
+            let count = table.NumDescriptorRanges as usize;
+            if count > 0 && !table.pDescriptorRanges.is_null() {
+                // SAFETY: a descriptor table names `count` ranges.
+                let ranges = unsafe { std::slice::from_raw_parts(table.pDescriptorRanges, count) };
+                h.update(&[1u8]);
+                for r in ranges {
+                    hash_i32(&mut h, r.RangeType.0);
+                    hash_u32(&mut h, r.NumDescriptors);
+                    hash_u32(&mut h, r.BaseShaderRegister);
+                    hash_u32(&mut h, r.RegisterSpace);
+                    hash_i32(&mut h, r.Flags.0);
+                    hash_u32(&mut h, r.OffsetInDescriptorsFromTableStart);
+                }
+            } else {
+                h.update(&[0u8]);
+            }
+        } else if p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS {
+            // SAFETY: the parameter type selects this union variant.
+            let c = unsafe { p.Anonymous.Constants };
+            hash_u32(&mut h, c.ShaderRegister);
+            hash_u32(&mut h, c.RegisterSpace);
+            hash_u32(&mut h, c.Num32BitValues);
+        } else {
+            // CBV, SRV and UAV root descriptors share one union variant.
+            // SAFETY: the parameter type selects this union variant.
+            let d = unsafe { p.Anonymous.Descriptor };
+            hash_u32(&mut h, d.ShaderRegister);
+            hash_u32(&mut h, d.RegisterSpace);
+            hash_i32(&mut h, d.Flags.0);
+        }
+    }
+    hash_u32(&mut h, samplers.len() as u32);
+    for s in samplers {
+        hash_i32(&mut h, s.Filter.0);
+        hash_i32(&mut h, s.AddressU.0);
+        hash_i32(&mut h, s.AddressV.0);
+        hash_i32(&mut h, s.AddressW.0);
+        hash_f32(&mut h, s.MipLODBias);
+        hash_u32(&mut h, s.MaxAnisotropy);
+        hash_i32(&mut h, s.ComparisonFunc.0);
+        hash_i32(&mut h, s.BorderColor.0);
+        hash_f32(&mut h, s.MinLOD);
+        hash_f32(&mut h, s.MaxLOD);
+        hash_u32(&mut h, s.ShaderRegister);
+        hash_u32(&mut h, s.RegisterSpace);
+        hash_i32(&mut h, s.ShaderVisibility.0);
+    }
+    h.finalize().into()
+}
+
+/// A root signature and the serialized bytes it was made from.
+struct FingerprintedRoot {
+    root: SharedRoot,
+    bytes: Arc<[u8]>,
+}
+
+/// Serialized root signatures by device address and parameter fingerprint:
+/// hits skip both `D3D12SerializeVersionedRootSignature` and copying its
+/// bytes. Only valid for the process's one host device and test devices,
+/// whose lifetime the root signature children keep alive (as in
+/// [`cached_root`]).
+static FINGERPRINT_ROOTS: LazyLock<RwLock<HashMap<usize, HashMap<[u8; 32], FingerprintedRoot>>>> =
+    LazyLock::new(Default::default);
+
 fn root_signature(
     device: &ID3D12Device,
     params: &[D3D12_ROOT_PARAMETER1],
     samplers: &[D3D12_STATIC_SAMPLER_DESC],
     compute: bool,
-) -> windows::core::Result<(ID3D12RootSignature, Vec<u8>)> {
+) -> windows::core::Result<(ID3D12RootSignature, Arc<[u8]>)> {
+    use windows::core::Interface;
+    let fingerprint = root_fingerprint(params, samplers, compute);
+    let raw = device.as_raw() as usize;
+    if let Some((root, bytes)) = FINGERPRINT_ROOTS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&raw)
+        .and_then(|roots| roots.get(&fingerprint))
+        .map(|entry| (entry.root.0.clone(), entry.bytes.clone()))
+    {
+        return Ok((root, bytes));
+    }
     let input = if compute {
         D3D12_ROOT_SIGNATURE_FLAG_NONE
     } else {
@@ -1628,7 +1757,14 @@ fn root_signature(
         let blob = blob.ok_or_else(windows::core::Error::empty)?;
         let bytes =
             std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
-        Ok((cached_root(device, bytes)?, bytes.to_vec()))
+        let root = cached_root(device, bytes)?;
+        let kept = Arc::<[u8]>::from(bytes);
+        let mut roots = FINGERPRINT_ROOTS.write().unwrap_or_else(|e| e.into_inner());
+        let entry = roots.entry(raw).or_default().entry(fingerprint).or_insert_with(|| FingerprintedRoot {
+            root: SharedRoot(root.clone()),
+            bytes: kept.clone(),
+        });
+        Ok((entry.root.0.clone(), entry.bytes.clone()))
     }
 }
 
@@ -1717,6 +1853,70 @@ mod cache_tests {
             );
         }
         assert!(code_slice(None).is_empty());
+    }
+
+    #[test]
+    fn root_places_and_cached_names_match_concat_name() {
+        let root = [7u8, 1, 2, 3, 4];
+        let places = [9u8, 8, 7];
+        let a = [1u8; 2048];
+        let b = [2u8; 333];
+        let concat = [&root[..], &places[..]].concat();
+        for (kind, state) in [("graphics", "state"), ("graphics", "other state"), ("mesh triangles", "mesh")] {
+            let plain = super::super::blobs::name(kind, &concat, &[&a, &b], state);
+            assert_eq!(
+                super::super::blobs::name_root_places(kind, &root, &places, &[&a, &b], state),
+                plain,
+                "{kind}"
+            );
+            assert_eq!(
+                super::super::blobs::name_cached(kind, &root, &places, &[&a, &b], state),
+                plain,
+                "{kind} cached"
+            );
+            assert_eq!(
+                super::super::blobs::name_cached(kind, &root, &places, &[&a, &b], state),
+                plain,
+                "{kind} cached again"
+            );
+        }
+    }
+
+    #[test]
+    fn root_fingerprint_covers_params_ranges_and_samplers() {
+        let range = |base: u32| D3D12_DESCRIPTOR_RANGE1 {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: 1,
+            BaseShaderRegister: base,
+            RegisterSpace: 0,
+            Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE,
+            OffsetInDescriptorsFromTableStart: 0,
+        };
+        let table = |range: *const D3D12_DESCRIPTOR_RANGE1| D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 { NumDescriptorRanges: 1, pDescriptorRanges: range },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+        };
+        let r1 = range(4);
+        let r2 = range(4);
+        let r3 = range(5);
+        let p1 = [table(&r1)];
+        let p2 = [table(&r2)];
+        let p3 = [table(&r3)];
+        let fp1 = root_fingerprint(&p1, &[], false);
+        assert_eq!(fp1, root_fingerprint(&p2, &[], false), "range pointers are not identity");
+        assert_ne!(fp1, root_fingerprint(&p3, &[], false), "range fields are covered");
+        assert_ne!(fp1, root_fingerprint(&p1, &[], true), "compute flag is covered");
+        let sampler = D3D12_STATIC_SAMPLER_DESC::default();
+        let mut other = sampler;
+        other.RegisterSpace = 1;
+        assert_ne!(
+            root_fingerprint(&p1, &[sampler], false),
+            root_fingerprint(&p1, &[other], false),
+            "sampler fields are covered"
+        );
     }
 
     /// A serialized root signature with `constants` root constants.

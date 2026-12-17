@@ -75,6 +75,10 @@ struct Copied {
 /// not presented yet, in submission order.
 static HUD_PENDING: Mutex<Vec<Copied>> = Mutex::new(Vec::new());
 static HUD_SUBMITTED: Mutex<Vec<Copied>> = Mutex::new(Vec::new());
+/// Whether `HUD_SUBMITTED` may hold an entry: lets `presented` skip the lock
+/// while frame generation is off, yet still drain entries left when it turns
+/// off.
+static HUD_SUBMITTED_ANY: AtomicBool = AtomicBool::new(false);
 static HUD_NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// The textures the copies go to in turn (a present reads one while later
@@ -280,6 +284,7 @@ pub(crate) fn submitted(id: u64) {
             submitted.remove(0);
         }
         submitted.push(copied);
+        HUD_SUBMITTED_ANY.store(true, Ordering::Release);
     }
 }
 
@@ -293,12 +298,26 @@ pub(crate) fn presented(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
     if !SHOWN.iter().any(|s| s.load(Ordering::Relaxed) == shown_addr) {
         SHOWN[SHOWN_NEXT.fetch_add(1, Ordering::Relaxed) as usize % SHOWN.len()].store(shown_addr, Ordering::Relaxed);
     }
+    if !wanted() {
+        // Frame generation is off: normally there is nothing to look at, so
+        // skip the locks and clock read. If it turned off with copies still
+        // queued, drop them now so their textures are not held forever.
+        if HUD_SUBMITTED_ANY.load(Ordering::Acquire) {
+            let mut submitted = lock(&HUD_SUBMITTED);
+            submitted.clear();
+            HUD_SUBMITTED_ANY.store(false, Ordering::Release);
+        }
+        return None;
+    }
     let mut submitted = lock(&HUD_SUBMITTED);
     let first = submitted.iter().position(|c| c.target == shown_addr).map(|i| submitted.remove(i));
     submitted.retain(|c| c.target != shown_addr);
+    if submitted.is_empty() {
+        HUD_SUBMITTED_ANY.store(false, Ordering::Release);
+    }
     if first.is_some() {
         HUD_COUNTS[HUD_TAGGED].fetch_add(1, Ordering::Relaxed);
-    } else if wanted() {
+    } else {
         HUD_COUNTS[HUD_MISSING].fetch_add(1, Ordering::Relaxed);
     }
     // Every ten seconds: where the copies stand.

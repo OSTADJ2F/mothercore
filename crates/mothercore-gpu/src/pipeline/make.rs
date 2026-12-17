@@ -43,7 +43,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::Shader;
@@ -93,8 +93,9 @@ unsafe impl Sync for Pending {}
 
 impl Pending {
     pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Arc<GraphicsState>>) -> Pending {
-        let described = graphics.as_deref().map(GraphicsState::describe);
-        Self::new_described(shaders, graphics, described.as_deref().unwrap_or(""))
+        let described = graphics.as_deref().map(GraphicsState::described).unwrap_or("");
+        let key = key_of_described(shaders.iter().map(|s| (s.stage, s.hash.as_str())), described);
+        Self::with_key(shaders, graphics, key)
     }
 
     pub(crate) fn new_described(
@@ -103,6 +104,10 @@ impl Pending {
         described: &str,
     ) -> Pending {
         let key = key_of_described(shaders.iter().map(|s| (s.stage, s.hash.as_str())), described);
+        Self::with_key(shaders, graphics, key)
+    }
+
+    fn with_key(shaders: Vec<Arc<Shader>>, graphics: Option<Arc<GraphicsState>>, key: String) -> Pending {
         Pending {
             shaders,
             graphics,
@@ -433,8 +438,8 @@ pub(crate) fn key_of_described<'a>(
 /// container hash, and all its graphics state holds.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn key_of<'a>(shaders: impl Iterator<Item = (&'a str, &'a str)>, graphics: Option<&GraphicsState>) -> String {
-    let described = graphics.map(GraphicsState::describe);
-    key_of_described(shaders, described.as_deref().unwrap_or(""))
+    let described = graphics.map(GraphicsState::described).unwrap_or("");
+    key_of_described(shaders, described)
 }
 
 /// The title's name of a shader (`PS_<name>_<hash>_Wrapped`), as its
@@ -1381,16 +1386,33 @@ fn canonical_host_key(p: &Pending) -> Option<String> {
         return None;
     }
     let mut hasher = blake3::Hasher::new();
+    let mut prefix = Vec::with_capacity(p.shaders.len());
     for shader in &p.shaders {
         let translated = shader.translated_if_done()?;
-        hasher.update(shader.stage.as_bytes());
-        hasher.update(&(translated.host.dxil.len() as u64).to_le_bytes());
-        hasher.update(&translated.host.dxil);
+        prefix.push((Arc::as_ptr(shader) as usize, std::ptr::from_ref(translated) as usize));
+        let cached = HOST_PREFIXES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&prefix)
+            .cloned();
+        match cached {
+            Some(cached) => hasher = cached,
+            None => {
+                hasher.update(shader.stage.as_bytes());
+                hasher.update(&(translated.host.dxil.len() as u64).to_le_bytes());
+                hasher.update(&translated.host.dxil);
+                let mut cache = HOST_PREFIXES.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.len() >= HOST_PREFIX_CAP {
+                    cache.clear();
+                }
+                cache.insert(prefix.clone(), hasher.clone());
+            }
+        }
     }
     match &p.graphics {
         Some(graphics) => {
             hasher.update(b"gfx");
-            hasher.update(graphics.describe().as_bytes());
+            hasher.update(graphics.described().as_bytes());
         }
         None => {
             hasher.update(b"compute");
@@ -1398,6 +1420,15 @@ fn canonical_host_key(p: &Pending) -> Option<String> {
     }
     Some(hasher.finalize().to_hex()[..32].to_owned())
 }
+
+/// Bounded cache of BLAKE3 hasher states after each prefix of a pipeline's
+/// stage/DXIL parts. A cloned state produces the same digest as hashing the
+/// stages again, without rehashing their hundreds of kilobytes. Keyed by
+/// the persistent `Shader` allocation and its `Translated` cell (shaders are
+/// kept for the whole run, `pipeline::SHADERS`).
+static HOST_PREFIXES: LazyLock<Mutex<HashMap<Vec<(usize, usize)>, blake3::Hasher>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const HOST_PREFIX_CAP: usize = 4096;
 
 /// Graphics pipelines made and kept, and of them those a draw asked for
 /// in the last `frames` frames (for the metrics' lines: what releasing

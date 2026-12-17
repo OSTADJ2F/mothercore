@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -662,14 +662,108 @@ pub(crate) fn removal_note() -> String {
     text
 }
 
+/// Feeds one length-prefixed part of a [`name`] hash.
+#[inline]
+fn update_part(h: &mut blake3::Hasher, part: &[u8]) {
+    h.update(&(part.len() as u64).to_le_bytes());
+    h.update(part);
+}
+
 /// A pipeline's name on disk: the hash of what its host
 /// description holds.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> String {
     let mut h = blake3::Hasher::new();
     for part in [kind.as_bytes(), root].into_iter().chain(code.iter().copied()).chain([state.as_bytes()]) {
-        h.update(&(part.len() as u64).to_le_bytes());
-        h.update(part);
+        update_part(&mut h, part);
     }
+    h.finalize().to_hex()[..32].to_owned()
+}
+
+/// [`name`] for a root signature whose trailing `places` bytes are not
+/// concatenated into a new buffer: hashes the root part as one part of
+/// `root.len() + places.len()` bytes, byte-identical to [`name`] over
+/// `[root, places].concat()`.
+pub(crate) fn name_root_places(
+    kind: &str,
+    root: &[u8],
+    places: &[u8],
+    code: &[&[u8]],
+    state: &str,
+) -> String {
+    let mut h = blake3::Hasher::new();
+    update_part(&mut h, kind.as_bytes());
+    h.update(&((root.len() + places.len()) as u64).to_le_bytes());
+    h.update(root);
+    h.update(places);
+    for part in code.iter().copied().chain([state.as_bytes()]) {
+        update_part(&mut h, part);
+    }
+    h.finalize().to_hex()[..32].to_owned()
+}
+
+/// The prefix of a name hash: everything before the state part, which many
+/// pipelines with the same root signature and code share.
+#[derive(PartialEq, Eq, Hash)]
+struct NameKey {
+    kind: &'static str,
+    root_ptr: usize,
+    root_len: usize,
+    places: Box<[u8]>,
+    code: Box<[(usize, usize)]>,
+}
+
+/// Bounded cache of BLAKE3 hasher states after a name's kind, root and code
+/// parts. Cloning a state is far cheaper than rehashing hundreds of
+/// kilobytes of DXIL, and produces a byte-identical digest.
+static NAME_PREFIXES: LazyLock<Mutex<HashMap<NameKey, blake3::Hasher>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const NAME_PREFIX_CAP: usize = 4096;
+
+/// [`name_root_places`] caching the hasher state before `state`, keyed by
+/// the immutable buffers the name is made from. Only for root signatures
+/// kept in the host's cache and translated DXIL held by a `Shader` (both
+/// live for the run); local temporary code (the rectangle geometry stage)
+/// must use [`name_root_places`] directly.
+pub(crate) fn name_cached(
+    kind: &'static str,
+    root: &[u8],
+    places: &[u8],
+    code: &[&[u8]],
+    state: &str,
+) -> String {
+    let key = NameKey {
+        kind,
+        root_ptr: root.as_ptr() as usize,
+        root_len: root.len(),
+        places: places.to_vec().into_boxed_slice(),
+        code: code.iter().map(|part| (part.as_ptr() as usize, part.len())).collect(),
+    };
+    let cached = NAME_PREFIXES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned();
+    let mut h = match cached {
+        Some(h) => h,
+        None => {
+            let mut h = blake3::Hasher::new();
+            update_part(&mut h, kind.as_bytes());
+            h.update(&((root.len() + places.len()) as u64).to_le_bytes());
+            h.update(root);
+            h.update(places);
+            for part in code {
+                update_part(&mut h, part);
+            }
+            let mut cache = NAME_PREFIXES.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.len() >= NAME_PREFIX_CAP {
+                cache.clear();
+            }
+            cache.insert(key, h.clone());
+            h
+        }
+    };
+    update_part(&mut h, state.as_bytes());
     h.finalize().to_hex()[..32].to_owned()
 }
 
