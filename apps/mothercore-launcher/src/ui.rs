@@ -2072,32 +2072,40 @@ impl App {
     /// Dora's top bar: the mark and wordmark, the divider, the five tabs, then the
 
 
-    /// The left sidebar: the one game (folder path, readiness), its console and bench
-    /// profiles, the find-game auto-detect, and the shader-cache numbers. Mothercore is
-    /// for Mothercore alone, so there is no game list here: the single game folder is
-    /// picked in Library (or found by the scan), never added to a library.
-    ///
-    /// The blocks stack taller than the sidebar is in the least window, so they scroll above a
-    /// strip kept for the version.
+    /// The left sidebar: navigation, the console and bench profiles, and the language selector
+    /// fixed at the bottom. Game path, cache numbers and game actions live on the Library page.
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
-        let body = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 20.0));
+        ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, c::line()));
+        let body = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 46.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
             egui::ScrollArea::vertical().id_salt("sidebar").auto_shrink([false, false]).show(ui, |ui| self.sidebar_body(ui));
         });
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format!("v{}", self.root.version)).font(small()).color(c::dim()));
-        });
+        // Language selector anchored to the bottom of the rail.
+        let mut lang_value = self.lang.code().to_owned();
+        let langs: Vec<String> = Lang::ALL.iter().map(|l| l.code().to_owned()).collect();
+        let names: Vec<String> = Lang::ALL.iter().map(|l| l.name().to_owned()).collect();
+        let mut changed = false;
+        let lang_rect = Rect::from_min_max(pos2(rect.left() + 10.0, rect.bottom() - 38.0), pos2(rect.right() - 10.0, rect.bottom() - 10.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(lang_rect), |ui| {
+            ui.horizontal(|ui| {
+                changed = picker(ui, "ui_language", &langs, &names, &mut lang_value, lang_rect.width());
+            });
+        })
+        .response
+        .on_hover_text(self.t("lang_tip"));
+        if changed {
+            self.s.set("ui_language", &lang_value);
+            self.lang = App::lang_of(&lang_value);
+            if matches!(self.lang, Lang::ZhCn | Lang::ZhTw) {
+                fonts(ui.ctx(), true);
+            }
+            self.lang_arg = None;
+        }
     }
 
     fn sidebar_body(&mut self, ui: &mut egui::Ui) {
         let nav_w = (ui.available_width() - 20.0).max(120.0);
-        let dir = self.s.get("game_dir").to_owned();
-        let name = if dir.is_empty() {
-            "No game selected".to_owned()
-        } else {
-            paths::GAME_EXE.to_owned()
-        };
         // Header: the exact Mothercore emblem (same asset and rail rendering as
         // mothercore-launcher) beside the Mothercore wordmark and version badge.
         ui.add_space(14.0);
@@ -2125,7 +2133,7 @@ impl App {
             ui.add_space(10.0);
             ui.vertical(|ui| {
                 ui.label(RichText::new("Mothercore").font(FontId::new(14.5, FontFamily::Name("semibold".into()))).color(c::text()));
-                ui.label(RichText::new(format!("LUNA BENCH · v{}", self.root.version)).font(small()).color(c::dim()));
+                ui.label(RichText::new(format!("v{}", self.root.version)).font(small()).color(c::dim()));
             });
         });
         ui.add_space(14.0);
@@ -2159,40 +2167,7 @@ impl App {
             });
             ui.add_space(2.0);
         }
-        ui.add_space(12.0);
-        // The blocks below are each as wide as the navigation rows and laid out top down, so
-        // nothing in them runs past the sidebar's edge.
-        column(ui, |ui| {
-            egui::Frame::new()
-                .fill(c::nav_sel())
-                .stroke(Stroke::new(1.0, c::line()))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(name).font(body()).color(c::text()).strong()).wrap());
-                    // The path ends in the game's name, so its end is kept and the whole of it
-                    // waits under the pointer.
-                    let sub = if dir.is_empty() {
-                        "Pick the game folder to begin".to_owned()
-                    } else {
-                        tail_text(ui, &dir, &desc(), ui.available_width())
-                    };
-                    let shown = ui.add(egui::Label::new(RichText::new(sub).font(desc()).color(c::sub())).truncate());
-                    if !dir.is_empty() {
-                        shown.on_hover_text(dir.as_str());
-                    }
-                    match self.setup {
-                        Some(m) => {
-                            ui.add(egui::Label::new(RichText::new(self.missing_text(m)).font(small()).color(c::accent())).wrap());
-                        }
-                        None => {
-                            ui.add(egui::Label::new(RichText::new(self.t("ready")).font(small()).color(c::good())).wrap());
-                        }
-                    }
-                });
-        });
-        ui.add_space(10.0);
+        ui.add_space(14.0);
         // The two consoles split the row between them.
         column(ui, |ui| {
             let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
@@ -2207,7 +2182,7 @@ impl App {
             });
         });
         ui.add_space(10.0);
-        // The bench profile as a compact dropdown, above the find-game button.
+        // The bench profile as a compact dropdown.
         column(ui, |ui| {
             ui.label(RichText::new("Bench profile").font(small()).color(c::dim()));
             let room = ui.available_width();
@@ -2216,52 +2191,6 @@ impl App {
             let labels: Vec<String> = ["Off", "Series S", "Series X"].iter().map(|s| (*s).to_owned()).collect();
             if picker(ui, "bench_mode", &values, &labels, &mut bench, room) {
                 self.s.set("bench_mode", &bench);
-            }
-            ui.add_space(4.0);
-            if button(ui, "Find game", false, room, 34.0).clicked() && self.folder_rx.is_none() {
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(crate::paths::find_game());
-                });
-                self.folder_rx = Some((rx, "game_dir"));
-            }
-        });
-        ui.add_space(14.0);
-        column(ui, |ui| {
-            egui::Frame::new()
-                .fill(c::card())
-                .stroke(Stroke::new(1.0, c::card_line()))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new("SHADER CACHE").font(cond(11.5)).color(c::dim())).wrap());
-                    ui.add(egui::Label::new(RichText::new(format!("{} pipelines", self.cache_files)).font(body()).color(c::text())).wrap());
-                    ui.add(egui::Label::new(RichText::new(format!("{} MB on disk", self.cache_mb.unwrap_or(0))).font(desc()).color(c::sub())).wrap());
-                });
-        });
-        // The language picker, moved down from the old top bar.
-        ui.add_space(10.0);
-        let mut lang_value = self.lang.code().to_owned();
-        let langs: Vec<String> = Lang::ALL.iter().map(|l| l.code().to_owned()).collect();
-        let names: Vec<String> = Lang::ALL.iter().map(|l| l.name().to_owned()).collect();
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            let start = ui.cursor().min;
-            let lang_rect = Rect::from_min_size(start, vec2(200.0, 26.0));
-            let mut changed = false;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(lang_rect), |ui| {
-                changed = picker(ui, "ui_language", &langs, &names, &mut lang_value, 196.0);
-            })
-            .response
-            .on_hover_text(self.t("lang_tip"));
-            if changed {
-                self.s.set("ui_language", &lang_value);
-                self.lang = App::lang_of(&lang_value);
-                if matches!(self.lang, Lang::ZhCn | Lang::ZhTw) {
-                    fonts(ui.ctx(), true);
-                }
-                self.lang_arg = None;
             }
         });
     }
@@ -2676,19 +2605,15 @@ impl App {
 
     // ---- pages ----
 
-    fn page_game(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn page_game(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
         if let Some(tex) = &self.textures {
-            let ending = !self.running.1.is_empty();
-            let play_label = if ending { self.t("end_game") } else { self.t("play") };
             let gpu_short = match &self.hw {
                 Some(hw) => hw.gpu.replace("NVIDIA GeForce ", "").replace("AMD Radeon ", ""),
                 None => "DETECTING GPU".to_owned(),
             };
             let console_label = if self.s.get("console") == "series-s" { "Series S" } else { "Series X" };
-            let blocked = if ending { None } else { self.setup };
-            let lacks = blocked.map(|m| self.missing_text(m));
-            let tip = self.play_tip();
-            let missing_tip = self.t(if matches!(blocked, Some(Missing::Game(_))) { "missing_tip_game" } else { "missing_tip" });
+            let lacks = if self.running.1.is_empty() { self.setup.map(|m| self.missing_text(m)) } else { None };
+            let missing_tip = self.t(if matches!(self.setup, Some(Missing::Game(_))) { "missing_tip_game" } else { "missing_tip" });
             let action = crate::theme_fx::paint_abyssal_home(
                 ui,
                 tex,
@@ -2697,27 +2622,16 @@ impl App {
                 console_label,
                 self.nv_heap_state.0,
                 self.has_nvidia,
-                play_label,
-                &tip,
-                ending,
-                self.play_ready(),
                 lacks.as_deref(),
                 missing_tip,
             );
             match action {
-                crate::theme_fx::HomeAction::Play => {
-                    if ending {
-                        self.ask(self.t("m_end_game"), Kind::Question, Then::EndOnly(self.running.1.clone()));
-                    } else {
-                        self.play(ctx, 0);
-                    }
-                }
                 crate::theme_fx::HomeAction::OpenMemory => {
                     self.page = 1;
                     self.scroll_to_memory = true;
                 }
                 crate::theme_fx::HomeAction::Fix => self.fix_setup(),
-                crate::theme_fx::HomeAction::None => {}
+                _ => {}
             }
         }
         // Dora's three numbers under the hero: equal-width cards, one label size and one
@@ -2818,6 +2732,78 @@ impl App {
                 self.start_preload();
             }
         }
+        head(ui, self.t("grp_game"), true);
+        // The game folder: a field and Browse.
+        let mut dir = self.s.get("game_dir").to_owned();
+        let mut browse = false;
+        let mut find_game = false;
+        let mut field = None;
+        // Outlined in the accent while this is what setup lacks.
+        let lacks_folder = matches!(self.setup, Some(Missing::Game(_)));
+        let line = if lacks_folder { c::accent() } else { c::card_line() };
+        let folder = egui::Frame::new().fill(c::card()).stroke(Stroke::new(1.0, line)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(self.t("game_folder")).font(title_font()));
+                ui.add_space(14.0);
+                ui.label(RichText::new(self.t("browse_desc")).font(desc()).color(c::sub()));
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let bw = ui.fonts_mut(|f| f.layout_no_wrap(self.t("browse").to_owned(), body(), c::text()).size().x) + 36.0;
+                let fw = ui.fonts_mut(|f| f.layout_no_wrap("Find game".to_owned(), body(), c::text()).size().x) + 36.0;
+                field = Some(ui.add_sized(vec2(ui.available_width() - bw - fw - 20.0, 32.0), egui::TextEdit::singleline(&mut dir).font(body()).align(Align2::LEFT_CENTER).margin(vec2(10.0, 6.0))));
+                browse = button(ui, self.t("browse"), false, bw, 32.0).clicked();
+                find_game = button(ui, "Find game", false, fw, 32.0).clicked();
+            });
+        });
+        ui.add_space(4.0);
+        let typing = field.as_ref().is_some_and(egui::Response::has_focus);
+        // Sent here by the header's pill or the hero's note: the field in view, the cursor in it.
+        if self.goto == Some(Goto::GameFolder) {
+            self.goto = None;
+            // Scrolled to only where it is not in view, clear of the fades at the page's edges.
+            if !ui.clip_rect().shrink2(vec2(0.0, 48.0)).contains_rect(folder.response.rect) {
+                ui.scroll_to_rect(folder.response.rect, Some(Align::Center));
+            }
+            if let Some(field) = field {
+                field.request_focus();
+            }
+        }
+        if browse && self.folder_rx.is_none() {
+            let (tx, rx) = channel();
+            let (title, start) = (self.t("browse_desc"), dir.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(paths::pick_folder(title, &start, false));
+            });
+            self.folder_rx = Some((rx, "game_dir"));
+        }
+        if find_game && self.folder_rx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::paths::find_game());
+            });
+            self.folder_rx = Some((rx, "game_dir"));
+        }
+        // A trailing backslash comes off a folder picked or pasted, but not off one being typed:
+        // taken off as it is typed, `D:\` would lose its backslash and the next letter join `D:`.
+        self.s.set("game_dir", if typing { dir.as_str() } else { dir.trim_end_matches('\\') });
+        // The suggestion for this PC.
+        let note = match &self.hw {
+            Some(hw) => fmt(
+                self.t("reco_note"),
+                &[&hw.gpu, &format!("{:.0}", hw.vram_gb), &hw.screen_w.to_string(), &hw.screen_h.to_string(), &hw.hz.to_string(), &format!("{:.0}", hw.ram_gb)],
+            ),
+            None => self.t("reco_wait").to_owned(),
+        };
+        let mut reco = false;
+        let has_hw = self.hw.is_some();
+        card(ui, self.t("reco"), &note, true, |ui| {
+            ui.add_enabled_ui(has_hw, |ui| reco = button(ui, self.t("b_reco"), false, 120.0, 32.0).clicked());
+        });
+        if reco {
+            self.recommend(false, false);
+        }
         if let Check::New(r) = &self.check {
             let mut title = fmt(self.t("home_upd"), &[&r.version_text()]);
             if r.is_test() {
@@ -2863,68 +2849,6 @@ impl App {
         }
         if let Some(why) = self.power.1 {
             banner(ui, &fmt(self.t("power_note"), &[self.t(why)]), true);
-        }
-        head(ui, self.t("grp_game"), true);
-        // The game folder: a field and Browse.
-        let mut dir = self.s.get("game_dir").to_owned();
-        let mut browse = false;
-        let mut field = None;
-        // Outlined in the accent while this is what setup lacks.
-        let lacks_folder = matches!(self.setup, Some(Missing::Game(_)));
-        let line = if lacks_folder { c::accent() } else { c::card_line() };
-        let folder = egui::Frame::new().fill(c::card()).stroke(Stroke::new(1.0, line)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(self.t("game_folder")).font(title_font()));
-                ui.add_space(14.0);
-                ui.label(RichText::new(self.t("browse_desc")).font(desc()).color(c::sub()));
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let bw = ui.fonts_mut(|f| f.layout_no_wrap(self.t("browse").to_owned(), body(), c::text()).size().x) + 36.0;
-                field = Some(ui.add_sized(vec2(ui.available_width() - bw - 10.0, 32.0), egui::TextEdit::singleline(&mut dir).font(body()).align(Align2::LEFT_CENTER).margin(vec2(10.0, 6.0))));
-                browse = button(ui, self.t("browse"), false, bw, 32.0).clicked();
-            });
-        });
-        ui.add_space(4.0);
-        let typing = field.as_ref().is_some_and(egui::Response::has_focus);
-        // Sent here by the header's pill or the hero's note: the field in view, the cursor in it.
-        if self.goto == Some(Goto::GameFolder) {
-            self.goto = None;
-            // Scrolled to only where it is not in view, clear of the fades at the page's edges.
-            if !ui.clip_rect().shrink2(vec2(0.0, 48.0)).contains_rect(folder.response.rect) {
-                ui.scroll_to_rect(folder.response.rect, Some(Align::Center));
-            }
-            if let Some(field) = field {
-                field.request_focus();
-            }
-        }
-        if browse && self.folder_rx.is_none() {
-            let (tx, rx) = channel();
-            let (title, start) = (self.t("browse_desc"), dir.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send(paths::pick_folder(title, &start, false));
-            });
-            self.folder_rx = Some((rx, "game_dir"));
-        }
-        // A trailing backslash comes off a folder picked or pasted, but not off one being typed:
-        // taken off as it is typed, `D:\` would lose its backslash and the next letter join `D:`.
-        self.s.set("game_dir", if typing { dir.as_str() } else { dir.trim_end_matches('\\') });
-        // The suggestion for this PC.
-        let note = match &self.hw {
-            Some(hw) => fmt(
-                self.t("reco_note"),
-                &[&hw.gpu, &format!("{:.0}", hw.vram_gb), &hw.screen_w.to_string(), &hw.screen_h.to_string(), &hw.hz.to_string(), &format!("{:.0}", hw.ram_gb)],
-            ),
-            None => self.t("reco_wait").to_owned(),
-        };
-        let mut reco = false;
-        let has_hw = self.hw.is_some();
-        card(ui, self.t("reco"), &note, true, |ui| {
-            ui.add_enabled_ui(has_hw, |ui| reco = button(ui, self.t("b_reco"), false, 120.0, 32.0).clicked());
-        });
-        if reco {
-            self.recommend(false, false);
         }
         self.picker_card(ui, "console", "console", "console_note", true);
         self.picker_card(ui, "language", "game_language", "game_language_note", true);

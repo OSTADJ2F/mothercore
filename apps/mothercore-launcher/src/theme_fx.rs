@@ -161,10 +161,6 @@ pub fn paint_abyssal_home(
     console_label: &str,
     nv_heap_mb: Option<u32>,
     has_nvidia: bool,
-    play_label: &str,
-    play_tip: &str,
-    ending: bool,
-    can_play: bool,
     missing: Option<&str>,
     missing_tip: &str,
 ) -> HomeAction {
@@ -278,11 +274,8 @@ pub fn paint_abyssal_home(
         chip_x = chip_r.right() + 10.0;
     }
 
-    let play_w = 148.0_f32;
-    let play_r = Rect::from_min_size(pos2(rect.right() - 32.0 - play_w, rect.bottom() - 56.0), vec2(play_w, 40.0));
-
     if let Some(miss) = missing {
-        let max_w = (play_r.left() - 16.0 - chip_x - 36.0).max(80.0);
+        let max_w = (rect.right() - 32.0 - chip_x - 36.0).max(80.0);
         let label = fit_text(ui, miss, &chip_font, max_w);
         let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), chip_font.clone(), Color32::WHITE).size().x);
         let fix_r = Rect::from_min_size(pos2(chip_x, chip_y - 14.0), vec2(tw + 34.0, 28.0));
@@ -312,11 +305,6 @@ pub fn paint_abyssal_home(
         p.rect_filled(hw_r, CornerRadius::same(14), t::alpha(t::base(), 175));
         p.rect_stroke(hw_r, CornerRadius::same(14), Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 26)), StrokeKind::Inside);
         p.text(hw_r.center(), Align2::CENTER_CENTER, hw_txt, chip_font, Color32::from_rgba_unmultiplied(186, 208, 226, 210));
-    }
-
-    // Bottom-right frosted-glass PLAY pill.
-    if paint_play_pill(ui, play_r, play_label, ending, can_play, "home_play_pill").on_hover_text(play_tip).clicked() {
-        action = HomeAction::Play;
     }
 
     // Crisp outer hairline.

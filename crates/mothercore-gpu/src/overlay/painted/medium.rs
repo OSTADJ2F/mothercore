@@ -12,8 +12,21 @@ const CARD_BORDER: [u8; 3] = [44, 64, 88];
 const RULE_COL: [u8; 3] = [34, 50, 70];
 const BAR_TRACK: [u8; 3] = [28, 40, 56];
 const EMERALD: [u8; 3] = [52, 211, 153];
+const AMBER: [u8; 3] = [251, 191, 36];
 const BLUE: [u8; 3] = [59, 130, 246];
 const PURPLE: [u8; 3] = [168, 85, 247];
+
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
 
 #[derive(Clone)]
 pub(crate) struct MediumSnapshot {
@@ -85,7 +98,7 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     let scale = crate::overlay::panels::scale();
     let k = (s.height as f32 / 1080.0).clamp(0.65, 2.2) * scale;
     let cw = (456.0 * k).round() as u32;
-    let ch = (356.0 * k).round() as u32;
+    let ch = (366.0 * k).round() as u32;
     let mut c = Canvas::new(cw, ch);
     c.face = Face::Plain;
     c.k = k;
@@ -106,6 +119,35 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     let tx = pad + logo_sz + 11.0 * k;
     c.text(tx, y + 1.0 * k, 15.0 * k, 700, O_CYAN, 1.0, Align::Left, concat!("MOTHERCORE ", env!("CARGO_PKG_VERSION")));
     c.text(tx, y + 18.0 * k, 9.5 * k, 400, O_LABEL, 0.9, Align::Left, "SYSTEM PERFORMANCE HUD");
+
+    // Top-right: Series S/X badge and the plain-English overlay status pill.
+    let compiling = s.pso_being_made > 0 || s.pso_active > 0;
+    let series_txt = if s.series_s { "SERIES S" } else { "SERIES X" };
+    let series_col = if s.series_s { PURPLE } else { O_CYAN };
+    let status_txt = if compiling {
+        "PSO COMPILING"
+    } else if s.stable {
+        "OPTIMAL"
+    } else {
+        "ACTIVE"
+    };
+    let status_col = if compiling {
+        AMBER
+    } else if s.stable {
+        EMERALD
+    } else {
+        O_CORAL
+    };
+    let mut bx = right_x;
+    for (text, col) in [(status_txt, status_col), (series_txt, series_col)] {
+        let tw = c.measure(9.0 * k, 600, text);
+        let bw = tw + 14.0 * k;
+        bx -= bw;
+        c.fill_round_rect(bx, 18.0 * k, bw, 16.0 * k, 4.0 * k, col, 0.11);
+        c.stroke_round_rect(bx, 18.0 * k, bw, 16.0 * k, 4.0 * k, 1.0, col, 0.42);
+        c.text(bx + 7.0 * k, 20.5 * k, 9.0 * k, 600, col, 1.0, Align::Left, text);
+        bx -= 6.0 * k;
+    }
 
     y += logo_sz + 10.0 * k;
     c.fill_rect(pad, y, inner_w, (1.0 * k).max(1.0), RULE_COL, 0.85);
@@ -132,6 +174,12 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     c.text(pill_x + 7.0 * k, y + 6.0 * k, 9.0 * k, 600, pill_col, 1.0, Align::Left, &pill_txt);
 
     c.text(unit_x, y + 23.0 * k, 15.0 * k, 700, O_CORAL, 1.0, Align::Left, &ms_str);
+    let low_str = if s.counted && s.low1_fps > 0.0 {
+        format!("1% LOW {:.0} FPS", s.low1_fps)
+    } else {
+        "1% LOW --".to_owned()
+    };
+    c.text(unit_x, y + 41.0 * k, 10.5 * k, 600, O_WHITE, 0.92, Align::Left, &low_str);
 
     // Sparkline on right half
     let gx = pad + inner_w * 0.50;
@@ -161,7 +209,7 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
         }
     }
 
-    y += 54.0 * k;
+    y += 64.0 * k;
     c.fill_rect(pad, y, inner_w, (1.0 * k).max(1.0), RULE_COL, 0.65);
     y += 12.0 * k;
 
@@ -294,8 +342,68 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     if s.antilag_on {
         parts.push("ANTI-LAG 2: ON".to_owned());
     }
-    parts.push("STATUS: OPTIMAL".to_owned());
+    parts.push(if compiling {
+        format!("PSO {} ({} active)", thousands(s.pso_being_made), s.pso_active)
+    } else {
+        "PSO 0 active".to_owned()
+    });
     c.text(pad, foot_y, 9.5 * k, 600, O_CYAN, 0.90, Align::Left, &parts.join("  ·  "));
 
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The polished Classic HUD paints with the new Series/PSO badges and 1% low line without
+    /// overflowing; with `MOTHERCORE_CLASSIC_PICTURE` set it writes a PPM for inspection.
+    #[test]
+    fn classic_hud_paints_at_1440p() {
+        let s = MediumSnapshot {
+            fps: 28.0,
+            shown_fps: None,
+            frame_ms: 35.7,
+            low1_fps: 9.0,
+            series_s: false,
+            pso_active: 12,
+            pso_being_made: 83_703,
+            stable: false,
+            counted: true,
+            times: (0..64).map(|i| 30.0 + (i % 7) as f32 * 2.5).collect(),
+            cpu_name: "AMD Ryzen 7 9800X3D".into(),
+            cpu_pct: Some(38.0),
+            cpu_mhz: Some(5200.0),
+            gpu_name: "NVIDIA GeForce RTX 5070".into(),
+            gpu_pct: Some(98.0),
+            gpu_mhz: Some(2520.0),
+            gpu_celsius: Some(74.0),
+            ram_used_gb: 18.4,
+            ram_total_gb: 32.0,
+            vram_used_gb: 9.8,
+            vram_budget_gb: 12.0,
+            vram_textures_gb: 5.6,
+            vram_geometry_gb: 2.2,
+            vram_other_gb: 1.0,
+            output_w: 2560,
+            output_h: 1440,
+            hdr: true,
+            rt_on: true,
+            dlss_on: true,
+            antilag_on: false,
+            height: 1440,
+        };
+        let c = paint(&s);
+        assert_eq!(c.h, 488);
+        assert!(c.px.iter().any(|&b| b != 0));
+        if let Some(path) = std::env::var_os("MOTHERCORE_CLASSIC_PICTURE") {
+            let mut out = format!("P6 {} {} 255\n", c.w, c.h).into_bytes();
+            for p in c.px.chunks_exact(4) {
+                let a = u32::from(p[3]);
+                let mix = |o: u32, ch: u8| ((u32::from(ch) + o * (255 - a) / 255).min(255)) as u8;
+                out.extend([mix(20, p[0]), mix(24, p[1]), mix(32, p[2])]);
+            }
+            std::fs::write(std::path::PathBuf::from(path), out).expect("classic picture written");
+        }
+    }
 }
