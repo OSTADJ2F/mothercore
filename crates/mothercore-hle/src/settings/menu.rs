@@ -210,8 +210,8 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     }
 }
 
-/// The menu renderer: `classic` (recovery text panel), `new` (upgraded centered card, GDI)
-/// or `modern` (same card painted by the pure-Rust renderer). The shared `settings.ini`
+/// The menu renderer: `classic` (full-screen legacy look), `new` (centered card, GDI)
+/// or `modern` (same card painted by the pure-Rust renderer); all three share one row set. The shared `settings.ini`
 /// `[layer] menu_style` key wins, then `settings.ini` `style`, then legacy
 /// `menu_style.ini` `style`; default `new`.
 pub(super) fn style(s: &State) -> &'static str {
@@ -228,7 +228,7 @@ pub(super) fn style(s: &State) -> &'static str {
         .unwrap_or("new")
 }
 
-/// Whether the classic recovery panel is shown.
+/// Whether the legacy full-screen classic renderer is chosen.
 pub(super) fn classic(s: &State) -> bool {
     style(s) == "classic"
 }
@@ -1291,11 +1291,12 @@ fn show_rows(mut rows: Vec<Row>, s: &State) {
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
-/// The menu as it stands, shown from the next present: the new look, or
-/// the classic panel if it is chosen or the new look cannot be painted.
+/// The menu as it stands, shown from the next present: the selected renderer
+/// (`classic`, `new` or `modern`, all sharing the same row set), or the
+/// emergency text panel if painting cannot be done.
 fn show(s: &mut State) {
     s.menu.playtime = crate::playtime::minutes(Instant::now());
-    if !classic(s) && super::look::show(s, modern(s)) {
+    if super::look::show(s, modern(s)) {
         return;
     }
     show_classic(s);

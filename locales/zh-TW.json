@@ -175,7 +175,7 @@
         "look.start.panel_shown.label": "目前面板",
         "look.start.panel_small_detail.about": "影格率後的影格時間和 1% 低影格（小面板）。立即生效。",
         "look.start.panel_small_detail.label": "影格時間和 1% 低影格",
-        "look.start.perf_overlay.about": "啟動時效能面板的大小。遊戲中按 F9 在小、中、大和關閉之間切換。",
+        "look.start.perf_overlay.about": "Whether the performance overlay is shown from the start: Off or On. Performance overlay style chooses Full, Medium or Small; F9 toggles the panel while playing.",
         "look.start.overlay_style.about": "Performance overlay mode shared with the launcher in settings.ini: Full (classic Cyber-Glass HUD), Medium (compact two-row bar) or Small (one-line panel).",
   "look.start.overlay_style.label": "Performance overlay style",
         "look.start.profile.label": "Profile",

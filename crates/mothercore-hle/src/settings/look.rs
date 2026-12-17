@@ -108,7 +108,7 @@ pub(super) const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.indicators", &["+advisor"]),
             (
                 "look.section.panels",
-                &["+panel_shown", "+perf_overlay", "+overlay_style", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"],
+                &["+perf_overlay", "+overlay_style", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"],
             ),
             ("look.section.panel_small", &["+panel_small_detail"]),
         ],
@@ -150,7 +150,7 @@ pub(super) const NAV_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.output", &["+output", "+display_mode", "resolution", "frame_rate", "vsync", "sync_interval"]),
             (
                 "look.section.panels",
-                &["+panel_shown", "+perf_overlay", "+overlay_style", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"],
+                &["+perf_overlay", "+overlay_style", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"],
             ),
             ("look.section.panel_small", &["+panel_small_detail"]),
             ("look.section.image", &["gamma", "exposure"]),
@@ -559,8 +559,8 @@ enum Line {
 
 const LIST_TOP: f32 = 72.0;
 const LIST_BOTTOM: f32 = 824.0;
-const ROW_H: f32 = 38.0;
-const HEAD_H: f32 = 24.0;
+const ROW_H: f32 = 36.0;
+const HEAD_H: f32 = 22.0;
 
 #[derive(Clone)]
 struct ListLayout {
@@ -615,6 +615,8 @@ struct View {
     badge_gate_ok: bool,
     badge_overlay: String,
     badge_style: String,
+    /// Queued next-start profile/gate change, shown as a separate header badge.
+    badge_next: Option<String>,
     tabs: Vec<String>,
     tab: usize,
     lines: Vec<Line>,
@@ -680,6 +682,43 @@ fn console_name(series_s: bool) -> &'static str {
     if series_s { "Xbox Series S" } else { "Xbox Series X" }
 }
 
+fn profile_badge_name(id: &str) -> &'static str {
+    match id {
+        "series-s" => "SERIES S",
+        "ps5-pro" => "PS5 PRO",
+        "performance" => "PERFORMANCE",
+        _ => "SERIES X",
+    }
+}
+
+/// Header profile/gate badges describe the active session; a queued next-start
+/// profile or gate override gets its own clearly labelled `NEXT START:` badge.
+fn profile_badges(
+    active: mothercore_gpu::profile::Profile,
+    active_allow_gate: bool,
+    selected: &str,
+    selected_allow_gate: bool,
+) -> (String, String, bool, Option<String>) {
+    use mothercore_gpu::profile::Profile;
+    let active_id = active.id();
+    let active_gate = active == Profile::Performance && active_allow_gate;
+    let selected_gate = selected == "performance" && selected_allow_gate;
+    let badge_profile = profile_badge_name(active_id).to_owned();
+    let badge_gate = if active_gate { "NON-PARITY" } else { "PARITY" }.to_owned();
+    let badge_next = if selected != active_id {
+        let mut next = format!("NEXT START: {}", profile_badge_name(selected));
+        if selected_gate {
+            next.push_str(" · NON-PARITY");
+        }
+        Some(next)
+    } else if selected_gate != active_gate {
+        Some(format!("NEXT START: {}", if selected_gate { "NON-PARITY" } else { "PARITY" }))
+    } else {
+        None
+    };
+    (badge_profile, badge_gate, !active_gate, badge_next)
+}
+
 fn view(s: &mut State) -> View {
     let chinese = mothercore_core::i18n::language().starts_with("zh");
     let tabs = tabs(s);
@@ -692,20 +731,17 @@ fn view(s: &mut State) -> View {
         t("look.menu_style.modern").to_owned(),
     ];
     let console_words = [console_name(false).to_owned(), console_name(true).to_owned()];
-    let profile_id = super::extra::selected_profile(s);
-    let badge_profile = match profile_id {
-        "series-s" => "SERIES S",
-        "ps5-pro" => "PS5 PRO",
-        "performance" => "PERFORMANCE",
-        _ => "SERIES X",
-    }
-    .to_owned();
-    let gate_on = profile_id == "performance"
-        && super::extra::start("allow_gate_violations").is_some_and(|i| {
-            super::extra::STARTS[i].values[super::extra::current(s, i)].0 == "1"
-        });
-    let badge_gate = if profile_id == "performance" && gate_on { "NON-PARITY" } else { "PARITY" }.to_owned();
-    let badge_gate_ok = !(profile_id == "performance" && gate_on);
+    let selected_profile = super::extra::selected_profile(s);
+    let selected_allow_gate = super::extra::start("allow_gate_violations").is_some_and(|i| {
+        super::extra::STARTS[i].values[super::extra::current(s, i)].0 == "1"
+    });
+    let active_profile = mothercore_gpu::profile::current();
+    let (badge_profile, badge_gate, badge_gate_ok, badge_next) = profile_badges(
+        active_profile,
+        mothercore_gpu::profile::allow_gate_violations(),
+        selected_profile,
+        selected_allow_gate,
+    );
     let overlay_value = super::extra::start("overlay_style").map(|i| {
         super::extra::STARTS[i].values[super::extra::current(s, i)].0
     });
@@ -804,12 +840,12 @@ fn view(s: &mut State) -> View {
                     let o = &super::extra::STARTS[i];
                     let at = super::extra::selection(s, i);
                     let fixed = super::extra::fixed(i)
-                        || (o.key == "allow_gate_violations" && super::extra::selected_profile(s) != "performance");
+                        || (o.key == "allow_gate_violations" && selected_profile != "performance");
                     let pending = if o.key == "profile" {
-                        o.values[at.index].0 != mothercore_gpu::profile::current().id()
+                        o.values[at.index].0 != active_profile.id()
                     } else if o.key == "allow_gate_violations" {
-                        let chosen = o.values[at.index].0 == "1" && super::extra::selected_profile(s) == "performance";
-                        chosen != (mothercore_gpu::profile::current() == mothercore_gpu::profile::Profile::Performance
+                        let chosen = o.values[at.index].0 == "1" && selected_profile == "performance";
+                        chosen != (active_profile == mothercore_gpu::profile::Profile::Performance
                             && mothercore_gpu::profile::allow_gate_violations())
                     } else {
                         false
@@ -1055,6 +1091,7 @@ fn view(s: &mut State) -> View {
         badge_gate_ok,
         badge_overlay,
         badge_style,
+        badge_next,
         tabs: tabs.iter().map(|t_| upper(t(t_.name), chinese)).collect(),
         tab,
         lines,
@@ -1122,8 +1159,16 @@ fn unused(s: &State, opt: &super::Opt) -> bool {
     }
 }
 
+/// Suffix naming the internal render resolution and its share of the output.
+fn render_size_suffix(w: u32, h: u32, a: u32, b: u32, ratio: f64) -> String {
+    let pct = ratio * 100.0;
+    let shown = if (pct - pct.round()).abs() < 0.05 { format!("{pct:.0}%") } else { format!("{pct:.1}%") };
+    format!(" · Internal render: {a} × {b} ({shown} of {w} × {h})")
+}
+
 /// The render size of a value of the render scale or of the upscaler's mode,
-/// after its name: "2/3 · 1280 × 720".
+/// after its name. The default and choices say explicitly that this is the
+/// internal render size, not the game's output size.
 fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> String {
     let (w, h) = output_size(s);
     let size = match opt.def.key {
@@ -1135,7 +1180,7 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
             i.and_then(|i| opt.def.choices.get(i)).and_then(|c| {
                 let (a, b) = c.text.split_once('/')?;
                 let (a, b): (f64, f64) = (a.parse().ok()?, b.parse().ok()?);
-                Some(((w as f64 * a / b).round() as u32, (h as f64 * a / b).round() as u32))
+                Some(((w as f64 * a / b).round() as u32, (h as f64 * a / b).round() as u32, a / b))
             })
         }
         "upscaler_mode" => {
@@ -1144,23 +1189,33 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
                 None => pick.map_or(0.5, |i| opt.def.choices[i].value),
             };
             let side = |x: u32| (((x as f64 * r) / 16.0).round() as u32 * 16).max(16);
-            Some((side(w), side(h)))
+            Some((side(w), side(h), r))
         }
         _ => None,
     };
     match size {
-        Some((a, b)) => format!("{text} · {a} × {b}"),
+        Some((a, b, ratio)) => format!("{text}{}", render_size_suffix(w, h, a, b, ratio)),
         None => text,
     }
 }
 
-/// Shows the menu as it stands in the new look, from the next present on.
-/// False if it cannot be (the caller shows the classic panel).
+/// Shows the menu as it stands in the selected renderer (`classic`, `new` or
+/// `modern`) from the next present on. All three paint the same `view(s)` row
+/// set built from [`NAV_LAYOUT`]; False only if painting is unavailable (the
+/// caller then shows the emergency text panel).
 pub(super) fn show(s: &mut State, modern: bool) -> bool {
     if s.opts.is_empty() {
         return false;
     }
+    let classic = super::menu::style(s) == "classic";
     let v = view(s);
+    if classic {
+        if paint_old(&v, 320, 180).is_none() {
+            return false;
+        }
+        mothercore_gpu::overlay::show_painted(Arc::new(move |w, h| paint_old(&v, w, h)));
+        return true;
+    }
     if modern {
         mothercore_gpu::overlay::show_painted(Arc::new(move |w, h| paint_rust(&v, w, h)));
         return true;
@@ -2011,6 +2066,9 @@ struct CardLayout {
 }
 
 impl CardLayout {
+    /// `w` x `h` are the swap chain's native output pixels (e.g. 1920x1080 or
+    /// 2560x1440): the card is laid out at 60% of that width directly in those
+    /// pixels, never in a fixed 1920x1080 intermediate that is later rescaled.
     fn of(w: u32, h: u32, text: f32) -> CardLayout {
         let ww = w as f32;
         let hh = h as f32;
@@ -2351,38 +2409,43 @@ fn draw_card<B: Backend>(v: &View, w: u32, h: u32, b: &mut B) {
     b.line(l.x(20.0), l.y(1.7), l.x(REF_W - 20.0), l.y(1.7), l.s(1.0), WHITE, 0.16);
 
     // Header: logo, title, subtitle, playtime and status badges.
-    b.logo(l.x(18.0), l.y(13.0), l.s(32.0), 1.0);
-    b.draw_text(l.x(60.0), l.y(29.0), "MOTHERCORE // CONTROL CENTER", l.px(18.0), true, WHITE, 1.0);
-    b.draw_text(l.x(60.0), l.y(47.0), "F10 / IN-GAME SETTINGS / SHARED SETTINGS.INI", l.px(8.2), false, DIM, 0.95);
-    if let Some(pt) = &v.playtime {
-        b.text_right(l.x(REF_W - 18.0), l.y(48.0), pt, l.px(8.2), false, LILAC, 0.95);
-    }
-    let entries: [(&str, Rgb); 4] = [
+    b.logo(l.x(18.0), l.y(12.0), l.s(34.0), 1.0);
+    let mut entries: Vec<(&str, Rgb)> = vec![
         (&v.badge_profile, LILAC),
         (&v.badge_gate, if v.badge_gate_ok { GREEN } else { AMBER }),
         (&v.badge_overlay, LILAC),
         (&v.badge_style, LILAC),
     ];
-    let gap = l.s(6.0);
-    let badge_h = l.s(19.0);
-    let widths: Vec<f32> = entries.iter().map(|(t, _)| b.text_width(t, l.px(8.0), true) + l.s(16.0)).collect();
+    if let Some(next) = &v.badge_next {
+        entries.push((next.as_str(), AMBER));
+    }
+    let gap = l.s(5.0);
+    let badge_h = l.s(22.0);
+    let widths: Vec<f32> = entries.iter().map(|(t, _)| b.text_width(t, l.px(11.0), true) + l.s(16.0)).collect();
     let total = widths.iter().sum::<f32>() + gap * (entries.len() as f32 - 1.0);
+    let title_room = (l.x(REF_W - 18.0) - total - l.s(18.0) - l.x(60.0)).max(l.s(180.0));
+    let title_shown = b.fitted("MOTHERCORE // CONTROL CENTER", l.px(20.0), true, title_room);
+    b.draw_text(l.x(60.0), l.y(27.0), &title_shown, l.px(20.0), true, WHITE, 1.0);
+    b.draw_text(l.x(60.0), l.y(48.0), "F10 / IN-GAME SETTINGS / SHARED SETTINGS.INI", l.px(11.5), false, DIM, 0.95);
+    if let Some(pt) = &v.playtime {
+        b.text_right(l.x(REF_W - 18.0), l.y(49.0), pt, l.px(11.5), false, LILAC, 0.95);
+    }
     let mut bx = l.x(REF_W - 18.0) - total;
-    let by = l.y(17.0);
+    let by = l.y(13.0);
     for ((text, col), wd) in entries.iter().zip(widths) {
         b.round_rect(bx, by, bx + wd, by + badge_h, l.s(5.0), *col, 0.15);
         b.line(bx + l.s(5.0), by + badge_h, bx + wd - l.s(5.0), by + badge_h, l.s(1.0), *col, 0.55);
-        let shown = b.fitted(text, l.px(8.0), true, wd - l.s(10.0));
-        b.draw_text(bx + l.s(8.0), by + badge_h * 0.5, &shown, l.px(8.0), true, *col, 1.0);
+        let shown = b.fitted(text, l.px(11.0), true, wd - l.s(10.0));
+        b.draw_text(bx + l.s(8.0), by + badge_h * 0.5, &shown, l.px(11.0), true, *col, 1.0);
         bx += wd + gap;
     }
-    b.line(l.x(18.0), l.y(60.0), l.x(REF_W - 18.0), l.y(60.0), l.s(1.0), CARD_LINE, 0.9);
+    b.line(l.x(18.0), l.y(62.0), l.x(REF_W - 18.0), l.y(62.0), l.s(1.0), CARD_LINE, 0.9);
 
     // Left 5-section navigation.
-    let nav_x0 = l.x(14.0);
-    let nav_x1 = l.x(176.0);
-    let nav_h = l.s(36.0);
-    let mut ny = l.y(74.0);
+    let nav_x0 = l.x(12.0);
+    let nav_x1 = l.x(202.0);
+    let nav_h = l.s(34.0);
+    let mut ny = l.y(72.0);
     for (i, name) in v.tabs.iter().enumerate() {
         let active = i == v.tab;
         let y0 = ny;
@@ -2391,15 +2454,15 @@ fn draw_card<B: Backend>(v: &View, w: u32, h: u32, b: &mut B) {
             b.round_rect(nav_x0, y0, nav_x1, y1, l.s(8.0), (17, 38, 58), 0.96);
             b.rect(nav_x0, y0 + l.s(6.0), nav_x0 + l.s(3.0), y1 - l.s(6.0), LILAC, 1.0);
         }
-        b.circle(l.x(30.0), y0 + nav_h * 0.5, l.s(3.2), if active { LILAC } else { DIM }, if active { 1.0 } else { 0.7 });
+        b.circle(l.x(26.0), y0 + nav_h * 0.5, l.s(3.4), if active { LILAC } else { DIM }, if active { 1.0 } else { 0.7 });
         let label = upper(name, v.chinese);
-        let shown = b.fitted(&label, l.px(9.0), true, l.s(124.0));
-        b.draw_text(l.x(42.0), y0 + nav_h * 0.5, &shown, l.px(9.0), true, if active { WHITE } else { DIM }, if active { 1.0 } else { 0.88 });
-        ny = y1 + l.s(5.0);
+        let shown = b.fitted(&label, l.px(13.0), true, l.s(158.0));
+        b.draw_text(l.x(36.0), y0 + nav_h * 0.5, &shown, l.px(13.0), true, if active { WHITE } else { DIM }, if active { 1.0 } else { 0.88 });
+        ny = y1 + l.s(4.0);
     }
 
     // Main scrolling row list.
-    let (lx0, lx1) = (l.x(192.0), l.x(824.0));
+    let (lx0, lx1) = (l.x(208.0), l.x(820.0));
     let top = LIST_TOP;
     let bottom = LIST_BOTTOM;
     let scroll = v.layout.scroll;
@@ -2423,31 +2486,31 @@ fn draw_card<B: Backend>(v: &View, w: u32, h: u32, b: &mut B) {
         }
         match line {
             Line::Heading(title) => {
-                let shown = b.fitted(title, l.px(8.6), true, lx1 - lx0);
-                b.draw_text(l.x(198.0), l.y(y0 + 13.0), &shown, l.px(8.6), true, LILAC, 0.95);
+                let shown = b.fitted(title, l.px(12.0), true, lx1 - lx0);
+                b.draw_text(l.x(214.0), l.y(y0 + HEAD_H * 0.5), &shown, l.px(12.0), true, LILAC, 0.95);
                 b.line(lx0, l.y(y0 + HEAD_H - 2.0), lx1, l.y(y0 + HEAD_H - 2.0), l.s(1.0), CARD_LINE, 0.65);
             }
             Line::Row { label, value, values, control, dim, pending } => {
                 let picked = i == v.picked;
                 let row_top = l.y(y0 + 1.0);
-                let row_bot = l.y(y1 - 4.0);
+                let row_bot = l.y(y1 - 3.0);
                 let mid = (row_top + row_bot) * 0.5;
                 let ink = if picked { WHITE } else if *dim { DIM } else { IVORY };
                 if picked {
-                    b.round_rect(l.x(192.0), row_top, l.x(824.0), row_bot, l.s(6.0), (20, 48, 68), 0.82);
-                    b.rect(l.x(192.0), row_top + l.s(5.0), l.x(195.0), row_bot - l.s(5.0), LILAC, 1.0);
+                    b.round_rect(l.x(208.0), row_top, l.x(820.0), row_bot, l.s(6.0), (20, 48, 68), 0.82);
+                    b.rect(l.x(208.0), row_top + l.s(5.0), l.x(211.0), row_bot - l.s(5.0), LILAC, 1.0);
                 } else {
-                    b.line(l.x(196.0), l.y(y1 - 4.0), l.x(820.0), l.y(y1 - 4.0), l.s(1.0), WHITE, 0.06);
+                    b.line(l.x(212.0), l.y(y1 - 3.0), l.x(816.0), l.y(y1 - 3.0), l.s(1.0), WHITE, 0.06);
                 }
                 if *pending {
-                    b.circle(l.x(201.0), mid, l.s(2.2), PINK, 1.0);
+                    b.circle(l.x(219.0), mid, l.s(2.6), PINK, 1.0);
                 }
-                let label_x = l.x(if *pending { 208.0 } else { 200.0 });
+                let label_x = l.x(if *pending { 226.0 } else { 216.0 });
                 match control {
                     Control::Switch(on) => {
-                        let sw = l.s(40.0);
-                        let sh = l.s(18.0);
-                        let sx = l.x(762.0);
+                        let sw = l.s(42.0);
+                        let sh = l.s(20.0);
+                        let sx = l.x(756.0);
                         let sy = mid - sh * 0.5;
                         let track = if *on { PINK } else { (43, 58, 78) };
                         b.round_rect(sx, sy, sx + sw, sy + sh, sh * 0.5, track, 0.95);
@@ -2455,29 +2518,29 @@ fn draw_card<B: Backend>(v: &View, w: u32, h: u32, b: &mut B) {
                         let knob_x = if *on { sx + sw - sh * 0.5 } else { sx + sh * 0.5 };
                         b.circle(knob_x, mid, r, IVORY, 1.0);
                         let word = if *on { yes_no.0 } else { yes_no.1 };
-                        b.text_right(l.x(752.0), mid, word, l.px(8.0), true, ink, 0.95);
-                        let room = (l.x(752.0) - label_x - l.s(50.0)).max(l.s(80.0));
-                        let shown = b.fitted(label, l.px(9.4), false, room);
-                        b.draw_text(label_x, mid, &shown, l.px(9.4), false, ink, 1.0);
+                        b.text_right(l.x(746.0), mid, word, l.px(11.0), true, ink, 0.95);
+                        let room = (l.x(746.0) - label_x - l.s(48.0)).max(l.s(80.0));
+                        let shown = b.fitted(label, l.px(13.0), false, room);
+                        b.draw_text(label_x, mid, &shown, l.px(13.0), false, ink, 1.0);
                     }
                     Control::Choice => {
                         let count = values.iter().position(|x| x == value).filter(|_| values.len() > 1).map(|idx| format!("{} / {}", idx + 1, values.len()));
-                        let mut value_end = l.x(800.0);
+                        let mut value_end = l.x(798.0);
                         if let Some(count) = &count {
-                            let cw = b.text_width(count, l.px(8.0), true);
-                            b.text_right(l.x(758.0), mid, count, l.px(8.0), true, ink, 0.78);
-                            value_end = l.x(758.0) - cw - l.s(12.0);
+                            let cw = b.text_width(count, l.px(11.0), true);
+                            b.text_right(l.x(752.0), mid, count, l.px(11.0), true, ink, 0.78);
+                            value_end = l.x(752.0) - cw - l.s(12.0);
                         }
                         let room = (value_end - label_x - l.s(16.0)).max(l.s(80.0));
-                        let value_shown = b.fitted(value, l.px(9.4), true, room.min(l.s(250.0)));
-                        b.text_right(value_end, mid, &value_shown, l.px(9.4), true, ink, 1.0);
+                        let value_shown = b.fitted(value, l.px(13.0), true, room.min(l.s(250.0)));
+                        b.text_right(value_end, mid, &value_shown, l.px(13.0), true, ink, 1.0);
                         if values.len() > 1 {
-                            let ch = l.s(8.5);
-                            chevron(b, l.x(766.0), mid, ch, false, ink, 0.9);
-                            chevron(b, l.x(800.0), mid, ch, true, ink, 0.9);
+                            let ch = l.s(10.5);
+                            chevron(b, l.x(760.0), mid, ch, false, ink, 0.9);
+                            chevron(b, l.x(796.0), mid, ch, true, ink, 0.9);
                         }
-                        let shown = b.fitted(label, l.px(9.4), false, room.min((value_end - label_x - l.s(110.0)).max(l.s(80.0))));
-                        b.draw_text(label_x, mid, &shown, l.px(9.4), false, ink, 1.0);
+                        let shown = b.fitted(label, l.px(13.0), false, room.min((value_end - label_x - l.s(136.0)).max(l.s(80.0))));
+                        b.draw_text(label_x, mid, &shown, l.px(13.0), false, ink, 1.0);
                     }
                 }
             }
@@ -2486,10 +2549,10 @@ fn draw_card<B: Backend>(v: &View, w: u32, h: u32, b: &mut B) {
     if counter.0 > 0 {
         let here = counter.0.to_string();
         let rest = format!("  /  {}", counter.1);
-        let f = l.px(8.4);
-        b.draw_text(l.x(196.0), l.y(838.0), &here, f, true, WHITE, 0.95);
+        let f = l.px(11.5);
+        b.draw_text(l.x(212.0), l.y(836.0), &here, f, true, WHITE, 0.95);
         let hw = b.text_width(&here, f, true);
-        b.draw_text(l.x(196.0) + hw, l.y(838.0), &rest, f, false, DIM, 0.95);
+        b.draw_text(l.x(212.0) + hw, l.y(836.0), &rest, f, false, DIM, 0.95);
     }
     let total = content_end - top;
     if total > bottom - top + 0.5 {
@@ -2502,36 +2565,36 @@ fn draw_card<B: Backend>(v: &View, w: u32, h: u32, b: &mut B) {
     }
 
     // Right help / inspector column.
-    let (hx0, hx1) = (l.x(850.0), l.x(1134.0));
+    let (hx0, hx1) = (l.x(846.0), l.x(1134.0));
     let mut hy = 80.0f32;
-    let title_shown = b.fitted(&v.help_title, l.px(15.5), true, hx1 - hx0);
-    b.draw_text(hx0, l.y(hy + 8.0), &title_shown, l.px(15.5), true, WHITE, 1.0);
-    hy += 28.0;
+    let title_shown = b.fitted(&v.help_title, l.px(18.0), true, hx1 - hx0);
+    b.draw_text(hx0, l.y(hy + 8.0), &title_shown, l.px(18.0), true, WHITE, 1.0);
+    hy += 30.0;
     b.line(hx0, l.y(hy), hx1, l.y(hy), l.s(1.6), PINK, 0.85);
-    hy += 13.0;
-    let help_px = l.px(9.1);
+    hy += 14.0;
+    let help_px = l.px(12.5);
     for line in b.wrap(&v.help_text, help_px, false, hx1 - hx0) {
-        if hy > 640.0 {
+        if hy > 648.0 {
             break;
         }
         b.draw_text(hx0, l.y(hy), &line, help_px, false, IVORY, 0.96);
-        hy += help_px * 1.55;
+        hy += help_px * 1.45;
     }
     if v.options.len() > 1 {
         hy += 10.0;
-        b.draw_text(hx0, l.y(hy), &v.words.options, l.px(8.6), true, LILAC, 0.95);
-        hy += 22.0;
+        b.draw_text(hx0, l.y(hy), &v.words.options, l.px(12.0), true, LILAC, 0.95);
+        hy += 24.0;
         for (n, (option, current)) in v.options.iter().enumerate() {
-            if hy > 760.0 {
+            if hy > 766.0 {
                 break;
             }
             if v.choosing == Some(n) {
-                b.round_rect(hx0 - l.s(4.0), l.y(hy - 10.0), hx1, l.y(hy + 10.0), l.s(4.0), (28, 60, 82), 0.86);
-                b.rect(hx0 - l.s(4.0), l.y(hy - 10.0), hx0, l.y(hy + 10.0), PINK, 0.9);
+                b.round_rect(hx0 - l.s(4.0), l.y(hy - 12.0), hx1, l.y(hy + 12.0), l.s(4.0), (28, 60, 82), 0.86);
+                b.rect(hx0 - l.s(4.0), l.y(hy - 12.0), hx0, l.y(hy + 12.0), PINK, 0.9);
             }
-            let shown = b.fitted(option, l.px(9.0), *current, hx1 - hx0 - l.s(8.0));
-            b.draw_text(hx0 + l.s(4.0), l.y(hy), &shown, l.px(9.0), *current, if *current { LILAC } else { IVORY }, if *current { 1.0 } else { 0.86 });
-            hy += 23.0;
+            let shown = b.fitted(option, l.px(12.5), *current, hx1 - hx0 - l.s(8.0));
+            b.draw_text(hx0 + l.s(4.0), l.y(hy), &shown, l.px(12.5), *current, if *current { LILAC } else { IVORY }, if *current { 1.0 } else { 0.86 });
+            hy += 26.0;
         }
     }
     if !v.notes.is_empty() {
@@ -2540,12 +2603,13 @@ fn draw_card<B: Backend>(v: &View, w: u32, h: u32, b: &mut B) {
             let (warn, plain) = note.split_once('\t').unwrap_or((note.as_str(), ""));
             let warn_col = if warn.to_ascii_lowercase().contains("non-parity") { AMBER } else { PINK };
             for (part, ink, bold) in [(warn, warn_col, true), (plain, IVORY, false)] {
-                for line in b.wrap(part, l.px(8.8), bold, hx1 - hx0) {
-                    if hy > 820.0 {
+                let note_px = l.px(12.0);
+                for line in b.wrap(part, note_px, bold, hx1 - hx0) {
+                    if hy > 824.0 {
                         break;
                     }
-                    b.draw_text(hx0, l.y(hy), &line, l.px(8.8), bold, ink, 0.96);
-                    hy += l.px(8.8) * 1.55;
+                    b.draw_text(hx0, l.y(hy), &line, note_px, bold, ink, 0.96);
+                    hy += note_px * 1.45;
                 }
             }
         }
@@ -2554,8 +2618,8 @@ fn draw_card<B: Backend>(v: &View, w: u32, h: u32, b: &mut B) {
     // Footer: note and compact key hints.
     b.line(l.x(18.0), l.y(848.0), l.x(REF_W - 18.0), l.y(848.0), l.s(1.0), CARD_LINE, 0.75);
     if let Some(note) = &v.foot_note {
-        let shown = b.fitted(note, l.px(8.2), true, l.s(520.0));
-        b.draw_text(l.x(20.0), l.y(867.0), &shown, l.px(8.2), true, PINK, 0.96);
+        let shown = b.fitted(note, l.px(11.5), true, l.s(520.0));
+        b.draw_text(l.x(20.0), l.y(867.0), &shown, l.px(11.5), true, PINK, 0.96);
     }
     let mut hints = Vec::new();
     for key in ['T', 'A', 'B', 'Y'] {
@@ -2564,7 +2628,7 @@ fn draw_card<B: Backend>(v: &View, w: u32, h: u32, b: &mut B) {
         }
     }
     let hint_text = hints.join("   ");
-    b.text_right(l.x(REF_W - 18.0), l.y(867.0), &hint_text, l.px(7.8), false, DIM, 0.92);
+    b.text_right(l.x(REF_W - 18.0), l.y(867.0), &hint_text, l.px(11.0), false, DIM, 0.92);
 
     // Reset confirmation dialog over the card.
     if v.ask_reset {
@@ -2574,20 +2638,20 @@ fn draw_card<B: Backend>(v: &View, w: u32, h: u32, b: &mut B) {
         b.round_rect(dx0, dy0, dx1, dy1, l.s(13.0), (11, 19, 31), 0.98);
         let cx = l.x(334.0);
         let mut ty = 302.0;
-        for line in b.wrap(&v.words.reset_title, l.px(26.0), true, dx1 - dx0 - l.s(84.0)) {
-            b.draw_text(cx, l.y(ty), &line, l.px(26.0), true, WHITE, 1.0);
-            ty += 32.0;
+        for line in b.wrap(&v.words.reset_title, l.px(28.0), true, dx1 - dx0 - l.s(84.0)) {
+            b.draw_text(cx, l.y(ty), &line, l.px(28.0), true, WHITE, 1.0);
+            ty += 36.0;
         }
         b.line(cx, l.y(ty), l.x(818.0), l.y(ty), l.s(2.0), PINK, 0.9);
-        ty += 22.0;
-        for line in b.wrap(&v.words.reset_text, l.px(10.0), false, dx1 - dx0 - l.s(84.0)) {
+        ty += 24.0;
+        for line in b.wrap(&v.words.reset_text, l.px(13.0), false, dx1 - dx0 - l.s(84.0)) {
             if ty > 540.0 {
                 break;
             }
-            b.draw_text(cx, l.y(ty), &line, l.px(10.0), false, IVORY, 0.96);
-            ty += 18.0;
+            b.draw_text(cx, l.y(ty), &line, l.px(13.0), false, IVORY, 0.96);
+            ty += 21.0;
         }
-        b.text_right(l.x(818.0), l.y(574.0), "A / ENTER  YES     B / ESC  NO", l.px(8.6), true, LILAC, 1.0);
+        b.text_right(l.x(818.0), l.y(574.0), "A / ENTER  YES     B / ESC  NO", l.px(12.0), true, LILAC, 1.0);
     }
 }
 
@@ -2815,6 +2879,7 @@ pub(super) mod tests {
             badge_gate_ok: true,
             badge_overlay: "MEDIUM OVERLAY".into(),
             badge_style: "NEW".into(),
+            badge_next: Some("NEXT START: PERFORMANCE".into()),
             tabs: (0..7).map(|i| format!("TAB NUMBER {i}")).collect(),
             tab: 5,
             lines,
@@ -2911,6 +2976,53 @@ pub(super) mod tests {
         assert_eq!(gdi.len(), rust.len());
         for (x, y) in [(400usize, 120usize), (960, 540), (1500, 900)] {
             assert!(gdi[(y * w as usize + x)][3] > 0 && rust[(y * w as usize + x)][3] > 0);
+        }
+    }
+
+    #[test]
+    fn centered_card_scales_directly_in_native_output_pixels() {
+        let hd = CardLayout::of(1920, 1080, 1.0);
+        let qhd = CardLayout::of(2560, 1440, 1.0);
+        assert!((hd.s(REF_W) - 1152.0).abs() < 0.01, "60% of 1920 is 1152 px");
+        assert!((qhd.s(REF_W) - 1536.0).abs() < 0.01, "60% of 2560 is 1536 px");
+        assert!((qhd.k / hd.k - 4.0 / 3.0).abs() < 0.01, "layout scales with output pixels");
+        for draw in [paint_gdi as fn(&View, u32, u32) -> Option<(u32, u32, Vec<[u8; 4]>)>, paint_rust] {
+            let (w, h, px) = draw(&sample(false), 2560, 1440).expect("painted");
+            assert_eq!((w, h), (2560, 1440));
+            // The 1536 px card is centered at x = 512..2048; pixels outside stay transparent.
+            assert_eq!(px[0], [0, 0, 0, 0]);
+            assert_eq!(px[(720 * w + 480) as usize][3], 0);
+            assert_eq!(px[(720 * w + 2080) as usize][3], 0);
+            assert!(px[(180 * w + 540) as usize][3] > 100);
+            assert!(px[(1260 * w + 2020) as usize][3] > 0);
+        }
+    }
+
+    #[test]
+    fn all_three_renderers_paint_the_shared_view() {
+        for draw in [
+            paint_old as fn(&View, u32, u32) -> Option<(u32, u32, Vec<[u8; 4]>)>,
+            paint_gdi,
+            paint_rust,
+        ] {
+            let (w, h, px) = draw(&sample(false), 1280, 720).expect("painted");
+            assert_eq!((w, h), (1280, 720));
+            assert_eq!(px.len(), (w * h) as usize);
+            assert!(px.iter().any(|p| p[3] > 0));
+        }
+    }
+
+    #[test]
+    fn performance_panels_have_one_overlay_style_row_in_every_layout() {
+        for layout in [LAYOUT, NAV_LAYOUT] {
+            let keys: Vec<&str> = layout
+                .iter()
+                .flat_map(|(_, sections)| sections.iter())
+                .flat_map(|(_, keys)| keys.iter().copied())
+                .collect();
+            assert!(!keys.contains(&"+panel_shown"), "duplicate Panel shown row remains");
+            assert_eq!(keys.iter().filter(|&&k| k == "+overlay_style").count(), 1);
+            assert_eq!(keys.iter().filter(|&&k| k == "+perf_overlay").count(), 1);
         }
     }
 

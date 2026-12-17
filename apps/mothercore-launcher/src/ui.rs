@@ -1292,7 +1292,9 @@ impl App {
         match p.run.child.try_wait() {
             Ok(Some(status)) => {
                 if matches!(p.state, PreloadState::Running) {
-                    p.state = if p.remaining == 0 && status.success() {
+                    // Exit code 0 is a complete preload even if the final progress line was not
+                    // seen (or the cached count was not reported): never label success as an error.
+                    p.state = if status.success() {
                         PreloadState::Done
                     } else {
                         let detail = p.run.last_error_line();
@@ -3022,7 +3024,7 @@ impl App {
                 });
             } else {
                 let note = match self.preload.as_ref().map(|p| &p.state) {
-                    Some(PreloadState::Done) => format!("Shaders cached. {PRELOAD_NOTE}"),
+                    Some(PreloadState::Done) => format!("Preload complete. Shaders cached. {PRELOAD_NOTE}"),
                     Some(PreloadState::Failed(msg)) => format!("{PRELOAD_NOTE} Error: {msg}"),
                     _ => PRELOAD_NOTE.to_owned(),
                 };

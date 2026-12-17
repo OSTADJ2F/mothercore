@@ -153,7 +153,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "perf_overlay",
         store: Store::Settings,
-        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
+        values: OFF_ON,
         first: Some("MOTHERCORE_PERF_OVERLAY"),
     },
     Start {
@@ -304,7 +304,13 @@ pub(super) fn selection(s: &State, i: usize) -> Selection {
                 super::file_value(s, o.key).or_else(|| menu::value(s, o.key))
             };
             let mut index = raw
-                .and_then(|k| o.values.iter().position(|(v, _)| *v == k))
+                .as_deref()
+                .and_then(|k| {
+                    o.values
+                        .iter()
+                        .position(|(v, _)| *v == k)
+                        .or_else(|| match_first_value(o, k))
+                })
                 .unwrap_or_else(|| default_of(o));
             if o.key == "allow_gate_violations" && selected_profile(s) != "performance" {
                 index = 0;
@@ -381,8 +387,7 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
             _ => None,
         },
         "perf_overlay" => match lower.as_str() {
-            "medium" | "on" | "true" | "yes" => find("1"),
-            "small" => find("mini"),
+            "medium" | "mini" | "small" | "on" | "true" | "yes" => find("1"),
             "off" | "false" | "no" => find("0"),
             _ => None,
         },
@@ -919,7 +924,10 @@ mod tests {
         assert_eq!(val("mfg_unlocker", "1"), Some("1"));
         assert_eq!(val("mfg_unlocker", "true"), Some("1"));
         assert_eq!(val("perf_overlay", "medium"), Some("1"));
-        assert_eq!(val("perf_overlay", "small"), Some("mini"));
+        assert_eq!(val("perf_overlay", "small"), Some("1"));
+        assert_eq!(val("perf_overlay", "mini"), Some("1"));
+        let perf = by_key("perf_overlay");
+        assert_eq!(perf.values, OFF_ON, "panel at start is an Off/On switch");;
         assert_eq!(val("panel_scale", "120%"), Some("120"));
         assert_eq!(val("panel_corner", "top_right"), Some("top-right"));
         assert_eq!(val("sensitivity", "1.0"), Some("1"));
