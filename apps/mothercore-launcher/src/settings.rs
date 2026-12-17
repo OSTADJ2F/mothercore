@@ -76,6 +76,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("crash_seen", "0"),
     ("custom_args", ""),
     ("bench_mode", "off"),
+    ("allow_gate_violations", "off"),
 ];
 
 /// The keys a Reset puts back to their defaults: every choice of the pages (the game folder is

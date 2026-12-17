@@ -425,6 +425,8 @@ enum Unimplemented {
 enum Console {
     SeriesX,
     SeriesS,
+    Ps5Pro,
+    Performance,
 }
 
 const MAX_BUDGET_MB: u64 = 1_048_576;
@@ -704,6 +706,8 @@ fn run_options(
     match console {
         Some(Console::SeriesX) => options.push("--console series-x".to_owned()),
         Some(Console::SeriesS) => options.push("--console series-s".to_owned()),
+        Some(Console::Ps5Pro) => options.push("--console ps5-pro".to_owned()),
+        Some(Console::Performance) => options.push("--console performance".to_owned()),
         None => options.push("no --console (the settings menu's choice, else Series X)".to_owned()),
     }
     if execute {

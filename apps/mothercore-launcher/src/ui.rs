@@ -1090,7 +1090,12 @@ impl App {
     fn choices(&self, key: &str) -> (Vec<String>, Vec<String>) {
         let t = |k| self.t(k).to_owned();
         let pairs: Vec<(String, String)> = match key {
-            "console" => vec![("series-x".into(), t("v_series_x")), ("series-s".into(), t("v_series_s"))],
+            "console" => vec![
+                ("series-s".into(), t("v_series_s")),
+                ("series-x".into(), t("v_series_x")),
+                ("ps5-pro".into(), "PS5 Pro".into()),
+                ("performance".into(), "Performance".into()),
+            ],
             "language" => [
                 ("auto", t("v_lang_auto")),
                 ("en", "English".into()),
@@ -1963,6 +1968,62 @@ impl App {
         changed
     }
 
+    /// The display name of the active console/performance profile.
+    fn profile_label(&self) -> &'static str {
+        crate::profiles::label(self.s.get("console"))
+    }
+
+    /// Applies the profile's preset hooks. Gate-violation hooks are applied only for Performance
+    /// with the explicit override ON; every profile keeps `allow_gate_violations` off by default.
+    fn apply_profile_hooks(&mut self, id: &str) {
+        let Some(def) = crate::profiles::get(id) else { return };
+        let was_ultra = self.s.on("quality_ultra");
+        for &(key, value) in def.hooks {
+            self.s.set(key, value);
+        }
+        if def.id == "performance" && self.s.on("allow_gate_violations") {
+            for &(key, value) in def.gate_violation_hooks {
+                self.s.set(key, value);
+            }
+        }
+        if was_ultra && !self.s.on("quality_ultra") {
+            self.ultra_back();
+        }
+    }
+
+    /// Selects a profile and applies its preset hooks (Series S/X keep their existing behaviour).
+    fn set_profile(&mut self, id: &str) {
+        self.s.set("console", id);
+        self.apply_profile_hooks(id);
+    }
+
+    /// Shows the active profile and the explicit Allow Gate Violations override (default OFF).
+    fn profile_card(&mut self, ui: &mut egui::Ui) {
+        let id = self.s.get("console").to_owned();
+        let def = crate::profiles::get(&id);
+        let label = def.map_or("Series X", |p| p.label);
+        let desc = def.map_or("", |p| p.description);
+        let title = format!("Profile: {label}");
+        let mut allow = self.s.on("allow_gate_violations");
+        let (on_word, off_word) = (self.t("on").to_owned(), self.t("off").to_owned());
+        card_why(ui, &title, desc, "", "", true, |ui| {
+            toggle(ui, &mut allow, &on_word, &off_word);
+        });
+        if allow != self.s.on("allow_gate_violations") {
+            self.s.set("allow_gate_violations", if allow { "on" } else { "off" });
+            if id == "performance" {
+                self.apply_profile_hooks(&id);
+            }
+        }
+        if allow {
+            banner(
+                ui,
+                "Warning: Allow Gate Violations is ON — Performance runs are non-parity (gate_violations=true); parity/loop/scaling relaxations apply and the run is not gate-passing.",
+                true,
+            );
+        }
+    }
+
     fn header(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         let cy = rect.center().y;
@@ -2168,18 +2229,20 @@ impl App {
             ui.add_space(2.0);
         }
         ui.add_space(14.0);
-        // The two consoles split the row between them.
+        // Profile chips: Series S/X keep existing behaviour; PS5 Pro/Performance apply presets.
         column(ui, |ui| {
+            ui.label(RichText::new("Profile").font(small()).color(c::dim()));
             let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
-            let series = self.s.get("console").to_owned();
-            ui.horizontal(|ui| {
-                if chip(ui, "Series S", series == "series-s", w, 32.0).clicked() {
-                    self.s.set("console", "series-s");
-                }
-                if chip(ui, "Series X", series == "series-x", w, 32.0).clicked() {
-                    self.s.set("console", "series-x");
-                }
-            });
+            let current = self.s.get("console").to_owned();
+            for row in [["series-s", "series-x"], ["ps5-pro", "performance"]] {
+                ui.horizontal(|ui| {
+                    for id in row {
+                        if chip(ui, crate::profiles::label(id), current == id, w, 32.0).clicked() {
+                            self.set_profile(id);
+                        }
+                    }
+                });
+            }
         });
         ui.add_space(10.0);
         // The bench profile as a compact dropdown.
@@ -2232,6 +2295,7 @@ impl App {
         self.page_controls(ui);
         self.page_options(ui);
         self.page_advanced(ui);
+        self.profile_card(ui);
         {
             let mut args = self.s.get("custom_args").to_owned();
             card(ui, "Custom launch args", "Extra mothercore.exe arguments, split on whitespace.", true, |ui| {
@@ -2501,13 +2565,12 @@ impl App {
                                 self.play(ctx, 0);
                             }
                             ui.separator();
-                            if ui.selectable_label(self.s.get("console") == "series-s", "Series S").clicked() {
-                                self.s.set("console", "series-s");
-                                ui.close();
-                            }
-                            if ui.selectable_label(self.s.get("console") == "series-x", "Series X").clicked() {
-                                self.s.set("console", "series-x");
-                                ui.close();
+                            let current_profile = self.s.get("console").to_owned();
+                            for (id, label) in [("series-s", "Series S"), ("series-x", "Series X"), ("ps5-pro", "PS5 Pro"), ("performance", "Performance")] {
+                                if ui.selectable_label(current_profile == id, label).clicked() {
+                                    self.set_profile(id);
+                                    ui.close();
+                                }
                             }
                             ui.separator();
                             if ui.button("Open logs folder").clicked() {
@@ -2611,7 +2674,7 @@ impl App {
                 Some(hw) => hw.gpu.replace("NVIDIA GeForce ", "").replace("AMD Radeon ", ""),
                 None => "DETECTING GPU".to_owned(),
             };
-            let console_label = if self.s.get("console") == "series-s" { "Series S" } else { "Series X" };
+            let console_label = self.profile_label();
             let lacks = if self.running.1.is_empty() { self.setup.map(|m| self.missing_text(m)) } else { None };
             let missing_tip = self.t(if matches!(self.setup, Some(Missing::Game(_))) { "missing_tip_game" } else { "missing_tip" });
             let action = crate::theme_fx::paint_abyssal_home(
@@ -2850,7 +2913,14 @@ impl App {
         if let Some(why) = self.power.1 {
             banner(ui, &fmt(self.t("power_note"), &[self.t(why)]), true);
         }
-        self.picker_card(ui, "console", "console", "console_note", true);
+        let before_profile = self.s.get("console").to_owned();
+        if self.picker_card(ui, "console", "console", "console_note", true) {
+            let after_profile = self.s.get("console").to_owned();
+            if after_profile != before_profile {
+                self.apply_profile_hooks(&after_profile);
+            }
+        }
+        self.profile_card(ui);
         self.picker_card(ui, "language", "game_language", "game_language_note", true);
         self.picker_card(ui, "prompts", "prompts", "prompts_note", true);
         self.toggle_card(ui, "skip_intro", "skip_intro", "skip_intro_note", true);

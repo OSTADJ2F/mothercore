@@ -104,11 +104,26 @@ pub fn run(
     let chosen = mothercore_hle::settings::chosen_console(&mothercore_hle::runtime::title().settings_file());
     mothercore_hle::settings::console_from_command_line(console.is_some());
     let console = console.unwrap_or(if chosen == Some(true) { Console::SeriesS } else { Console::SeriesX });
-    mothercore_hle::console::set(match console {
-        Console::SeriesX => mothercore_hle::console::Console::SeriesX,
-        Console::SeriesS => mothercore_hle::console::Console::SeriesS,
-    });
+    let profile = match console {
+        Console::SeriesX => mothercore_gpu::profile::Profile::SeriesX,
+        Console::SeriesS => mothercore_gpu::profile::Profile::SeriesS,
+        Console::Ps5Pro => mothercore_gpu::profile::Profile::Ps5Pro,
+        Console::Performance => mothercore_gpu::profile::Profile::Performance,
+    };
+    let allow_gate_violations = mothercore_gpu::profile::env_allow_gate_violations(
+        std::env::var("MOTHERCORE_ALLOW_GATE_VIOLATIONS").ok().as_deref(),
+    );
+    mothercore_gpu::profile::set(profile, allow_gate_violations);
+    mothercore_hle::console::set(profile.base_console());
     println!("console        {}", mothercore_hle::console::current().name());
+    println!("profile        {} ({})", profile.label(), mothercore_gpu::profile::session_tag());
+    tracing::info!(
+        profile = profile.id(),
+        gate_violations = mothercore_gpu::profile::gate_violations_active(),
+        "profile: {} ({})",
+        profile.label(),
+        mothercore_gpu::profile::session_tag()
+    );
     mothercore_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
     let dlls = mothercore_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
@@ -232,7 +247,7 @@ pub fn run(
     // The settings file before the hooks that read it.
     mothercore_hle::settings::load(mothercore_hle::runtime::title().settings_file());
     if let Some(res) = mothercore_hle::settings::requested_resolution() {
-        let series_s = matches!(console, Console::SeriesS);
+        let series_s = profile.base_console() == mothercore_gpu::console::Console::SeriesS;
         // Wider than 16:9 (21:9, 32:9): the title's mode and its HUD set up for
         // that output (`ultrawide_output`); a 16:9 size only resizes the UI pool,
         // and a wide one through that path stopped at the title's assert
@@ -254,7 +269,7 @@ pub fn run(
         } else {
             crate::hooks::ui_pool_for_resolution(&hash, image.base(), series_s, res);
         }
-    } else if matches!(console, Console::SeriesS) {
+    } else if profile.base_console() == mothercore_gpu::console::Console::SeriesS {
         mothercore_hle::modules::d3d12x::set_default_present_cap(1920, 1080);
     }
     drop(original);

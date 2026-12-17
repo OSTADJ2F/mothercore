@@ -663,6 +663,10 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     set(&mut e, "MOTHERCORE_GAME_DIR", s.get("game_dir").trim().to_owned());
     let overlay_style = if s.get("overlay_style") == "steam" { "steam" } else { "classic" };
     set(&mut e, "MOTHERCORE_OVERLAY_STYLE", overlay_style.to_owned());
+    let profile = s.get("console").trim().to_ascii_lowercase();
+    set(&mut e, "MOTHERCORE_PROFILE", profile.clone());
+    let gate_override = profile == "performance" && s.on("allow_gate_violations");
+    set(&mut e, "MOTHERCORE_ALLOW_GATE_VIOLATIONS", if gate_override { "1" } else { "0" }.to_owned());
     set(&mut e, "MOTHERCORE_DATA_DIR", layer.home.join("data").display().to_string());
     set(&mut e, "MOTHERCORE_CACHE_DIR", crate::paths::cache_dir(&layer.home, s.get("cache_dir")).display().to_string());
     if let Some(r) = &layer.replace {
@@ -806,7 +810,8 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
 pub fn arguments(s: &Settings) -> Vec<String> {
     // Dora's Bench Mode: a launch-only console override that leaves the profile intact.
     let bench = s.get("bench_mode");
-    let console = if bench == "series-s" || bench == "series-x" { bench } else { s.get("console") };
+    let profile = s.get("console");
+    let console = if bench == "series-s" || bench == "series-x" { bench } else { profile };
     let mut a = vec![
         "run".to_owned(),
         Path::new(s.get("game_dir").trim()).join(GAME_EXE).display().to_string(),
@@ -1475,6 +1480,27 @@ mod tests {
         let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
         assert!(e.iter().any(|(n, v)| n == "MOTHERCORE_PRIORITY" && v == "above_normal"));
         assert!(e.iter().any(|(n, v)| n == "MOTHERCORE_MMCSS" && v == "1"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn profiles_pass_console_and_gate_override_stays_off_by_default() {
+        let d = scratch("profiles");
+        let mut s = Settings::default();
+        s.set("console", "performance");
+        let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
+        let get = |e: &[(String, String)], k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str().to_owned());
+        assert_eq!(get(&e, "MOTHERCORE_PROFILE").as_deref(), Some("performance"));
+        assert_eq!(get(&e, "MOTHERCORE_ALLOW_GATE_VIOLATIONS").as_deref(), Some("0"));
+        assert_eq!(arguments(&s)[3..5], ["--console".to_owned(), "performance".to_owned()]);
+        s.set("allow_gate_violations", "on");
+        let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
+        assert_eq!(get(&e, "MOTHERCORE_ALLOW_GATE_VIOLATIONS").as_deref(), Some("1"));
+        // Non-performance profiles never activate the gate override even if the flag is on.
+        s.set("console", "ps5-pro");
+        let e = environment(&s, &layer_in(&d, false, false), true, "20260101-000000");
+        assert_eq!(get(&e, "MOTHERCORE_ALLOW_GATE_VIOLATIONS").as_deref(), Some("0"));
+        assert_eq!(arguments(&s)[3..5], ["--console".to_owned(), "ps5-pro".to_owned()]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
