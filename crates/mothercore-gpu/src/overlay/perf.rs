@@ -633,10 +633,15 @@ mod sampler {
             let (ram_used_gb, ram_total_gb) = super::ram()
                 .map(|[game, _used, total]| (gb(game), gb(total)))
                 .unwrap_or((gb(crate::host::private_bytes()), 0.0));
-            let (vram_used_gb, vram_budget_gb) = crate::host::host()
-                .and_then(|h| h.video_memory_groups())
-                .map(|g| (gb(g[0][1]), gb(g[0][0])))
-                .unwrap_or((0.0, 0.0));
+            // Local segment CurrentUsage / Budget, plus the card's physical
+            // DedicatedVideoMemory. Shared (non-local) usage is queried by
+            // DXGI separately and is not added to the local numerator.
+            let (vram_used_gb, vram_budget_gb, vram_physical_gb) = crate::host::host()
+                .and_then(|h| {
+                    let g = h.video_memory_groups()?;
+                    Some((gb(g[0][1]), gb(g[0][0]), gb(h.adapter_memory())))
+                })
+                .unwrap_or((0.0, 0.0, 0.0));
             let a = crate::hostmem::now();
             let mut tex_b = 0u64;
             let mut geo_b = 0u64;
@@ -682,6 +687,7 @@ mod sampler {
                 ram_total_gb,
                 vram_used_gb,
                 vram_budget_gb,
+                vram_physical_gb,
                 vram_textures_gb: gb(tex_b),
                 vram_geometry_gb: gb(geo_b),
                 vram_other_gb: gb(oth_total),

@@ -3013,6 +3013,34 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn header_badges_show_active_profile_and_label_next_start() {
+        use mothercore_gpu::profile::Profile;
+        let (profile, gate, gate_ok, next) = profile_badges(Profile::Ps5Pro, false, "performance", true);
+        assert_eq!(profile, "PS5 PRO");
+        assert_eq!(gate, "PARITY");
+        assert!(gate_ok);
+        assert_eq!(next.as_deref(), Some("NEXT START: PERFORMANCE · NON-PARITY"));
+
+        let (profile, gate, gate_ok, next) = profile_badges(Profile::Performance, true, "performance", true);
+        assert_eq!(profile, "PERFORMANCE");
+        assert_eq!(gate, "NON-PARITY");
+        assert!(!gate_ok);
+        assert_eq!(next, None);
+
+        let (profile, gate, gate_ok, next) = profile_badges(Profile::SeriesX, false, "series-x", false);
+        assert_eq!((profile.as_str(), gate.as_str(), gate_ok), ("SERIES X", "PARITY", true));
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn render_size_label_names_internal_resolution() {
+        assert_eq!(
+            render_size_suffix(2560, 1440, 1280, 720, 0.5),
+            " · Internal render: 1280 × 720 (50% of 2560 × 1440)"
+        );
+    }
+
+    #[test]
     fn performance_panels_have_one_overlay_style_row_in_every_layout() {
         for layout in [LAYOUT, NAV_LAYOUT] {
             let keys: Vec<&str> = layout

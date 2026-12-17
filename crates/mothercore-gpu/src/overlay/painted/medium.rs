@@ -58,8 +58,13 @@ pub(crate) struct MediumSnapshot {
     pub gpu_celsius: Option<f32>,
     pub ram_used_gb: f64,
     pub ram_total_gb: f64,
+    /// Local DXGI segment CurrentUsage (does not include non-local shared memory).
     pub vram_used_gb: f64,
+    /// Local DXGI segment Budget; can be below `vram_used_gb` because the
+    /// system budget is a soft/evictable target, not physical VRAM.
     pub vram_budget_gb: f64,
+    /// Adapter's physical DedicatedVideoMemory, 0 if unknown.
+    pub vram_physical_gb: f64,
     pub vram_textures_gb: f64,
     pub vram_geometry_gb: f64,
     pub vram_other_gb: f64,
@@ -296,15 +301,22 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     } else {
         format!("{:.1} GB", s.ram_used_gb)
     };
-    let vram_str = if s.vram_budget_gb > 0.1 {
+    let vram_str = if s.vram_physical_gb > 0.1 {
+        format!("{:.1} GB / {:.1} GB", s.vram_used_gb, s.vram_physical_gb)
+    } else if s.vram_budget_gb > 0.1 {
         format!("{:.1} GB / {:.1} GB", s.vram_used_gb, s.vram_budget_gb)
     } else {
         format!("{:.1} GB", s.vram_used_gb)
     };
+    let vram_sub = if s.vram_budget_gb > 0.1 {
+        format!("Local VRAM · budget {:.1} GB", s.vram_budget_gb)
+    } else {
+        "Local VRAM".to_owned()
+    };
     c.text(pad, y, 12.5 * k, 600, O_WHITE, 1.0, Align::Left, &ram_str);
     c.text(pad, y + 16.0 * k, 9.5 * k, 400, O_LABEL, 0.9, Align::Left, "System Memory");
     c.text(col2, y, 12.5 * k, 600, O_WHITE, 1.0, Align::Left, &vram_str);
-    c.text(col2, y + 16.0 * k, 9.5 * k, 400, O_LABEL, 0.9, Align::Left, "Video Memory");
+    c.text(col2, y + 16.0 * k, 9.5 * k, 400, O_LABEL, 0.9, Align::Left, &vram_sub);
     y += 37.0 * k;
 
     // 7. Segmented VRAM Breakdown Bar + Legend (three segments, matching the three legend rows)
@@ -398,7 +410,8 @@ mod tests {
             ram_used_gb: 18.4,
             ram_total_gb: 32.0,
             vram_used_gb: 9.8,
-            vram_budget_gb: 12.0,
+            vram_budget_gb: 10.6,
+            vram_physical_gb: 12.0,
             vram_textures_gb: 5.6,
             vram_geometry_gb: 2.2,
             vram_other_gb: 1.0,

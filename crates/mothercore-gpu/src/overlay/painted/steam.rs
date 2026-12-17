@@ -66,6 +66,18 @@ fn label_and_value(
     *x += c.measure(value_size * k, value_weight, value);
 }
 
+/// Local VRAM used against the card's physical memory (falling back to the
+/// DXGI local budget only when physical size is unavailable).
+fn vram_text(s: &MediumSnapshot) -> String {
+    if s.vram_physical_gb > 0.1 {
+        format!("{:.1} / {:.1} GB", s.vram_used_gb.max(0.0), s.vram_physical_gb)
+    } else if s.vram_budget_gb > 0.1 {
+        format!("{:.1} / {:.1} GB", s.vram_used_gb.max(0.0), s.vram_budget_gb)
+    } else {
+        format!("{:.1} GB", s.vram_used_gb.max(0.0))
+    }
+}
+
 /// Paints the compact Steam-style bar. Returns the canvas (width and height scaled by the output
 /// height and the overlay scale) for [`super::show_steam`] to blend over the output.
 pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
@@ -128,15 +140,16 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     } else {
         "PSO 0 active".to_owned()
     };
-    let row2_text = format!("{res_text} · {rt_text} · {up_text} · {pso_row2}");
+    let budget_row2 = if s.vram_budget_gb > 0.1 {
+        format!(" · local budget {:.1} GB", s.vram_budget_gb)
+    } else {
+        String::new()
+    };
+    let row2_text = format!("{res_text} · {rt_text} · {up_text} · {pso_row2}{budget_row2}");
     let gpu_pct = s.gpu_pct.unwrap_or(0.0).clamp(0.0, 100.0);
     let gpu_name = if s.gpu_name.is_empty() { "GPU".to_owned() } else { short_name(&s.gpu_name, 14) };
     let gpu_val = if s.gpu_pct.is_some() { format!("{gpu_name} · {gpu_pct:.0}%") } else { gpu_name };
-    let vram_val = if s.vram_budget_gb > 0.1 {
-        format!("{:.1} / {:.1} GB", s.vram_used_gb.max(0.0), s.vram_budget_gb)
-    } else {
-        format!("{:.1} GB", s.vram_used_gb.max(0.0))
-    };
+    let vram_val = vram_text(s);
 
     // Widths of every piece, measured in the monospace face.
     let brand_w = logo + 6.0 * k + measure(10.5, 600, "MOTHERCORE");
@@ -298,7 +311,8 @@ mod tests {
             ram_used_gb: 18.4,
             ram_total_gb: 32.0,
             vram_used_gb: if compiling { 9.8 } else { 8.4 },
-            vram_budget_gb: 12.0,
+            vram_budget_gb: 10.6,
+            vram_physical_gb: 12.0,
             vram_textures_gb: 5.6,
             vram_geometry_gb: 2.2,
             vram_other_gb: 1.0,
@@ -310,6 +324,14 @@ mod tests {
             antilag_on: false,
             height: 1440,
         }
+    }
+
+    #[test]
+    fn vram_value_shows_local_usage_against_physical_memory() {
+        let mut s = sample(false);
+        assert_eq!(vram_text(&s), "8.4 / 12.0 GB");
+        s.vram_physical_gb = 0.0;
+        assert_eq!(vram_text(&s), "8.4 / 10.6 GB");
     }
 
     /// Both states paint, fit a compact bar, and the PSO Compiling status pill appears only when
