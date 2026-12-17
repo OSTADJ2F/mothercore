@@ -333,6 +333,8 @@ pub struct App {
     hw: Option<Hardware>,
     hw_rx: Option<Receiver<Hardware>>,
     page: usize,
+    /// Active Settings sub-tab: 0 Profiles, 1 Display & Overlay, 2 Launch, 3 Advanced.
+    settings_tab: usize,
     frames: u32,
     check: Check,
     task: Option<Task>,
@@ -473,6 +475,7 @@ impl App {
             hw: None,
             hw_rx: Some(rx),
             page,
+            settings_tab: 0,
             frames: 0,
             check,
             task: None,
@@ -1736,8 +1739,8 @@ fn card(ui: &mut egui::Ui, title: &str, note: &str, enabled: bool, control: impl
     card_why(ui, title, note, "", "", enabled, control);
 }
 
-/// A card whose note is long: `note` (its first sentence) always shown, and `more` (the rest,
-/// where the language has it: [`App::more`]) behind `why`, a link that opens it.
+/// A card: the title and note on top (full width, never squeezed by a wide control), and the
+/// control on its own full-width row below.
 fn card_why(ui: &mut egui::Ui, title: &str, note: &str, more: &str, why: &str, enabled: bool, control: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(c::card())
@@ -1746,23 +1749,20 @@ fn card_why(ui: &mut egui::Ui, title: &str, note: &str, more: &str, why: &str, e
         .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            egui::Sides::new().shrink_left().spacing(24.0).show(
-                ui,
-                |ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(title).font(title_font()).color(if enabled { c::text() } else { c::dim() }));
-                        if !note.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(note).font(desc()).color(c::sub())).wrap());
-                        }
-                        if !more.is_empty() {
-                            why_link(ui, title, why, more);
-                        }
-                    });
-                },
-                |ui| {
-                    ui.add_enabled_ui(enabled, control);
-                },
-            );
+            ui.vertical(|ui| {
+                ui.label(RichText::new(title).font(title_font()).color(if enabled { c::text() } else { c::dim() }));
+                if !note.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(note).font(desc()).color(c::sub())).wrap());
+                }
+                if !more.is_empty() {
+                    why_link(ui, title, why, more);
+                }
+                ui.add_space(4.0);
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.set_width(ui.available_width());
+                    control(ui);
+                });
+            });
         });
     ui.add_space(5.0);
 }
@@ -2305,23 +2305,181 @@ impl App {
         self.cache_mb = Some(paths::folder_mb(&dir));
     }
 
-    /// Dora's Settings tab: every option page in one scroll, then the launcher's
-    /// own files/launcher groups from Tools.
+    /// Settings: four clean sub-tabs - Profiles, Display & Overlay, Launch, Advanced.
     fn page_settings(&mut self, ui: &mut egui::Ui) {
-        self.page_display(ui);
-        self.page_quality(ui);
-        self.page_controls(ui);
-        self.page_options(ui);
-        self.page_advanced(ui);
-        self.profile_card(ui);
-        {
-            let mut args = self.s.get("custom_args").to_owned();
-            card(ui, "Custom launch args", "Extra mothercore.exe arguments, split on whitespace.", true, |ui| {
-                if ui.add(egui::TextEdit::singleline(&mut args).desired_width(f32::INFINITY)).changed() {
-                    self.s.set("custom_args", &args);
+        let tabs = ["Profiles", "Display & Overlay", "Launch", "Advanced"];
+        ui.horizontal_wrapped(|ui| {
+            for (i, label) in tabs.iter().enumerate() {
+                if chip(ui, label, self.settings_tab == i, 140.0, 32.0).clicked() {
+                    self.settings_tab = i;
                 }
+            }
+        });
+        ui.add_space(10.0);
+        match self.settings_tab {
+            0 => self.settings_profiles(ui),
+            1 => self.settings_display_overlay(ui),
+            2 => self.settings_launch(ui),
+            _ => self.settings_advanced(ui),
+        }
+    }
+
+    /// Profiles tab: Console/Profile dropdown with dynamic subtitle, active preset summary and
+    /// the explicit Allow Gate Violations override (default Off, Performance only).
+    fn settings_profiles(&mut self, ui: &mut egui::Ui) {
+        head(ui, "Profiles", true);
+        self.console_picker_card(ui);
+        let id = self.s.get("console").to_owned();
+        if let Some(def) = crate::profiles::get(&id) {
+            let mut parts: Vec<String> = Vec::new();
+            for (k, v) in def.hooks {
+                parts.push(format!("{k}: {v}"));
+            }
+            let mut summary = format!("Base console: {}. ", def.base_console);
+            if parts.is_empty() {
+                summary.push_str("No preset overrides.");
+            } else {
+                summary.push_str("Preset: ");
+                summary.push_str(&parts.join("  |  "));
+            }
+            if def.id == "performance" {
+                summary.push_str(". Gate overrides: ");
+                summary.push_str(if self.s.on("allow_gate_violations") { "ON (non-parity)" } else { "OFF (parity)" });
+            }
+            let title = format!("Active profile: {}", def.label);
+            card(ui, &title, &summary, true, |_ui| {});
+        }
+        self.profile_card(ui);
+    }
+
+    /// Display & Overlay tab: overlay style, theme chips, language choices and display/quality.
+    fn settings_display_overlay(&mut self, ui: &mut egui::Ui) {
+        head(ui, "Display & Overlay", true);
+        {
+            let style_now = self.s.get("overlay_style").to_owned();
+            let set_style = &mut self.s;
+            card(ui, "Overlay style", "Steam uses the compact top-bar HUD; Minimal uses the stock Classic Cyber-Glass HUD.", true, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if chip(ui, "Minimal", style_now != "steam", 110.0, 32.0).clicked() {
+                        set_style.set("overlay_style", "classic");
+                    }
+                    if chip(ui, "Steam", style_now == "steam", 110.0, 32.0).clicked() {
+                        set_style.set("overlay_style", "steam");
+                    }
+                });
             });
         }
+        {
+            let theme_now = self.theme().to_owned();
+            let themes: Vec<(String, String)> = crate::theme::catalogue().iter().map(|e| (e.id.clone(), e.name.clone())).collect();
+            let (theme_title, theme_note) = (self.t("t_theme").to_owned(), self.t("t_theme_note").to_owned());
+            let set_theme = &mut self.s;
+            card(ui, &theme_title, &theme_note, true, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (id, name) in &themes {
+                        if chip(ui, name, theme_now.eq_ignore_ascii_case(id), 110.0, 32.0).clicked() {
+                            set_theme.set("theme", id.as_str());
+                        }
+                    }
+                });
+            });
+        }
+        self.picker_card(ui, "language", "game_language", "game_language_note", true);
+        self.picker_card(ui, "prompts", "prompts", "prompts_note", true);
+        self.page_display(ui);
+        self.page_quality(ui);
+    }
+
+    /// Launch tab: Game folder (Browse/Find game), close-on-play, Bench profile, custom args.
+    fn settings_launch(&mut self, ui: &mut egui::Ui) {
+        head(ui, "Launch", true);
+        let folder_title = self.t("game_folder").to_owned();
+        let browse_desc = self.t("browse_desc").to_owned();
+        let browse_label = self.t("browse").to_owned();
+        let mut dir = self.s.get("game_dir").to_owned();
+        let mut browse = false;
+        let mut find_game = false;
+        let mut field = None;
+        let lacks_folder = matches!(self.setup, Some(Missing::Game(_)));
+        let game_note = if lacks_folder { "No usable game_scarlett_master.exe in this folder." } else { "The folder with game_scarlett_master.exe (your own copy of the game)." };
+        card(ui, &folder_title, game_note, true, |ui| {
+            ui.horizontal(|ui| {
+                let bw = ui.fonts_mut(|f| f.layout_no_wrap(browse_label.clone(), body(), c::text()).size().x) + 36.0;
+                let fw = ui.fonts_mut(|f| f.layout_no_wrap("Find game".to_owned(), body(), c::text()).size().x) + 36.0;
+                field = Some(ui.add_sized(vec2((ui.available_width() - bw - fw - 20.0).max(120.0), 32.0), egui::TextEdit::singleline(&mut dir).font(body()).align(Align2::LEFT_CENTER).margin(vec2(10.0, 6.0))));
+                browse = button(ui, &browse_label, false, bw, 32.0).clicked();
+                find_game = button(ui, "Find game", false, fw, 32.0).clicked();
+            });
+        });
+        let typing = field.as_ref().is_some_and(egui::Response::has_focus);
+        self.s.set("game_dir", if typing { dir.as_str() } else { dir.trim_end_matches('\\') });
+        if browse && self.folder_rx.is_none() {
+            let (tx, rx) = channel();
+            let start = dir.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(paths::pick_folder(&browse_desc, &start, false));
+            });
+            self.folder_rx = Some((rx, "game_dir"));
+        }
+        if find_game && self.folder_rx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::paths::find_game());
+            });
+            self.folder_rx = Some((rx, "game_dir"));
+        }
+        self.toggle_card(ui, "close_on_play", "close_on_play", "", true);
+        // Bench profile dropdown.
+        let mut bench = self.s.get("bench_mode").to_owned();
+        let values: Vec<String> = ["off", "series-s", "series-x"].iter().map(|s| (*s).to_owned()).collect();
+        let labels: Vec<String> = ["Off", "Series S", "Series X"].iter().map(|s| (*s).to_owned()).collect();
+        let mut bench_changed = false;
+        card(ui, "Bench profile", "Launch-only console override for benchmark passes; leaves the saved Console profile unchanged.", true, |ui| {
+            bench_changed = picker(ui, "bench_mode", &values, &labels, &mut bench, 220.0);
+        });
+        if bench_changed {
+            self.s.set("bench_mode", &bench);
+        }
+        // Custom launch args: label/description on top, full-width field below.
+        {
+            let mut args = self.s.get("custom_args").to_owned();
+            let mut changed = false;
+            card(ui, "Custom launch args", "Extra mothercore.exe arguments, split on whitespace.", true, |ui| {
+                changed = ui.add(egui::TextEdit::singleline(&mut args).desired_width(f32::INFINITY)).changed();
+            });
+            if changed {
+                self.s.set("custom_args", &args);
+            }
+        }
+        self.page_controls(ui);
+    }
+
+    /// Advanced tab: diagnostics/logging toggles, pagefile info, experimental flags, game and
+    /// launcher maintenance.
+    fn settings_advanced(&mut self, ui: &mut egui::Ui) {
+        head(ui, "Advanced", true);
+        let hw = self.hw.clone();
+        let (ram, pagefile, vram) = match &hw {
+            Some(h) => (
+                format!("{:.1} GB", h.ram_gb),
+                format!("{:.1} of {:.1} GB free", h.pagefile_avail_gb, h.pagefile_total_gb),
+                format!("{:.1} GB", h.vram_gb),
+            ),
+            None => ("Probing...".to_owned(), "Probing...".to_owned(), "Probing...".to_owned()),
+        };
+        card(ui, "Memory & pagefile", "System memory, pagefile headroom and video memory read from this PC.", true, |ui| {
+            for (cap, val) in [("System RAM", ram.as_str()), ("Pagefile", pagefile.as_str()), ("VRAM", vram.as_str())] {
+                ui.horizontal(|ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new(cap).font(desc()).color(c::dim()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(val).font(body()).color(c::text()));
+                    });
+                });
+            }
+        });
+        self.page_advanced(ui);
+        self.page_options(ui);
         self.page_tools(ui, 1);
     }
 
@@ -3975,7 +4133,9 @@ impl App {
         let keys = ["b_open", "b_zip", "b_clear", "b_reset", "b_check", "b_tdr_raise", "b_tdr_reset"];
         let bw = keys.iter().map(|k| ui.fonts_mut(|f| f.layout_no_wrap(self.t(k).to_owned(), body(), c::text()).size().x) + 36.0).fold(120.0, f32::max);
         let layer = self.root.layer.clone();
-        head(ui, self.t("grp_files"), true);
+        if part != 1 {
+            head(ui, self.t("grp_files"), true);
+        }
         if part == 2 {
             self.toggle_card(ui, "memory_check", "mem_check", "mem_check_note", true);
         }
@@ -4003,35 +4163,6 @@ impl App {
         }
         if part == 1 {
         head(ui, self.t("grp_launcher"), false);
-        let theme_now = self.theme().to_owned();
-        let themes: Vec<(String, String)> = crate::theme::catalogue().iter().map(|e| (e.id.clone(), e.name.clone())).collect();
-        let (theme_title, theme_note) = (self.t("t_theme").to_owned(), self.t("t_theme_note").to_owned());
-        let set_theme = &mut self.s;
-        card(ui, &theme_title, &theme_note, true, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (id, name) in &themes {
-                    if chip(ui, name, theme_now.eq_ignore_ascii_case(id), 120.0, 32.0).clicked() {
-                        set_theme.set("theme", id.as_str());
-                    }
-                }
-            });
-        });
-        {
-            let style_now = self.s.get("overlay_style").to_owned();
-            let set_style = &mut self.s;
-            let title = "Performance overlay style".to_owned();
-            let note = "Classic keeps Mothercore's stock Cyber-Glass HUD; Steam renders the compact top-bar overlay from live telemetry.".to_owned();
-            card(ui, &title, &note, true, |ui| {
-                ui.horizontal(|ui| {
-                    if chip(ui, "Classic", style_now != "steam", 110.0, 32.0).clicked() {
-                        set_style.set("overlay_style", "classic");
-                    }
-                    if chip(ui, "Steam", style_now == "steam", 110.0, 32.0).clicked() {
-                        set_style.set("overlay_style", "steam");
-                    }
-                });
-            });
-        }
         self.toggle_card(ui, "tray", "t_tray", "t_tray_note", true);
         card(ui, self.t("t_reset"), self.t("t_reset_note"), true, |ui| {
             if button(ui, self.t("b_reset"), false, bw, 32.0).clicked() {

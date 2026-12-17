@@ -166,6 +166,43 @@ pub struct ThemeEntry {
     pub theme: Theme,
 }
 
+/// Luna Bench: deep navy grounds (`#040B18`), glassy blue-black surfaces and cyan-blue accents.
+pub const LUNA: Theme = Theme {
+    base: Color32::from_rgb(4, 11, 24),
+    side: Color32::from_rgb(7, 14, 28),
+    page: Color32::from_rgb(6, 13, 26),
+    card: Color32::from_rgb(11, 21, 38),
+    card_line: Color32::from_rgb(27, 53, 80),
+    field: Color32::from_rgb(14, 27, 46),
+    field_hover: Color32::from_rgb(22, 36, 54),
+    field_down: Color32::from_rgb(11, 21, 38),
+    field_line: Color32::from_rgb(30, 59, 87),
+    field_off: Color32::from_rgb(10, 19, 34),
+    text: Color32::from_rgb(232, 238, 249),
+    sub: Color32::from_rgb(135, 149, 173),
+    dim: Color32::from_rgb(95, 108, 131),
+    white: Color32::from_rgb(255, 255, 255),
+    line: Color32::from_rgb(16, 36, 58),
+    accent: Color32::from_rgb(14, 165, 233),
+    accent_hover: Color32::from_rgb(34, 211, 238),
+    accent_down: Color32::from_rgb(2, 132, 199),
+    cyan: Color32::from_rgb(56, 189, 248),
+    cyan_hover: Color32::from_rgb(125, 211, 252),
+    off: Color32::from_rgb(27, 42, 61),
+    focus: Color32::from_rgb(56, 189, 248),
+    good: Color32::from_rgb(34, 197, 94),
+    warn: Color32::from_rgb(245, 158, 11),
+    bad: Color32::from_rgb(239, 68, 68),
+    nav_hover: Color32::from_rgb(13, 26, 44),
+    nav_sel: Color32::from_rgb(19, 37, 59),
+    nav_text: Color32::from_rgb(232, 238, 249),
+    nav_icon: Color32::from_rgb(135, 149, 173),
+    nav_hint: Color32::from_rgb(95, 108, 131),
+    banner_text: Color32::from_rgb(215, 228, 245),
+    keycap: Color32::from_rgb(34, 56, 79),
+    hero_tint: Color32::from_rgb(255, 255, 255),
+};
+
 thread_local! {
     static CURRENT: RefCell<Theme> = const { RefCell::new(MIDNIGHT) };
 }
@@ -191,11 +228,12 @@ pub fn default_id() -> &'static str {
     "midnight"
 }
 
-fn embedded() -> [(&'static str, &'static str); 3] {
+fn embedded() -> [(&'static str, &'static str); 4] {
     [
         ("midnight", include_str!("../themes/midnight.json")),
         ("dora", include_str!("../themes/dora.json")),
         ("mothercore", include_str!("../themes/mothercore.json")),
+        ("luna", include_str!("../themes/luna.json")),
     ]
 }
 
@@ -209,6 +247,7 @@ pub fn parse_theme(text: &str, fallback_id: &str) -> Option<ThemeEntry> {
     let mut theme = match id.to_ascii_lowercase().as_str() {
         "mothercore" => MOTHERCORE,
         "dora" => DORA,
+        "luna" => LUNA,
         _ => MIDNIGHT,
     };
     for (key, value) in &pairs {
