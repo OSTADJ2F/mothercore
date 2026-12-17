@@ -2118,11 +2118,7 @@ impl App {
             self.s.set("allow_gate_violations", "off");
         }
         let mut allow = self.s.on("allow_gate_violations");
-        let desc = if performance {
-            "Relaxes parity/loop/scaling gates in Performance mode only. Default: Off."
-        } else {
-            "Only applies to the Performance profile. Select Performance to enable this override. Default: Off."
-        };
+        let desc = "Default: Off. Only applies when Profile = Performance (auto-cleared otherwise). Applies Performance preset hooks (1280x720, FSR ultra performance, priority) and tags the session gate_violations=true (non-parity). Does not disable or relax shader loops, pipeline waits, or G1-G4 runtime gates.";
         let (on_word, off_word) = (self.t("on").to_owned(), self.t("off").to_owned());
         card_why(ui, "Allow Gate Violations", desc, "", "", performance, 190.0, |ui| {
             toggle(ui, &mut allow, &on_word, &off_word);
@@ -2136,7 +2132,7 @@ impl App {
         if allow && performance {
             banner(
                 ui,
-                "Warning: Allow Gate Violations is ON - Performance runs are non-parity (gate_violations=true); parity/loop/scaling relaxations apply and the run is not gate-passing.",
+                "Warning: Allow Gate Violations is ON - session tag: gate_violations=true (non-parity). Applies Performance preset hooks only (1280x720, FSR ultra performance, priority); does not disable or relax shader loops, pipeline waits, or G1-G4 runtime gates.",
                 true,
             );
         }
@@ -2452,8 +2448,12 @@ impl App {
                 summary.push_str(&parts.join("  |  "));
             }
             if def.id == "performance" {
-                summary.push_str(". Gate overrides: ");
-                summary.push_str(if self.s.on("allow_gate_violations") { "ON (non-parity)" } else { "OFF (parity)" });
+                summary.push_str(". Allow Gate Violations: ");
+                summary.push_str(if self.s.on("allow_gate_violations") {
+                    "ON (preset hooks only; non-parity tag)"
+                } else {
+                    "OFF (parity)"
+                });
             }
             let title = format!("Active profile: {}", def.label);
             card(ui, &title, &summary, true, |_ui| {});
@@ -4241,7 +4241,7 @@ impl App {
         });
         let note = if let (Some((legacy, _)), Some(active)) = (legacy, &saves_target) {
             format!(
-                "{} Legacy saves found in {} ΓÇö this build uses {}.",
+                "{} Legacy saves found in {} — this build uses {}.",
                 self.t("t_saves_note"),
                 legacy.path.display(),
                 active.display()

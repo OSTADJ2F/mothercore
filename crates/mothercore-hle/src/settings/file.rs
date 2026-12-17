@@ -313,8 +313,9 @@ pub(super) fn default_text() -> String {
          ; Takes effect at the next start.\n\
          profile = default\n\
          \n\
-         ; Allow gate-violation overrides. Default default (off), off, on. Only honoured with profile = performance.\n\
-         ; Never enabled automatically. Takes effect at the next start.\n\
+         ; Allow gate-violation preset hooks. Default default (off), off, on. Only applies when profile = performance (auto-cleared otherwise).\n\
+         ; Applies Performance preset hooks (1280x720, FSR ultra performance, priority) and tags the session gate_violations=true (non-parity).\n\
+         ; Does not disable or relax shader loops, pipeline waits, or G1-G4 runtime gates. Never enabled automatically. Takes effect at the next start.\n\
          allow_gate_violations = default\n\
          \n\
          ; Performance overlay mode: default (classic/Full), classic (Full), steam (Medium), mini (Small).\n\

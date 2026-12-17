@@ -59,11 +59,12 @@ pub const PS5_PRO: ProfileDef = ProfileDef {
     allow_gate_violations_default: false,
 };
 
-/// FPS-first preset. Gate violations stay OFF unless explicitly enabled by the user.
+/// FPS-first preset. Allow Gate Violations stays OFF unless explicitly enabled; it only applies the
+/// Performance preset hooks and non-parity tag, never shader-loop/pipeline/G1-G4 gate relaxations.
 pub const PERFORMANCE: ProfileDef = ProfileDef {
     id: "performance",
     label: "Performance",
-    description: "FPS-first profile: lower render target and performance upscaler. Gate violations stay OFF unless explicitly enabled.",
+    description: "FPS-first profile: lower render target and performance upscaler. Allow Gate Violations stays OFF by default; when enabled it only applies the Performance preset hooks (1280x720, FSR ultra performance, priority) and a non-parity tag.",
     base_console: "series-x",
     hooks: &[
         ("resolution", "1920x1080"),

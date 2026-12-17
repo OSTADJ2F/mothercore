@@ -1,8 +1,9 @@
 //! Runtime console/performance profiles: Series S, Series X, PS5 Pro and Performance.
 //!
 //! Gate parity is enforced by default. `allow_gate_violations` is stored separately and defaults
-//! to false for every profile; even when `Performance` is selected, relaxed overrides only become
-//! active when the flag is explicitly enabled. Active violations are tagged in the session.
+//! to false for every profile; even when `Performance` is selected, it only applies Performance
+//! preset hooks and adds the non-parity session tag when explicitly enabled. It does not disable
+//! or relax shader loops, pipeline waits, or G1-G4 runtime gates.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -97,11 +98,12 @@ pub const PS5_PRO_TUNING: ProfileTuning = ProfileTuning {
     fps_first: false,
 };
 
-/// FPS-first preset. Gate violations stay off unless `allow_gate_violations` is enabled.
+/// FPS-first preset. Allow Gate Violations stays off unless `allow_gate_violations` is enabled; it
+/// only applies the Performance preset hooks and non-parity tag, never G1-G4 runtime gate relaxations.
 pub const PERFORMANCE_TUNING: ProfileTuning = ProfileTuning {
     id: "performance",
     label: "Performance",
-    description: "FPS-first profile: lower render target and a performance upscaler. Gate violations stay OFF unless explicitly enabled.",
+    description: "FPS-first profile: lower render target and a performance upscaler. Allow Gate Violations stays OFF by default; when enabled it only applies the Performance preset hooks (1280x720, FSR ultra performance, priority) and a non-parity tag.",
     base_console: "series-x",
     resolution: "1920x1080",
     upscaler: "fsr performance",
@@ -186,8 +188,9 @@ pub fn allow_gate_violations() -> bool {
     ALLOW_GATE_VIOLATIONS.load(Ordering::Relaxed)
 }
 
-/// Whether relaxed parity/loop/scaling overrides are active for this session: Performance profile
-/// plus the explicit override. Never true by default.
+/// Whether the non-parity session tag is active: Performance profile plus the explicit override.
+/// It only gates Performance preset hooks and tagging; it never relaxes G1-G4 runtime gates.
+/// Never true by default.
 pub fn gate_violations_active() -> bool {
     current() == Profile::Performance && allow_gate_violations()
 }
