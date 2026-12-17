@@ -2167,16 +2167,36 @@ impl App {
 
     fn sidebar_body(&mut self, ui: &mut egui::Ui) {
         let nav_w = (ui.available_width() - 20.0).max(120.0);
-        // Header: clean wordmark and version (logo temporarily hidden until the new emblem lands).
-        ui.add_space(18.0);
+        // Header: the new sunset-palm emblem beside the Mothercore wordmark and version badge.
+        ui.add_space(14.0);
         ui.horizontal(|ui| {
-            ui.add_space(16.0);
+            ui.add_space(10.0);
+            let (mark_rect, mark_resp) = ui.allocate_exact_size(vec2(36.0, 36.0), egui::Sense::click());
+            match &self.textures {
+                Some(tex) => crate::theme_fx::paint_rail_logo(ui, &tex.logo, mark_rect.center(), 36.0, self.setup.is_none()),
+                None => {
+                    ui.painter().rect_filled(mark_rect, CornerRadius::same(8), c::accent());
+                    paint_text(ui, mark_rect.center(), Align2::CENTER_CENTER, "M", head_font(20.0), c::white());
+                }
+            }
+            if mark_resp.clicked() {
+                if self.setup.is_some() {
+                    self.fix_setup();
+                } else {
+                    self.page = 0;
+                }
+            }
+            mark_resp.on_hover_text(match self.setup {
+                Some(m) => self.missing_text(m),
+                None => self.t("ready").to_owned(),
+            });
+            ui.add_space(10.0);
             ui.vertical(|ui| {
-                ui.label(RichText::new("Mothercore").font(FontId::new(15.0, FontFamily::Name("semibold".into()))).color(c::text()));
+                ui.label(RichText::new("Mothercore").font(FontId::new(14.5, FontFamily::Name("semibold".into()))).color(c::text()));
                 ui.label(RichText::new(format!("v{}", self.root.version)).font(small()).color(c::dim()));
             });
         });
-        ui.add_space(18.0);
+        ui.add_space(14.0);
         // Primary navigation: a vertical stack (Ctrl+1-5 and PageUp/PageDown still cycle).
         for (n, label) in ["Library", "Settings", "Mods", "PC Setup", "Logs"].iter().enumerate() {
             let active = self.page == n;
