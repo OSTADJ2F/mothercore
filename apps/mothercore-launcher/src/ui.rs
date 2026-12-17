@@ -2229,19 +2229,14 @@ impl App {
             ui.add_space(2.0);
         }
         ui.add_space(14.0);
-        // Profile chips: Series S/X keep existing behaviour; PS5 Pro/Performance apply presets.
+        // Profile dropdown: Series S/X keep existing behaviour; PS5 Pro/Performance apply presets.
         column(ui, |ui| {
             ui.label(RichText::new("Profile").font(small()).color(c::dim()));
-            let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
-            let current = self.s.get("console").to_owned();
-            for row in [["series-s", "series-x"], ["ps5-pro", "performance"]] {
-                ui.horizontal(|ui| {
-                    for id in row {
-                        if chip(ui, crate::profiles::label(id), current == id, w, 32.0).clicked() {
-                            self.set_profile(id);
-                        }
-                    }
-                });
+            let room = ui.available_width();
+            let (values, labels) = self.choices("console");
+            let mut profile = self.s.get("console").to_owned();
+            if picker(ui, "console", &values, &labels, &mut profile, room) {
+                self.set_profile(&profile);
             }
         });
         ui.add_space(10.0);
