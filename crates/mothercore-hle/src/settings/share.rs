@@ -88,7 +88,7 @@ pub(super) fn snapshot(s: &State) -> Vec<Entry> {
         let text = o.wanted.map_or("default", |i| o.def.choices[i].text);
         out.push(entry(SETTINGS_SECTION, o.def.key, text));
     }
-    out.push(entry(MENU_SECTION, "style", if menu::classic(s) { "classic" } else { "new" }));
+    out.push(entry(MENU_SECTION, "style", menu::style(s)));
     out.push(entry(MENU_SECTION, "see", menu::see(s).to_string()));
     out.push(entry(MENU_SECTION, "text", look::text_name(s)));
     // The console only when it was chosen in the menu: else it follows the host.
@@ -188,6 +188,7 @@ pub(super) fn parse(text: &str) -> Result<Vec<Line>, String> {
 #[derive(Debug, PartialEq)]
 pub(super) enum MenuSet {
     Style { classic: bool },
+    Modern,
     See(u8),
     Text(&'static str),
     Console { series_s: bool },
@@ -267,6 +268,7 @@ pub(super) fn plan(lines: &[Line]) -> Plan {
                 "style" => match l.value.to_ascii_lowercase().as_str() {
                     "classic" => plan.menu.push(MenuSet::Style { classic: true }),
                     "new" => plan.menu.push(MenuSet::Style { classic: false }),
+                    "modern" | "rust" => plan.menu.push(MenuSet::Modern),
                     _ => bad(&mut plan),
                 },
                 "see" => match l.value.parse::<u8>().ok().filter(|v| menu::SEES.contains(v)) {
@@ -401,8 +403,14 @@ pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
     for set in std::mem::take(&mut plan.menu) {
         match set {
             MenuSet::Style { classic } => {
-                if menu::classic(s) != classic {
-                    menu::switch_style(s);
+                let want = if classic { "classic" } else { "new" };
+                if menu::style(s) != want {
+                    menu::set_style(s, want);
+                }
+            }
+            MenuSet::Modern => {
+                if menu::style(s) != "modern" {
+                    menu::set_style(s, "modern");
                 }
             }
             MenuSet::See(v) => menu::set_see(s, v),

@@ -28,7 +28,7 @@
 use mothercore_game::settings::{Page, SETTINGS, Setting, When};
 
 use super::extra::{self, STARTS, Store};
-use super::look::{LAYOUT, UNTESTED_TABS, untested_tab};
+use super::look::{NAV_LAYOUT as LAYOUT, UNTESTED_TABS, untested_tab};
 
 /// The version of the format, the first line's.
 pub const VERSION: u32 = 1;

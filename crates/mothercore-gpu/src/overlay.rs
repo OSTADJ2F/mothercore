@@ -15,6 +15,12 @@
 //! on the recording threads.
 
 mod font;
+
+/// The pure-Rust bitmap glyph for `c` (10×18 smoothed monospace mask), for renderers
+/// that paint text without GDI.
+pub fn bitmap_glyph(c: char) -> [[bool; 10]; 18] {
+    font::glyph(c)
+}
 pub mod perf;
 mod sensors;
 mod painted;

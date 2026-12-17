@@ -2441,6 +2441,32 @@ impl App {
                 });
             });
         }
+        {
+            let menu_style_now = self.s.get("menu_style").to_owned();
+            let set_style = &mut self.s;
+            card_why(
+                ui,
+                "Menu style",
+                "F10 renderer shared with settings.ini: Classic (recovery text panel), New (centered card) or Modern (pure-Rust centered card).",
+                "",
+                "",
+                true,
+                350.0,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        if chip(ui, "Modern", menu_style_now == "modern", 110.0, 32.0).clicked() {
+                            set_style.set("menu_style", "modern");
+                        }
+                        if chip(ui, "New", menu_style_now != "classic" && menu_style_now != "modern", 110.0, 32.0).clicked() {
+                            set_style.set("menu_style", "new");
+                        }
+                        if chip(ui, "Classic", menu_style_now == "classic", 110.0, 32.0).clicked() {
+                            set_style.set("menu_style", "classic");
+                        }
+                    });
+                },
+            );
+        }
         self.picker_card(ui, "language", "game_language", "game_language_note", true);
         self.picker_card(ui, "prompts", "prompts", "prompts_note", true);
         self.page_display(ui);

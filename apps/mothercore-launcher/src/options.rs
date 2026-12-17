@@ -167,6 +167,8 @@ pub fn managed(s: &Settings) -> Vec<&'static str> {
         "ds_triggers",
         "perf_overlay",
         "overlay_style",
+        "menu_style",
+        "style",
         "profile",
         "allow_gate_violations",
         "fg_backend",

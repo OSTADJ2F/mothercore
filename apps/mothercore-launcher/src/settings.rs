@@ -44,6 +44,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("first_person", "off"),
     ("perf_panel", "off"),
     ("overlay_style", "classic"),
+    ("menu_style", "new"),
     ("audio_lock", "auto"),
     ("weather_fix", "off"),
     ("cache_dir", ""),

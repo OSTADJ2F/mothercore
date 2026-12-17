@@ -178,6 +178,12 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
         .into(),
     ));
     file.push(("perf_overlay", if s.on("perf_panel") { "1" } else { "0" }.into()));
+    let menu_style = match s.get("menu_style") {
+        "classic" => "classic",
+        "modern" | "rust" => "modern",
+        _ => "new",
+    };
+    file.push(("menu_style", menu_style.into()));
     if s.get("window_mode") != "fullscreen" {
         menu.push(("display_mode", s.get("window_mode").into()));
     }
@@ -188,6 +194,7 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     menu.push(("perf_overlay", if s.on("perf_panel") { "1" } else { "0" }.into()));
     // Streamline only where it can run: its files here and DLSS's frame generation asked for.
     menu.push(("fg_backend", if streamline_usable(s, layer) && s.get("fg_backend") == "streamline" { "streamline" } else { "ngx" }.into()));
+    menu.push(("style", menu_style.into()));
     (file, menu)
 }
 
@@ -338,6 +345,14 @@ pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dls
             _ => "classic",
         };
         out.push(("overlay_style", mode.into()));
+    }
+    if let Some(v) = st("menu_style").or_else(|| mn("style")) {
+        let style = match v.to_ascii_lowercase().as_str() {
+            "classic" => "classic",
+            "modern" | "rust" => "modern",
+            _ => "new",
+        };
+        out.push(("menu_style", style.into()));
     }
     if let Some(v) = st("perf_overlay").or_else(|| mn("perf_overlay")) {
         let lower = v.to_ascii_lowercase();
@@ -693,6 +708,8 @@ const FILE_VARIABLES: &[(&str, &str)] = &[
     ("profile", "MOTHERCORE_PROFILE"),
     ("allow_gate_violations", "MOTHERCORE_ALLOW_GATE_VIOLATIONS"),
     ("overlay_style", "MOTHERCORE_OVERLAY_STYLE"),
+    ("menu_style", "MOTHERCORE_MENU_STYLE"),
+    ("style", "MOTHERCORE_MENU_STYLE"),
     ("language", "MOTHERCORE_LANGUAGE"),
     ("resolution", "MOTHERCORE_RESOLUTION"),
     ("upscaler", "MOTHERCORE_UPSCALER"),

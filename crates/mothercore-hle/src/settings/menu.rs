@@ -210,9 +210,43 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     }
 }
 
-/// Whether the classic panel is shown: the Mothercore Cyber-Glass look is the default unless the menu file asks for `classic`.
+/// The menu renderer: `classic` (recovery text panel), `new` (upgraded centered card, GDI)
+/// or `modern` (same card painted by the pure-Rust renderer). The shared `settings.ini`
+/// `[layer] menu_style` key wins, then `settings.ini` `style`, then legacy
+/// `menu_style.ini` `style`; default `new`.
+pub(super) fn style(s: &State) -> &'static str {
+    let pick = |v: String| match v.trim().to_ascii_lowercase().as_str() {
+        "classic" => Some("classic"),
+        "modern" | "rust" => Some("modern"),
+        "new" => Some("new"),
+        _ => None,
+    };
+    super::file_value(s, "menu_style")
+        .and_then(pick)
+        .or_else(|| super::file_value(s, "style").and_then(pick))
+        .or_else(|| value(s, "style").and_then(pick))
+        .unwrap_or("new")
+}
+
+/// Whether the classic recovery panel is shown.
 pub(super) fn classic(s: &State) -> bool {
-    value(s, "style").as_deref() == Some("classic")
+    style(s) == "classic"
+}
+
+/// Whether the pure-Rust renderer is chosen.
+pub(super) fn modern(s: &State) -> bool {
+    style(s) == "modern"
+}
+
+/// Sets the menu renderer in both shared `settings.ini` and `menu_style.ini`.
+pub(super) fn set_style(s: &mut State, style: &'static str) {
+    let style = match style {
+        "classic" => "classic",
+        "modern" | "rust" => "modern",
+        _ => "new",
+    };
+    super::set_file_value(s, "menu_style", Some(style));
+    set_value(s, "style", Some(style));
 }
 
 /// The console chosen for the next start (true: Series S).
@@ -251,10 +285,14 @@ pub(super) fn switch_console(s: &mut State) {
     println!("settings       menu: console at the next start -> {}", if to { "Series S" } else { "Series X" });
 }
 
-/// The other style, kept in its file.
+/// The next menu renderer: classic -> new -> modern -> classic.
 pub(super) fn switch_style(s: &mut State) {
-    let to = !classic(s);
-    set_value(s, "style", Some(if to { "classic" } else { "new" }));
+    let to = match style(s) {
+        "classic" => "new",
+        "new" => "modern",
+        _ => "classic",
+    };
+    set_style(s, to);
 }
 
 /// The options of a settings page (`TAB_PICTURE` or `TAB_UNTESTED`), by index.
@@ -1257,7 +1295,7 @@ fn show_rows(mut rows: Vec<Row>, s: &State) {
 /// the classic panel if it is chosen or the new look cannot be painted.
 fn show(s: &mut State) {
     s.menu.playtime = crate::playtime::minutes(Instant::now());
-    if !classic(s) && super::look::show(s) {
+    if !classic(s) && super::look::show(s, modern(s)) {
         return;
     }
     show_classic(s);

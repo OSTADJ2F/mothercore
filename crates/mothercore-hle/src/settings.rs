@@ -670,7 +670,7 @@ pub const LAYER_KEYS: &[&str] = &["pipeline_cache_dir", "keep_graphics_pipelines
 
 /// Shared launcher/runtime/F10 keys kept in `settings.ini` `[layer]` (not menu options of the
 /// title's settings manager, and not excluded from share export/import like folders).
-pub const SHARED_KEYS: &[&str] = &["profile", "allow_gate_violations", "overlay_style", "perf_overlay"];
+pub const SHARED_KEYS: &[&str] = &["profile", "allow_gate_violations", "overlay_style", "perf_overlay", "menu_style"];
 
 /// The value of one of the layer's own keys ([`LAYER_KEYS`]) in the
 /// settings file at `settings`, as written (its last line); none without
