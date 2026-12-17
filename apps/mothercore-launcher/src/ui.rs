@@ -1734,14 +1734,9 @@ fn head(ui: &mut egui::Ui, s: &str, first: bool) {
     ui.add_space(4.0);
 }
 
-/// A card: the title and its note on the left, the control on the right.
+/// A content card: the title and note on top (full width, never squeezed by a wide control),
+/// and the control on its own full-width row below (for text fields, info rows and similar).
 fn card(ui: &mut egui::Ui, title: &str, note: &str, enabled: bool, control: impl FnOnce(&mut egui::Ui)) {
-    card_why(ui, title, note, "", "", enabled, control);
-}
-
-/// A card: the title and note on top (full width, never squeezed by a wide control), and the
-/// control on its own full-width row below.
-fn card_why(ui: &mut egui::Ui, title: &str, note: &str, more: &str, why: &str, enabled: bool, control: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(c::card())
         .stroke(Stroke::new(1.0, c::card_line()))
@@ -1754,13 +1749,53 @@ fn card_why(ui: &mut egui::Ui, title: &str, note: &str, more: &str, why: &str, e
                 if !note.is_empty() {
                     ui.add(egui::Label::new(RichText::new(note).font(desc()).color(c::sub())).wrap());
                 }
-                if !more.is_empty() {
-                    why_link(ui, title, why, more);
-                }
                 ui.add_space(4.0);
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.set_width(ui.available_width());
                     control(ui);
+                });
+            });
+        });
+    ui.add_space(5.0);
+}
+
+/// A setting row: the label, description and `Why?` link in a left text column capped to leave
+/// room for the right control, and the control right-aligned on the same horizontal row.
+/// `control_w` is the width reserved for that control (toggle, dropdown or button group).
+fn card_why(
+    ui: &mut egui::Ui,
+    title: &str,
+    note: &str,
+    more: &str,
+    why: &str,
+    enabled: bool,
+    control_w: f32,
+    control: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Frame::new()
+        .fill(c::card())
+        .stroke(Stroke::new(1.0, c::card_line()))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let total_w = ui.available_width();
+            let gap = 24.0;
+            let left_w = (total_w - control_w - gap).max(160.0);
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
+                    ui.set_width(left_w);
+                    ui.add(egui::Label::new(RichText::new(title).font(title_font()).color(if enabled { c::text() } else { c::dim() })).wrap());
+                    if !note.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(note).font(desc()).color(c::sub())).wrap());
+                    }
+                    if !more.is_empty() {
+                        why_link(ui, title, why, more);
+                    }
+                });
+                let remaining = (total_w - left_w - ui.spacing().item_spacing.x).max(control_w);
+                ui.allocate_ui_with_layout(vec2(remaining, 0.0), Layout::right_to_left(Align::TOP), |ui| {
+                    ui.add_enabled_ui(enabled, |ui| control(ui));
                 });
             });
         });
@@ -1949,7 +1984,7 @@ impl App {
     fn toggle_card(&mut self, ui: &mut egui::Ui, key: &str, title: &str, note: &str, enabled: bool) {
         let (on, off) = (self.t("on"), self.t("off"));
         let mut v = self.s.on(key);
-        card_why(ui, self.t(title), if note.is_empty() { "" } else { self.t(note) }, self.more(note), self.t("why"), enabled, |ui| {
+        card_why(ui, self.t(title), if note.is_empty() { "" } else { self.t(note) }, self.more(note), self.t("why"), enabled, 190.0, |ui| {
             if toggle(ui, &mut v, on, off) {}
         });
         self.s.set(key, if v { "on" } else { "off" });
@@ -1959,7 +1994,7 @@ impl App {
         let (values, labels) = self.choices(key);
         let mut cur = self.s.get(key).to_owned();
         let mut changed = false;
-        card_why(ui, self.t(title), if note.is_empty() { "" } else { self.t(note) }, self.more(note), self.t("why"), enabled, |ui| {
+        card_why(ui, self.t(title), if note.is_empty() { "" } else { self.t(note) }, self.more(note), self.t("why"), enabled, 270.0, |ui| {
             changed = picker(ui, key, &values, &labels, &mut cur, 250.0);
         });
         if changed {
@@ -2015,7 +2050,7 @@ impl App {
             "Only applies to the Performance profile. Select Performance to enable this override. Default: Off."
         };
         let (on_word, off_word) = (self.t("on").to_owned(), self.t("off").to_owned());
-        card_why(ui, "Allow Gate Violations", desc, "", "", performance, |ui| {
+        card_why(ui, "Allow Gate Violations", desc, "", "", performance, 190.0, |ui| {
             toggle(ui, &mut allow, &on_word, &off_word);
         });
         if allow != self.s.on("allow_gate_violations") {
@@ -2039,7 +2074,7 @@ impl App {
         let mut cur = self.s.get("console").to_owned();
         let desc = crate::profiles::get(&cur).map_or("", |p| p.description);
         let mut changed = false;
-        card_why(ui, self.t("console"), desc, "", "", true, |ui| {
+        card_why(ui, self.t("console"), desc, "", "", true, 270.0, |ui| {
             changed = picker(ui, "console", &values, &labels, &mut cur, 250.0);
         });
         if changed {
@@ -2358,13 +2393,14 @@ impl App {
         {
             let style_now = self.s.get("overlay_style").to_owned();
             let set_style = &mut self.s;
-            card(ui, "Overlay style", "Full uses the Cyber-Glass HUD; Medium uses the compact top-bar HUD.", true, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if chip(ui, "Full", style_now != "steam", 110.0, 32.0).clicked() {
-                        set_style.set("overlay_style", "classic");
-                    }
+            card_why(ui, "Overlay style", "Full uses the Cyber-Glass HUD; Medium uses the compact top-bar HUD.", "", "", true, 240.0, |ui| {
+                ui.horizontal(|ui| {
+                    // Added right to left so the row reads Full, Medium.
                     if chip(ui, "Medium", style_now == "steam", 110.0, 32.0).clicked() {
                         set_style.set("overlay_style", "steam");
+                    }
+                    if chip(ui, "Full", style_now != "steam", 110.0, 32.0).clicked() {
+                        set_style.set("overlay_style", "classic");
                     }
                 });
             });
@@ -2374,9 +2410,10 @@ impl App {
             let themes: Vec<(String, String)> = crate::theme::catalogue().iter().map(|e| (e.id.clone(), e.name.clone())).collect();
             let (theme_title, theme_note) = (self.t("t_theme").to_owned(), self.t("t_theme_note").to_owned());
             let set_theme = &mut self.s;
-            card(ui, &theme_title, &theme_note, true, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (id, name) in &themes {
+            card_why(ui, &theme_title, &theme_note, "", "", true, 476.0, |ui| {
+                ui.horizontal(|ui| {
+                    // Added right to left so the row keeps the catalogue's left-to-right order.
+                    for (id, name) in themes.iter().rev() {
                         if chip(ui, name, theme_now.eq_ignore_ascii_case(id), 110.0, 32.0).clicked() {
                             set_theme.set("theme", id.as_str());
                         }
@@ -2434,7 +2471,7 @@ impl App {
         let values: Vec<String> = ["off", "series-s", "series-x"].iter().map(|s| (*s).to_owned()).collect();
         let labels: Vec<String> = ["Off", "Series S", "Series X"].iter().map(|s| (*s).to_owned()).collect();
         let mut bench_changed = false;
-        card(ui, "Bench profile", "Launch-only console override for benchmark passes; leaves the saved Console profile unchanged.", true, |ui| {
+        card_why(ui, "Bench profile", "Launch-only console override for benchmark passes; leaves the saved Console profile unchanged.", "", "", true, 240.0, |ui| {
             bench_changed = picker(ui, "bench_mode", &values, &labels, &mut bench, 220.0);
         });
         if bench_changed {
@@ -3267,27 +3304,30 @@ impl App {
         let mut rate = play::frame_rate(self.s.get("frame_rate"));
         let mut custom = self.rate_custom || ![30, 40, 60].contains(&rate);
         let custom_label = self.t("rate_custom");
-        card_why(ui, self.t("rate"), self.t("rate_note"), self.more("rate_note"), self.t("why"), true, |ui| {
-            // Right to left: the chips stay where they are as the field comes and goes.
-            if chip(ui, custom_label, custom, 0.0, 32.0).clicked() {
-                custom = true;
-            }
-            for v in [60, 40, 30] {
-                if chip(ui, &v.to_string(), rate == v && !custom, 44.0, 32.0).clicked() {
-                    rate = v;
-                    custom = false;
+        card_why(ui, self.t("rate"), self.t("rate_note"), self.more("rate_note"), self.t("why"), true, 430.0, |ui| {
+            // One horizontal row, right-aligned against the card edge. (The row comes before the
+            // right region, so chips are added right to left to read 30, 40, 60, Custom.)
+            ui.horizontal(|ui| {
+                if chip(ui, custom_label, custom, 0.0, 32.0).clicked() {
+                    custom = true;
                 }
-            }
-            if custom {
-                ui.add_space(8.0);
-                if button(ui, "+", false, 32.0, 32.0).clicked() {
-                    rate += 1;
+                for v in [60, 40, 30] {
+                    if chip(ui, &v.to_string(), rate == v && !custom, 44.0, 32.0).clicked() {
+                        rate = v;
+                        custom = false;
+                    }
                 }
-                ui.add_sized(vec2(88.0, 32.0), egui::DragValue::new(&mut rate).range(play::RATE_RANGE).speed(0.25).suffix(" FPS"));
-                if button(ui, "\u{2212}", false, 32.0, 32.0).clicked() {
-                    rate -= 1;
+                if custom {
+                    ui.add_space(8.0);
+                    if button(ui, "+", false, 32.0, 32.0).clicked() {
+                        rate += 1;
+                    }
+                    ui.add_sized(vec2(88.0, 32.0), egui::DragValue::new(&mut rate).range(play::RATE_RANGE).speed(0.25).suffix(" FPS"));
+                    if button(ui, "\u{2212}", false, 32.0, 32.0).clicked() {
+                        rate -= 1;
+                    }
                 }
-            }
+            });
         });
         self.rate_custom = custom;
         let rate = rate.clamp(*play::RATE_RANGE.start(), *play::RATE_RANGE.end());
@@ -3362,22 +3402,23 @@ impl App {
         let has_nvidia = self.has_nvidia;
         let taa_label = self.t("v_game_taa").to_owned();
         let mut quality = chosen.clone();
-        card(ui, self.t("upscaler"), self.t("upscaler_note"), true, |ui| {
+        card_why(ui, self.t("upscaler"), self.t("upscaler_note"), "", "", true, 560.0, |ui| {
             ui.horizontal(|ui| {
-                if has_nvidia && chip(ui, "DLSS", family == "dlss", 76.0, 32.0).clicked() {
-                    quality = format!("dlss {mode}");
-                }
-                if chip(ui, "FSR", family == "fsr", 76.0, 32.0).clicked() {
-                    quality = format!("fsr {mode}");
+                // Added right to left: quality at the card edge, then the family chips to its left.
+                if family != "game taa" && !fam_values.is_empty() {
+                    picker(ui, "upscaler", &fam_values, &fam_labels, &mut quality, 250.0);
+                    ui.add_space(8.0);
                 }
                 if chip(ui, &taa_label, family == "game taa", 110.0, 32.0).clicked() {
                     quality = "game taa".to_owned();
                 }
+                if chip(ui, "FSR", family == "fsr", 76.0, 32.0).clicked() {
+                    quality = format!("fsr {mode}");
+                }
+                if has_nvidia && chip(ui, "DLSS", family == "dlss", 76.0, 32.0).clicked() {
+                    quality = format!("dlss {mode}");
+                }
             });
-            if family != "game taa" && !fam_values.is_empty() {
-                ui.add_space(6.0);
-                picker(ui, "upscaler", &fam_values, &fam_labels, &mut quality, 250.0);
-            }
         });
         if quality != chosen {
             self.s.set("upscaler", quality);
@@ -3391,7 +3432,7 @@ impl App {
             } else {
                 let (values, labels) = self.choices("fsr_version");
                 let mut effective = "3.1".to_owned();
-                card(ui, self.t("fsr_version"), self.t("fsr_version_other"), false, |ui| {
+                card_why(ui, self.t("fsr_version"), self.t("fsr_version_other"), "", "", false, 270.0, |ui| {
                     picker(ui, "fsr_version", &values, &labels, &mut effective, 250.0);
                 });
             }
@@ -3665,7 +3706,7 @@ impl App {
                 let mut cur = self.opts.values.get(opt).to_owned();
                 let note = if opt.when == options::When::Start { format!("{} {next_start}", opt.help) } else { opt.help.clone() };
                 let mut changed = false;
-                card(ui, &opt.name, &note, true, |ui| {
+                card_why(ui, &opt.name, &note, "", "", true, 270.0, |ui| {
                     changed = picker(ui, &format!("opt_{}", opt.key), &values, &labels, &mut cur, 250.0);
                 });
                 if changed {
@@ -3838,7 +3879,7 @@ impl App {
                 note = format!("{note}\n{}", fmt(self.t("mod_failed"), &[&f.code.to_string()]));
             }
             let mut on = m.on;
-            card(ui, &m.name, &note, true, |ui| {
+            card_why(ui, &m.name, &note, "", "", true, 190.0, |ui| {
                 if toggle(ui, &mut on, on_word, off_word) {
                     flip = Some((i, on));
                 }
@@ -3993,7 +4034,7 @@ impl App {
         let note = format!("{}\n{state}", self.t(key));
         let mut os_on = installed;
         let mut click: Option<(Part, bool)> = None;
-        card_why(ui, self.t("os_title"), &note, self.more(key), self.t("why"), (self.has_nvidia || installed) && !busy, |ui| {
+        card_why(ui, self.t("os_title"), &note, self.more(key), self.t("why"), (self.has_nvidia || installed) && !busy, 190.0, |ui| {
             if toggle(ui, &mut os_on, on_word, off_word) {
                 click = Some((Part::OptiScaler, os_on));
             }
@@ -4006,7 +4047,7 @@ impl App {
         };
         let mfg_note = format!("{}\n{mfg_state}", fmt(self.t("mfg_note"), &[optiscaler::UNLOCKER_VERSION]));
         let mut mfg_on = unlocker;
-        card(ui, self.t("mfg_title"), &mfg_note, (installed || unlocker) && !busy, |ui| {
+        card_why(ui, self.t("mfg_title"), &mfg_note, "", "", (installed || unlocker) && !busy, 190.0, |ui| {
             if toggle(ui, &mut mfg_on, on_word, off_word) {
                 click = Some((Part::Unlocker, mfg_on));
             }
