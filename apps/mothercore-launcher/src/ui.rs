@@ -3786,6 +3786,7 @@ impl App {
         if tab.untested() {
             banner(ui, self.t("opt_untested"), true);
         }
+        let group_banners = !tab.untested();
         if let Some(e) = &self.opts.error {
             banner(ui, e, true);
         }
@@ -3798,6 +3799,9 @@ impl App {
                 continue;
             }
             head(ui, &section.title, first);
+            if group_banners && section.untested() {
+                banner(ui, self.t("opt_untested"), true);
+            }
             first = false;
             for opt in opts {
                 let values: Vec<String> = opt.values.iter().map(|v| v.0.clone()).collect();

@@ -111,6 +111,7 @@ pub fn text() -> String {
             placed[o] = true;
         }
     }
+    let mut tabs: Vec<(&str, Vec<String>)> = Vec::new();
     for (tab_index, (tab, sections)) in LAYOUT.iter().enumerate() {
         let mut rows = Vec::new();
         for (title, keys) in *sections {
@@ -145,19 +146,25 @@ pub fn text() -> String {
                 rows.extend(other);
             }
         }
-        if !rows.is_empty() {
-            out.push(format!("tab\t{tab}\t{}", clean(t(tab))));
-            out.extend(rows);
+        tabs.push((tab, rows));
+    }
+    // The untested groups are sections of Advanced (the last nav tab), not tabs of
+    // their own, matching F10's 5-section NAV_LAYOUT (as `look::tabs` places them).
+    if let Some((_, rows)) = tabs.last_mut() {
+        for (n, tab) in UNTESTED_TABS.iter().enumerate() {
+            let mut group = Vec::new();
+            for def in SETTINGS.iter().filter(|s| s.page == Page::Untested && untested_tab(s.key) == n) {
+                setting(&mut group, def);
+            }
+            if !group.is_empty() {
+                rows.push(format!("section\t{tab}\t{}", clean(t(tab))));
+                rows.extend(group);
+            }
         }
     }
-    for (n, tab) in UNTESTED_TABS.iter().enumerate() {
-        let mut rows = Vec::new();
-        for def in SETTINGS.iter().filter(|s| s.page == Page::Untested && untested_tab(s.key) == n) {
-            setting(&mut rows, def);
-        }
+    for (tab, rows) in tabs {
         if !rows.is_empty() {
             out.push(format!("tab\t{tab}\t{}", clean(t(tab))));
-            out.push(format!("section\tlook.section.untested\t{}", clean(t("look.section.untested"))));
             out.extend(rows);
         }
     }
@@ -204,5 +211,24 @@ mod tests {
         // Every option is under a tab and a section.
         let first = lines.iter().position(|l| l[0] == "option").expect("options");
         assert!(lines[..first].iter().any(|l| l[0] == "tab") && lines[..first].iter().any(|l| l[0] == "section"));
+    }
+
+    #[test]
+    fn untested_groups_are_sections_under_advanced() {
+        let text = text();
+        let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+        let tabs: Vec<&str> = lines.iter().filter(|l| l[0] == "tab").map(|l| l[1]).collect();
+        assert_eq!(tabs, LAYOUT.iter().map(|(tab, _)| *tab).collect::<Vec<_>>());
+        for tab in UNTESTED_TABS {
+            assert!(!tabs.contains(&tab), "{tab} is a top-level tab");
+            let section = lines
+                .iter()
+                .position(|l| l[0] == "section" && l[1] == tab)
+                .unwrap_or_else(|| panic!("{tab} section missing"));
+            // It is under Advanced: no `tab` line between the Advanced tab and this section.
+            let advanced = lines.iter().rposition(|l| l[0] == "tab" && l[1] == "look.nav.advanced").expect("advanced tab");
+            let between = &lines[advanced + 1..section];
+            assert!(!between.iter().any(|l| l[0] == "tab"), "{tab} escaped Advanced");
+        }
     }
 }

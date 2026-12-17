@@ -54,6 +54,17 @@ pub struct Section {
     pub opts: Vec<Opt>,
 }
 
+impl Section {
+    /// A group of options whose effect on a PC is not known: the four untested
+    /// groups nested under Advanced, or an older catalogue's `look.section.untested`.
+    pub fn untested(&self) -> bool {
+        matches!(
+            self.id.as_str(),
+            "look.section.untested" | "look.tab.quality" | "look.tab.shadows" | "look.tab.textures" | "look.tab.water"
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tab {
     pub id: String,
