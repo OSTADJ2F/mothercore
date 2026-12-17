@@ -626,6 +626,27 @@ fn read_text(path: &Path) -> std::io::Result<String> {
     })
 }
 
+/// A shared layer key in the loaded settings file of this run.
+pub(super) fn file_value(s: &State, key: &str) -> Option<String> {
+    s.file
+        .entries()
+        .filter(|e| e.key == key)
+        .last()
+        .map(|e| e.value.to_owned())
+}
+
+/// Writes (`Some`) or removes (`None`) a shared layer key in `settings.ini`, preserving comments
+/// and the other lines. Used by F10 so launcher, runtime and F10 edit the same file and schema.
+pub(super) fn set_file_value(s: &mut State, key: &str, value: Option<&str>) {
+    match value {
+        Some(v) => s.file.set_section(key, v, "layer"),
+        None => s.file.remove(key),
+    }
+    if let Err(e) = save(&s.path, &s.file.text()) {
+        println!("settings       {} not written ({e})", s.path.display());
+    }
+}
+
 /// The menu's own file as key and value.
 fn menu_values(settings: &Path) -> std::collections::BTreeMap<String, String> {
     let text = read_text(&menu_path(settings)).unwrap_or_default();
@@ -646,6 +667,10 @@ pub fn menu_value(settings: &Path, key: &str) -> Option<String> {
 /// The settings file's keys that are the layer's own and no option of the
 /// menu: `mothercore run` reads them before the title starts ([`layer_value`]).
 pub const LAYER_KEYS: &[&str] = &["pipeline_cache_dir", "keep_graphics_pipelines"];
+
+/// Shared launcher/runtime/F10 keys kept in `settings.ini` `[layer]` (not menu options of the
+/// title's settings manager, and not excluded from share export/import like folders).
+pub const SHARED_KEYS: &[&str] = &["profile", "allow_gate_violations", "overlay_style", "perf_overlay"];
 
 /// The value of one of the layer's own keys ([`LAYER_KEYS`]) in the
 /// settings file at `settings`, as written (its last line); none without
@@ -741,14 +766,47 @@ mod layer_tests {
     }
 }
 
-/// The console chosen in the settings menu for the next start: true for
-/// Series S, false for Series X, none if not chosen.
-pub fn chosen_console(settings: &Path) -> Option<bool> {
-    match menu_value(settings, "console")?.as_str() {
-        "series-s" => Some(true),
-        "series-x" => Some(false),
+/// A shared key from `settings.ini` (`[layer]` / any section), else the legacy `menu_style.ini`
+/// key; `default` and blank mean "not chosen".
+pub fn shared_value(settings: &Path, key: &str) -> Option<String> {
+    let keep = |v: String| {
+        let t = v.trim().to_owned();
+        (!t.is_empty() && !t.eq_ignore_ascii_case("default")).then_some(t)
+    };
+    layer_value(settings, key)
+        .and_then(keep)
+        .or_else(|| menu_value(settings, key).and_then(keep))
+}
+
+/// Canonical profile id (`series-x`, `series-s`, `ps5-pro`, `performance`) from a stored value.
+pub fn normalize_profile(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "series-x" | "seriesx" => Some("series-x"),
+        "series-s" | "seriess" => Some("series-s"),
+        "ps5-pro" | "ps5pro" | "ps5_pro" => Some("ps5-pro"),
+        "performance" | "perf" => Some("performance"),
         _ => None,
     }
+}
+
+/// The profile chosen for the next start: `settings.ini` (`profile`, then `console`), else the
+/// legacy `menu_style.ini` (`profile`, then `console`).
+pub fn chosen_profile(settings: &Path) -> Option<String> {
+    let read = |key: &str| {
+        layer_value(settings, key)
+            .filter(|v| !v.trim().is_empty() && !v.eq_ignore_ascii_case("default"))
+            .and_then(|v| normalize_profile(&v).map(str::to_owned))
+    };
+    read("profile")
+        .or_else(|| read("console"))
+        .or_else(|| menu_value(settings, "profile").and_then(|v| normalize_profile(&v).map(str::to_owned)))
+        .or_else(|| menu_value(settings, "console").and_then(|v| normalize_profile(&v).map(str::to_owned)))
+}
+
+/// The console chosen in the settings menu for the next start: true for
+/// Series S, false for the Series X based profiles, none if not chosen.
+pub fn chosen_console(settings: &Path) -> Option<bool> {
+    chosen_profile(settings).map(|p| p == "series-s")
 }
 
 static CONSOLE_FROM_COMMAND_LINE: AtomicBool = AtomicBool::new(false);
@@ -845,7 +903,7 @@ pub fn load(path: PathBuf) {
     }
     for e in file.entries() {
         // Read by `mothercore run` before the title starts.
-        if LAYER_KEYS.contains(&e.key) {
+        if LAYER_KEYS.contains(&e.key) || SHARED_KEYS.contains(&e.key) {
             continue;
         }
         let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {

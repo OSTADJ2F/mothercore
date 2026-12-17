@@ -96,7 +96,7 @@ pub(super) fn snapshot(s: &State) -> Vec<Entry> {
         out.push(entry(MENU_SECTION, "console", if menu::series_s(s) { "series-s" } else { "series-x" }));
     }
     for (i, start) in STARTS.iter().enumerate() {
-        if start.store == Store::Menu && !not_kept(start.key) {
+        if matches!(start.store, Store::Menu | Store::Settings) && !not_kept(start.key) {
             out.push(entry(MENU_SECTION, start.key, start.values[extra::current(s, i)].0));
         }
     }
@@ -282,7 +282,9 @@ pub(super) fn plan(lines: &[Line]) -> Plan {
                     "series-x" => plan.menu.push(MenuSet::Console { series_s: false }),
                     _ => bad(&mut plan),
                 },
-                key => match STARTS.iter().position(|st| st.key == key && st.store == Store::Menu && !not_kept(key)) {
+                key => match STARTS.iter().position(|st| {
+                    st.key == key && matches!(st.store, Store::Menu | Store::Settings) && !not_kept(key)
+                }) {
                     None => plan.ignored.push(name),
                     Some(i) => match STARTS[i].values.iter().position(|v| v.0.eq_ignore_ascii_case(&l.value)) {
                         Some(v) => plan.starts.push((i, v)),

@@ -79,7 +79,10 @@ pub(super) const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.display",
         &[
-            ("look.section.output", &["*console", "+output", "+display_mode", "resolution", "frame_rate", "vsync", "sync_interval"]),
+            (
+                "look.section.output",
+                &["+profile", "+allow_gate_violations", "+output", "+display_mode", "resolution", "frame_rate", "vsync", "sync_interval"],
+            ),
             ("look.section.image", &["gamma", "exposure"]),
             ("look.section.hdr", &["hdr", "hdr_paper_white", "hdr_peak_nits"]),
             ("look.section.effects", &["vignette", "film_grain", "lens_flares"]),
@@ -197,7 +200,7 @@ fn tabs(s: &State) -> Vec<Tab> {
                                 return super::extra::start(key).map(Item::Start);
                             }
                             if k == "*console" {
-                                return Some(Item::Console);
+                                return super::extra::start("profile").map(Item::Start);
                             }
                             let o = find(k).filter(|&o| s.opts[o].def.page == Page::Picture)?;
                             placed[o] = true;
@@ -401,6 +404,12 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                         s.menu.note = Some(t("look.heap.refused").to_owned());
                     }
                 }
+            }
+            Some(&Item::Start(i))
+                if super::extra::STARTS[i].key == "allow_gate_violations"
+                    && super::extra::selected_profile(s) != "performance" =>
+            {
+                s.menu.note = Some(t("look.start.allow_gate_violations.restricted").to_owned());
             }
             Some(&Item::Start(i)) if super::extra::STARTS[i].key == "graphics_preset" => {
                 if act & CONFIRM != 0 {
@@ -674,7 +683,18 @@ fn view(s: &mut State) -> View {
                 Item::Start(i) => {
                     let o = &super::extra::STARTS[i];
                     let at = super::extra::selection(s, i);
-                    let fixed = super::extra::fixed(i);
+                    let fixed = super::extra::fixed(i)
+                        || (o.key == "allow_gate_violations" && super::extra::selected_profile(s) != "performance");
+                    let pending = if o.key == "profile" {
+                        o.values[at.index].0 != mothercore_gpu::profile::current().id()
+                    } else if o.key == "allow_gate_violations" {
+                        let chosen = o.values[at.index].0 == "1" && super::extra::selected_profile(s) == "performance";
+                        chosen != (mothercore_gpu::profile::current() == mothercore_gpu::profile::Profile::Performance
+                            && mothercore_gpu::profile::allow_gate_violations())
+                    } else {
+                        false
+                    };
+                    pending_any |= pending;
                     let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
                     let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
                     Line::Row {
@@ -683,7 +703,7 @@ fn view(s: &mut State) -> View {
                         control: if off_on { Control::Switch(o.values[at.index].0 == "1") } else { Control::Choice },
                         values,
                         dim: fixed,
-                        pending: false,
+                        pending,
                     }
                 }
                 Item::See => Line::Row {
@@ -806,6 +826,13 @@ fn view(s: &mut State) -> View {
             };
             if super::extra::fixed(i) {
                 notes.push(mothercore_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
+            }
+            if o.key == "allow_gate_violations" {
+                if super::extra::selected_profile(s) != "performance" {
+                    notes.push(t("look.start.allow_gate_violations.restricted").to_owned());
+                } else if at.selected(o.values.iter().position(|v| v.0 == "1").unwrap_or(0)) {
+                    notes.push(t("look.start.allow_gate_violations.warning").to_owned());
+                }
             }
             (
                 t(&format!("look.start.{}.label", o.key)).to_owned(),

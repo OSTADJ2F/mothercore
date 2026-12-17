@@ -84,6 +84,7 @@ fn setting(out: &mut Vec<String>, def: &Setting) {
 fn start(out: &mut Vec<String>, i: usize) {
     let o = &STARTS[i];
     let file = match o.store {
+        Store::Settings => "settings",
         Store::Menu => "menu",
         Store::Sensitivity | Store::InvertY | Store::WheelInvert | Store::VehicleAutoCenter => "controls",
     };
@@ -185,9 +186,13 @@ mod tests {
             let n = options.iter().filter(|l| l[1] == "settings" && l[3] == def.key).count();
             assert_eq!(n, 1, "{}", def.key);
         }
-        // Every start option but those left out, once.
+        // Every start option but those left out, once (shared layer options are listed as
+        // `settings` too, so count by key rather than by file).
         for o in STARTS {
-            let n = options.iter().filter(|l| l[1] != "settings" && l[3] == o.key).count();
+            let n = options
+                .iter()
+                .filter(|l| l[3] == o.key && !SETTINGS.iter().any(|d| d.key == o.key))
+                .count();
             assert_eq!(n, usize::from(!NOT_LISTED.contains(&o.key)), "{}", o.key);
         }
         // Each option has its values after it, and its default among them.

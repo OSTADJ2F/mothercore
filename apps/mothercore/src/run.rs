@@ -99,21 +99,29 @@ pub fn run(
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     mothercore_hle::modules::files::mount_at('T', &temp);
     mothercore_hle::runtime::set_title(mothercore_hle::runtime::Title { storage, ..title });
-    // The command line's console, else the one chosen in the settings menu
-    // (kept beside the settings file), else Series X.
-    let chosen = mothercore_hle::settings::chosen_console(&mothercore_hle::runtime::title().settings_file());
+    // The command line's profile (bench/CLI override), else the shared `settings.ini`
+    // `[layer] profile` key (also edited by F10 and the launcher), else the legacy
+    // `menu_style.ini` console, else Series X.
     mothercore_hle::settings::console_from_command_line(console.is_some());
-    let console = console.unwrap_or(if chosen == Some(true) { Console::SeriesS } else { Console::SeriesX });
     let profile = match console {
-        Console::SeriesX => mothercore_gpu::profile::Profile::SeriesX,
-        Console::SeriesS => mothercore_gpu::profile::Profile::SeriesS,
-        Console::Ps5Pro => mothercore_gpu::profile::Profile::Ps5Pro,
-        Console::Performance => mothercore_gpu::profile::Profile::Performance,
+        Some(Console::SeriesX) => mothercore_gpu::profile::Profile::SeriesX,
+        Some(Console::SeriesS) => mothercore_gpu::profile::Profile::SeriesS,
+        Some(Console::Ps5Pro) => mothercore_gpu::profile::Profile::Ps5Pro,
+        Some(Console::Performance) => mothercore_gpu::profile::Profile::Performance,
+        None => {
+            let chosen = mothercore_hle::settings::chosen_profile(&settings)
+                .or_else(|| std::env::var("MOTHERCORE_PROFILE").ok());
+            chosen.map_or(mothercore_gpu::profile::Profile::SeriesX, |v| mothercore_gpu::profile::Profile::parse(&v))
+        }
     };
-    let allow_gate_violations = mothercore_gpu::profile::env_allow_gate_violations(
+    let env_gate = mothercore_gpu::profile::env_allow_gate_violations(
         std::env::var("MOTHERCORE_ALLOW_GATE_VIOLATIONS").ok().as_deref(),
     );
-    mothercore_gpu::profile::set(profile, allow_gate_violations);
+    let setting_gate = mothercore_hle::settings::shared_value(&settings, "allow_gate_violations").is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
+    });
+    // `profile::set` only honours the override for Performance; it never auto-enables it.
+    mothercore_gpu::profile::set(profile, env_gate || setting_gate);
     mothercore_hle::console::set(profile.base_console());
     println!("console        {}", mothercore_hle::console::current().name());
     println!("profile        {} ({})", profile.label(), mothercore_gpu::profile::session_tag());
@@ -246,6 +254,11 @@ pub fn run(
     mothercore_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     mothercore_hle::settings::load(mothercore_hle::runtime::title().settings_file());
+    // Shared overlay settings (`settings.ini` `[layer]`): Full/classic, Medium/steam,
+    // Small/mini, and whether the overlay shows at start.
+    let overlay_style = mothercore_hle::settings::shared_value(&settings, "overlay_style");
+    let perf_overlay = mothercore_hle::settings::shared_value(&settings, "perf_overlay");
+    mothercore_gpu::overlay::perf::configure(overlay_style.as_deref(), perf_overlay.as_deref());
     if let Some(res) = mothercore_hle::settings::requested_resolution() {
         let series_s = profile.base_console() == mothercore_gpu::console::Console::SeriesS;
         // Wider than 16:9 (21:9, 32:9): the title's mode and its HUD set up for

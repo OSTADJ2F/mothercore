@@ -34,15 +34,17 @@ pub enum Size {
 pub enum Style {
     Classic,
     Steam,
+    Mini,
 }
 
 impl Style {
-    /// `MOTHERCORE_OVERLAY_STYLE`: `steam` selects the compact bar, anything else Classic.
+    /// Shared `overlay_style` / `MOTHERCORE_OVERLAY_STYLE`: `classic` (Full), `steam` (Medium),
+    /// `mini` (Small); aliases `full`, `medium`, `small` are accepted.
     pub fn of(value: &str) -> Style {
-        if value.trim().eq_ignore_ascii_case("steam") {
-            Style::Steam
-        } else {
-            Style::Classic
+        match value.trim().to_ascii_lowercase().as_str() {
+            "steam" | "medium" => Style::Steam,
+            "mini" | "small" => Style::Mini,
+            _ => Style::Classic,
         }
     }
 }
@@ -55,6 +57,7 @@ pub fn set_style(style: Style) {
     STYLE.store(match style {
         Style::Classic => 1,
         Style::Steam => 2,
+        Style::Mini => 3,
     }, Ordering::Relaxed);
 }
 
@@ -63,8 +66,51 @@ pub fn style() -> Style {
     match STYLE.load(Ordering::Relaxed) {
         1 => Style::Classic,
         2 => Style::Steam,
+        3 => Style::Mini,
         _ => Style::of(&std::env::var("MOTHERCORE_OVERLAY_STYLE").unwrap_or_default()),
     }
+}
+
+/// Applies the shared `settings.ini` overlay keys at startup: `overlay_style`
+/// (`classic`/`steam`/`mini`) and `perf_overlay` (off/on or legacy `mini`).
+pub fn configure(overlay_style: Option<&str>, perf_overlay: Option<&str>) {
+    let mut style_given = false;
+    if let Some(style) = overlay_style {
+        let style = Style::of(style);
+        set_style(style);
+        style_given = true;
+    }
+    if let Some(value) = perf_overlay {
+        let lower = value.trim().to_ascii_lowercase();
+        let size = match lower.as_str() {
+            "" | "0" | "off" | "false" | "no" => Size::Off,
+            "mini" | "small" => Size::Small,
+            _ => Size::Medium,
+        };
+        if matches!(lower.as_str(), "mini" | "small") {
+            set_style(Style::Mini);
+        } else if !style_given && lower == "medium" {
+            set_style(Style::Steam);
+        }
+        set_start_size(size);
+    }
+}
+
+/// Sets the initial panel size from shared settings without counting F9 presses.
+pub fn set_start_size(size: Size) {
+    let _sampler = sampler::lock();
+    TOGGLES.store(size as u32, Ordering::Release);
+    if size == Size::Off {
+        super::hide_corner();
+    }
+    super::painted::sized(size);
+}
+
+/// The effective size after resolving the Small (`mini`) mode: an active Mini style always
+/// draws the painted one-line panel.
+pub(crate) fn effective_size() -> Size {
+    let size = size();
+    if size != Size::Off && style() == Style::Mini { Size::Small } else { size }
 }
 
 impl Size {
@@ -324,7 +370,7 @@ mod sampler {
 
     use super::super::{Band, Panel, Row, Span, Tone};
     use crate::hostmem::{Place, Pool};
-    use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, session, toggles, unpack};
+    use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, session, unpack};
 
     /// The panel's width in characters with English labels: its values are
     /// laid against it, and [`Panel::fit`] widens the panel when a
@@ -375,7 +421,7 @@ mod sampler {
     /// path).
     pub(crate) fn frame() {
         super::poll_key();
-        let size = Size::of(toggles());
+        let size = super::effective_size();
         if size == Size::Off {
             return;
         }
@@ -427,7 +473,7 @@ mod sampler {
         let snap = s.medium_snapshot();
         match super::style() {
             super::Style::Steam => super::super::painted::show_steam(snap),
-            super::Style::Classic => super::super::painted::show_medium(snap),
+            super::Style::Classic | super::Style::Mini => super::super::painted::show_medium(snap),
         }
     }
 

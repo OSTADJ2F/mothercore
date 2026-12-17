@@ -161,6 +161,23 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     file.push(("first_person", s.get("first_person").into()));
     // V-Sync: the F10 menu's own switch (each present waits for the screen's refresh).
     file.push(("vsync", s.get("vsync").into()));
+    // Shared launcher/F10/runtime schema in `settings.ini` (`[layer]`): profile, gate override,
+    // overlay mode (Full=classic, Medium=steam, Small=mini) and whether the panel shows at start.
+    file.push(("profile", s.get("console").into()));
+    file.push((
+        "allow_gate_violations",
+        if s.get("console") == "performance" && s.on("allow_gate_violations") { "on" } else { "off" }.into(),
+    ));
+    file.push((
+        "overlay_style",
+        match s.get("overlay_style") {
+            "steam" => "steam",
+            "mini" => "mini",
+            _ => "classic",
+        }
+        .into(),
+    ));
+    file.push(("perf_overlay", if s.on("perf_panel") { "1" } else { "0" }.into()));
     if s.get("window_mode") != "fullscreen" {
         menu.push(("display_mode", s.get("window_mode").into()));
     }
@@ -299,9 +316,40 @@ pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dls
     if let Some(v) = st("language") {
         out.push(("language", if v == "default" { "auto".into() } else { v }));
     }
+    if let Some(v) = st("resolution") {
+        out.push(("resolution", if v == "default" { "default".into() } else { v }));
+    }
     // Only the launcher's own caps: its picker would make any other its first.
-    if let Some(v) = st("frame_rate").filter(|v| ["30", "40", "60"].contains(&v.as_str())) {
+    if let Some(v) = st("frame_rate").filter(|v| ["30", "40", "60", "120", "240"].contains(&v.as_str())) {
         out.push(("frame_rate", v));
+    }
+    if let Some(v) = st("profile").or_else(|| mn("profile")).or_else(|| mn("console")) {
+        if let Some(p) = crate::play::normalize_profile(&v) {
+            out.push(("console", p.to_owned()));
+        }
+    }
+    if let Some(v) = st("allow_gate_violations") {
+        out.push(("allow_gate_violations", if matches!(v.as_str(), "on" | "1" | "true" | "yes") { "on".into() } else { "off".into() }));
+    }
+    if let Some(v) = st("overlay_style").or_else(|| mn("overlay_style")) {
+        let mode = match v.to_ascii_lowercase().as_str() {
+            "steam" | "medium" => "steam",
+            "mini" | "small" => "mini",
+            _ => "classic",
+        };
+        out.push(("overlay_style", mode.into()));
+    }
+    if let Some(v) = st("perf_overlay").or_else(|| mn("perf_overlay")) {
+        let lower = v.to_ascii_lowercase();
+        match lower.as_str() {
+            "1" | "on" | "true" | "yes" | "medium" => out.push(("perf_panel", "on".into())),
+            "0" | "off" | "false" | "no" => out.push(("perf_panel", "off".into())),
+            "mini" | "small" => {
+                out.push(("perf_panel", "on".into()));
+                out.push(("overlay_style", "mini".into()));
+            }
+            _ => {}
+        }
     }
     const MODES: [&str; 6] = ["native", "ultra quality", "quality", "balanced", "performance", "ultra performance"];
     if st("upscaler").is_some() || st("upscaler_mode").is_some() {
@@ -330,7 +378,7 @@ pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dls
             out.push((key, v));
         }
     }
-    for (file_key, key) in [("ds_triggers", "ds_triggers"), ("perf_overlay", "perf_panel"), ("output", "hdr")] {
+    for (file_key, key) in [("ds_triggers", "ds_triggers"), ("output", "hdr")] {
         match mn(file_key).as_deref() {
             Some("1") => out.push((key, "on".into())),
             Some("0") => out.push((key, "off".into())),
@@ -338,6 +386,17 @@ pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dls
         }
     }
     out
+}
+
+/// The canonical launcher profile id from a shared/F10 value.
+pub(crate) fn normalize_profile(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "series-x" | "seriesx" => Some("series-x"),
+        "series-s" | "seriess" => Some("series-s"),
+        "ps5-pro" | "ps5pro" | "ps5_pro" => Some("ps5-pro"),
+        "performance" | "perf" => Some("performance"),
+        _ => None,
+    }
 }
 
 /// [`f10_changes`] for `game_dir`'s title in `layer`'s data folder.
@@ -631,6 +690,9 @@ pub fn set_ini_values(path: &Path, values: &Values) -> std::io::Result<()> {
 /// no title id to find those files by (`upscaler_mode` goes as `MOTHERCORE_UPSCALER_SCALE`, in
 /// [`environment`]; `texture_upgrades_a_frame` is the title's own option, with no variable).
 const FILE_VARIABLES: &[(&str, &str)] = &[
+    ("profile", "MOTHERCORE_PROFILE"),
+    ("allow_gate_violations", "MOTHERCORE_ALLOW_GATE_VIOLATIONS"),
+    ("overlay_style", "MOTHERCORE_OVERLAY_STYLE"),
     ("language", "MOTHERCORE_LANGUAGE"),
     ("resolution", "MOTHERCORE_RESOLUTION"),
     ("upscaler", "MOTHERCORE_UPSCALER"),
@@ -661,7 +723,11 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     };
     let bin = &layer.bin;
     set(&mut e, "MOTHERCORE_GAME_DIR", s.get("game_dir").trim().to_owned());
-    let overlay_style = if s.get("overlay_style") == "steam" { "steam" } else { "classic" };
+    let overlay_style = match s.get("overlay_style") {
+        "steam" => "steam",
+        "mini" => "mini",
+        _ => "classic",
+    };
     set(&mut e, "MOTHERCORE_OVERLAY_STYLE", overlay_style.to_owned());
     let profile = s.get("console").trim().to_ascii_lowercase();
     set(&mut e, "MOTHERCORE_PROFILE", profile.clone());
@@ -837,6 +903,33 @@ pub fn arguments(s: &Settings) -> Vec<String> {
 /// +0x2279daa, #95, #17 at 1500).
 fn stream_budget(value: &str) -> Option<u32> {
     value.trim().parse::<u32>().ok().filter(|mb| (2000..=16000).contains(mb))
+}
+
+/// Writes the launcher's current choices to the title's shared `settings.ini`, `menu_style.ini`
+/// and `controls.ini` at once (same path and schema the in-game runtime/F10 read), preserving
+/// F10 changes through [`WRITTEN`]. Called when the launcher saves a setting and again before Play.
+pub fn sync_files(s: &Settings, layer: &Layer) -> std::io::Result<()> {
+    let Some(id) = crate::paths::title_id(s.get("game_dir")) else {
+        return Ok(());
+    };
+    let (file, menu) = file_choices(s, Some(layer));
+    let data = layer.home.join("data").join(&id);
+    std::fs::create_dir_all(&data)?;
+    let ini = data.join("settings.ini");
+    let menu_ini = data.join("menu_style.ini");
+    let kept = data.join(WRITTEN);
+    let read = |p: &Path| crate::options::read_text(p);
+    let before = read(&kept);
+    let controls = controls_choices(s);
+    let controls_ini = crate::options::controls_path(layer);
+    if let Some(parent) = controls_ini.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    set_ini_values(&ini, &to_write("settings", &file, &before, &read(&ini)))?;
+    set_ini_values(&menu_ini, &to_write("menu", &menu, &before, &read(&menu_ini)))?;
+    crate::options::set_values(&controls_ini, &to_write("controls", &controls, &before, &crate::options::read_text(&controls_ini)))?;
+    std::fs::write(&kept, written_text(&file, &menu, &controls))?;
+    Ok(())
 }
 
 /// Writes the game's files (where the title id is known) and starts `mothercore.exe` with the

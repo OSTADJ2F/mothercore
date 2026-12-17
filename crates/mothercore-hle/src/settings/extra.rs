@@ -18,6 +18,8 @@ use super::menu;
 pub(super) enum Store {
     /// The menu's own file, by its key.
     Menu,
+    /// Shared `settings.ini` layer keys (same path and schema as the launcher and runtime).
+    Settings,
     /// Live controls, shared with key rebinds and mouse hotkeys.
     Sensitivity,
     InvertY,
@@ -132,16 +134,33 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("MOTHERCORE_FG_BACKEND"),
     },
     Start {
+        key: "profile",
+        store: Store::Settings,
+        values: &[
+            ("series-x", "Series X"),
+            ("series-s", "Series S"),
+            ("ps5-pro", "PS5 Pro"),
+            ("performance", "Performance"),
+        ],
+        first: None,
+    },
+    Start {
+        key: "allow_gate_violations",
+        store: Store::Settings,
+        values: OFF_ON,
+        first: None,
+    },
+    Start {
         key: "perf_overlay",
-        store: Store::Menu,
+        store: Store::Settings,
         values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
         first: Some("MOTHERCORE_PERF_OVERLAY"),
     },
     Start {
         key: "overlay_style",
-        store: Store::Menu,
-        values: &[("classic", "Full"), ("steam", "Medium")],
-        first: Some("MOTHERCORE_OVERLAY_STYLE"),
+        store: Store::Settings,
+        values: &[("classic", "Full"), ("steam", "Medium"), ("mini", "Small")],
+        first: None,
     },
     Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("MOTHERCORE_NO_ADVISOR") },
     Start {
@@ -224,6 +243,7 @@ pub(super) fn live_now(o: &Start) -> bool {
     match o.store {
         Store::VehicleAutoCenter => crate::vehicle::auto_center_hook_active(),
         Store::Sensitivity | Store::InvertY | Store::WheelInvert => true,
+        Store::Settings => false,
         Store::Menu => matches!(
             o.key,
             "display_mode" | "graphics_preset" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain"
@@ -273,6 +293,24 @@ pub(super) fn selection(s: &State, i: usize) -> Selection {
         Store::Menu => menu::value(s, o.key)
             .and_then(|k| o.values.iter().position(|(v, _)| *v == k))
             .unwrap_or_else(|| default_of(o)),
+        Store::Settings => {
+            let raw = if o.key == "profile" {
+                super::file_value(s, "profile")
+                    .or_else(|| super::file_value(s, "console"))
+                    .or_else(|| menu::value(s, "profile"))
+                    .or_else(|| menu::value(s, "console"))
+                    .map(|v| super::normalize_profile(&v).unwrap_or("series-x").to_owned())
+            } else {
+                super::file_value(s, o.key).or_else(|| menu::value(s, o.key))
+            };
+            let mut index = raw
+                .and_then(|k| o.values.iter().position(|(v, _)| *v == k))
+                .unwrap_or_else(|| default_of(o));
+            if o.key == "allow_gate_violations" && selected_profile(s) != "performance" {
+                index = 0;
+            }
+            index
+        }
     };
     Selection { index, custom: None }
 }
@@ -280,6 +318,13 @@ pub(super) fn selection(s: &State, i: usize) -> Selection {
 /// The preset index used by menu navigation and settings import/export.
 pub(super) fn current(s: &State, i: usize) -> usize {
     selection(s, i).index
+}
+
+/// The profile selected in F10 (or the stored shared `settings.ini` value).
+pub(super) fn selected_profile(s: &State) -> &'static str {
+    let Some(i) = start("profile") else { return "series-x" };
+    let o = &STARTS[i];
+    o.values[selection(s, i).index].0
 }
 
 /// The raw value supplied by the command line or environment for `first`, if any.
@@ -354,6 +399,13 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
         },
         "panel_scale" | "panel_opacity" => find(lower.trim_end_matches('%').trim()),
         "panel_corner" => find(&lower.replace('_', "-")),
+        "profile" => super::normalize_profile(&lower).and_then(|p| find(p)),
+        "overlay_style" => match lower.as_str() {
+            "full" => find("classic"),
+            "medium" => find("steam"),
+            "small" => find("mini"),
+            _ => None,
+        },
         "sensitivity" => {
             let parsed = lower.parse::<f32>().ok()?;
             o.values
@@ -420,7 +472,7 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         Store::VehicleAutoCenter => Some(mouse::set_vehicle_auto_center_mode(
             mouse::AutoCenterMode::parse(value).expect("vehicle auto-center choice"),
         )),
-        Store::Menu => None,
+        Store::Menu | Store::Settings => None,
     };
     if let Some(result) = saved {
         match result {
@@ -434,6 +486,29 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
                 s.menu.note = Some(note);
             }
         }
+        return;
+    }
+    if o.store == Store::Settings {
+        if o.key == "allow_gate_violations" && value == "1" && selected_profile(s) != "performance" {
+            s.menu.note = Some(mothercore_core::i18n::text("look.start.allow_gate_violations.restricted").to_owned());
+            return;
+        }
+        // Keep explicit shared values in settings.ini so the launcher sees F10 changes even
+        // when the choice is returned to its default first value.
+        super::set_file_value(s, o.key, Some(value));
+        if o.key == "profile" && value != "performance" {
+            // Gate violations are restricted to Performance and are never left armed elsewhere.
+            super::set_file_value(s, "allow_gate_violations", Some("off"));
+        }
+        if o.key == "overlay_style" {
+            mothercore_gpu::overlay::perf::set_style(mothercore_gpu::overlay::perf::Style::of(value));
+        }
+        let note = if o.key == "allow_gate_violations" && value == "1" {
+            format!("; {}", mothercore_core::i18n::text("look.start.allow_gate_violations.warning"))
+        } else {
+            " at the next start".to_owned()
+        };
+        println!("settings       menu: {} -> {}{}", o.key, name(o.values[to].1), note);
         return;
     }
     menu::set_value(s, o.key, (to != default_of(o) && !value.is_empty()).then_some(value));

@@ -64,7 +64,7 @@ pub(super) fn frame(presents: u64) {
     let mut held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
     // The size is read again under the lock that hiding the panel takes: a present that read it
     // before F9 turned the panel off must not make a record (and a thread) anew.
-    if super::perf::size() != super::perf::Size::Small {
+    if super::perf::effective_size() != super::perf::Size::Small {
         return;
     }
     let r = held.get_or_insert_with(|| Recorder {
@@ -103,10 +103,15 @@ pub(super) fn sized(size: super::perf::Size) {
     // Under the record's lock, with the painting thread's showing the picture: what it paints for
     // the size left is not shown after this.
     let mut held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
-    if size != super::perf::Size::Small {
+    let effective = if size != super::perf::Size::Off && super::perf::style() == super::perf::Style::Mini {
+        super::perf::Size::Small
+    } else {
+        size
+    };
+    if effective != super::perf::Size::Small {
         *held = None;
     }
-    if size == super::perf::Size::Off {
+    if effective == super::perf::Size::Off {
         super::hide_corner();
     }
 }
@@ -176,7 +181,7 @@ fn paint_loop(from: Receiver<Snapshot>) {
         // Under the record's lock, which a change of size takes: a picture made as the panel is
         // hidden is not shown after.
         let held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
-        if held.is_some() && super::perf::size() == super::perf::Size::Small {
+        if held.is_some() && super::perf::effective_size() == super::perf::Size::Small {
             super::show_painted_in_corner(shows(strip));
         }
     }

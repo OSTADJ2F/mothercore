@@ -159,13 +159,16 @@ pub fn managed(s: &Settings) -> Vec<&'static str> {
         "texture_upgrades_a_frame",
         "first_person",
         "vsync",
-        // menu_style.ini, at each Play.
+        // menu_style.ini / shared settings.ini, at each Play.
         "display_mode",
         "output",
         "prompts",
         "controls",
         "ds_triggers",
         "perf_overlay",
+        "overlay_style",
+        "profile",
+        "allow_gate_violations",
         "fg_backend",
         // By variable or the command line.
         "sensitivity",

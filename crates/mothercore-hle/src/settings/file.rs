@@ -126,6 +126,13 @@ impl File {
     /// at the end of the file. The replaced line's inline comment stays
     /// after the new value.
     pub(super) fn set(&mut self, key: &str, value: &str, page: Page) {
+        self.set_section(key, value, section(page));
+    }
+
+    /// Sets a key in a named section in place, adding it under that section when it has no line
+    /// yet. Shared layer keys (`profile`, `allow_gate_violations`, `overlay_style`,
+    /// `perf_overlay`) live in `[layer]` of `settings.ini`.
+    pub(super) fn set_section(&mut self, key: &str, value: &str, section_name: &str) {
         let line = format!("{key} = {}", written(value));
         if let Some(i) = self
             .lines
@@ -138,7 +145,7 @@ impl File {
             };
             return;
         }
-        let header = format!("[{}]", section(page));
+        let header = format!("[{section_name}]");
         match self.lines.iter().position(|l| l.trim() == header) {
             Some(start) => {
                 // After the section's last entry, or its header.
@@ -158,6 +165,11 @@ impl File {
                 self.lines.push(line);
             }
         }
+    }
+
+    /// Removes every line of `key` (a layer key reset to its default).
+    pub(super) fn remove(&mut self, key: &str) {
+        self.lines.retain(|l| entry(l).is_none_or(|(k, _)| k != key));
     }
 
     pub(super) fn text(&self) -> String {
@@ -295,7 +307,22 @@ pub(super) fn default_text() -> String {
          ; Keep warmed graphics pipelines resident in system RAM. Enable only on PCs with 64 GB\n\
          ; or more of installed system RAM and sufficient commit headroom.\n\
          ; Values: default (off), off, on. Takes effect at the next start. MOTHERCORE_KEEP_GRAPHICS_PIPELINES wins.\n\
-         keep_graphics_pipelines = default\n",
+         keep_graphics_pipelines = default\n\
+         \n\
+         ; Shared launcher/F10/runtime profile: default (series-x), series-x, series-s, ps5-pro, performance.\n\
+         ; Takes effect at the next start.\n\
+         profile = default\n\
+         \n\
+         ; Allow gate-violation overrides. Default default (off), off, on. Only honoured with profile = performance.\n\
+         ; Never enabled automatically. Takes effect at the next start.\n\
+         allow_gate_violations = default\n\
+         \n\
+         ; Performance overlay mode: default (classic/Full), classic (Full), steam (Medium), mini (Small).\n\
+         ; Takes effect at the next start.\n\
+         overlay_style = default\n\
+         \n\
+         ; Performance overlay shown at start: default (off), 0/off, 1/on, mini/small. Shared with F10.\n\
+         perf_overlay = default\n",
     );
     out
 }

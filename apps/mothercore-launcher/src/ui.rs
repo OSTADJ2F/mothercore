@@ -623,6 +623,9 @@ impl App {
             Ok(()) => {
                 self.saved = self.s.clone();
                 self.save_failed = false;
+                if let Some(layer) = self.root.layer.clone() {
+                    let _ = crate::play::sync_files(&self.s, &layer);
+                }
                 true
             }
             Err(e) => {
@@ -2393,17 +2396,29 @@ impl App {
         {
             let style_now = self.s.get("overlay_style").to_owned();
             let set_style = &mut self.s;
-            card_why(ui, "Overlay style", "Full uses the Cyber-Glass HUD; Medium uses the compact top-bar HUD.", "", "", true, 240.0, |ui| {
-                ui.horizontal(|ui| {
-                    // Added right to left so the row reads Full, Medium.
-                    if chip(ui, "Medium", style_now == "steam", 110.0, 32.0).clicked() {
-                        set_style.set("overlay_style", "steam");
-                    }
-                    if chip(ui, "Full", style_now != "steam", 110.0, 32.0).clicked() {
-                        set_style.set("overlay_style", "classic");
-                    }
-                });
-            });
+            card_why(
+                ui,
+                "Overlay mode",
+                "Full (Cyber-Glass HUD), Medium (compact two-row bar) or Small (one-line panel); shared with F10 in settings.ini.",
+                "",
+                "",
+                true,
+                350.0,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        // Added right to left so the row reads Full, Medium, Small.
+                        if chip(ui, "Small", style_now == "mini", 110.0, 32.0).clicked() {
+                            set_style.set("overlay_style", "mini");
+                        }
+                        if chip(ui, "Medium", style_now == "steam", 110.0, 32.0).clicked() {
+                            set_style.set("overlay_style", "steam");
+                        }
+                        if chip(ui, "Full", style_now != "steam" && style_now != "mini", 110.0, 32.0).clicked() {
+                            set_style.set("overlay_style", "classic");
+                        }
+                    });
+                },
+            );
         }
         {
             let theme_now = self.theme().to_owned();
