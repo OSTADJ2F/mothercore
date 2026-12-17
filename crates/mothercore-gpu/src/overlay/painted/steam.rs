@@ -1,6 +1,7 @@
-//! The compact Steam-style performance bar: a single translucent top-bar pill painted from
-//! Mothercore's live frame and PSO telemetry. Hand-written in Rust for Mothercore; layout is
-//! inspired only by the general shape of compact game-overlay bars.
+//! The compact Steam-style performance bar: a two-row translucent top-bar pill painted from
+//! Mothercore's live telemetry. Row 1 keeps the primary FPS/frame/GPU/VRAM/PSO bar; Row 2 is a
+//! smaller sub-row with resolution/HDR, RT, upscaler and PSO readouts. Hand-written in Rust for
+//! Mothercore; layout is inspired only by the general shape of compact game-overlay bars.
 
 use super::canvas::{Align, Canvas, Face};
 use super::medium::MediumSnapshot;
@@ -16,6 +17,7 @@ const DIM: [u8; 3] = [100, 116, 139];
 const AMBER: [u8; 3] = [251, 191, 36];
 const GREEN: [u8; 3] = [52, 211, 153];
 const PURPLE: [u8; 3] = [196, 181, 253];
+const SUBTLE: [u8; 3] = [138, 166, 184];
 
 fn short_name(s: &str, max: usize) -> String {
     let clean = s
@@ -77,6 +79,7 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     let pad = 12.0 * k;
     let gap = 10.0 * k;
     let bar_h = 44.0 * k;
+    let row2_h = 18.0 * k;
     let logo = 18.0 * k;
 
     let fps_val = if s.counted { format!("{:.0}", s.fps.max(0.0)) } else { "--".to_owned() };
@@ -103,7 +106,29 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     } else {
         "Active"
     };
-    let series_text = if s.series_s { "SERIES S" } else { "SERIES X" };
+    let series_text = if s.profile_label.is_empty() { if s.series_s { "SERIES S" } else { "SERIES X" }.to_owned() } else { s.profile_label.clone() };
+    let res_text = if s.output_w > 0 {
+        format!("{}x{} {}", s.output_w, s.output_h, if s.hdr { "HDR10" } else { "SDR" })
+    } else {
+        "--".to_owned()
+    };
+    let rt_text = if s.rt_on { "RT: ON" } else { "RT: OFF" };
+    let up_name = s.upscaler.to_ascii_uppercase();
+    let up_text = if up_name.contains("DLSS") {
+        "DLSS: ON".to_owned()
+    } else if up_name.contains("FSR") {
+        "FSR: ON".to_owned()
+    } else if up_name.contains("DITTO") {
+        "DittoSR: ON".to_owned()
+    } else {
+        "Upscaler: OFF".to_owned()
+    };
+    let pso_row2 = if compiling {
+        format!("PSO {} · {} active", thousands(s.pso_being_made), s.pso_active)
+    } else {
+        "PSO 0 active".to_owned()
+    };
+    let row2_text = format!("{res_text} · {rt_text} · {up_text} · {pso_row2}");
     let gpu_pct = s.gpu_pct.unwrap_or(0.0).clamp(0.0, 100.0);
     let gpu_name = if s.gpu_name.is_empty() { "GPU".to_owned() } else { short_name(&s.gpu_name, 14) };
     let gpu_val = if s.gpu_pct.is_some() { format!("{gpu_name} · {gpu_pct:.0}%") } else { gpu_name };
@@ -120,8 +145,9 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     let frame_w = measure(9.0, 600, "FRAME") + 4.0 * k + measure(12.0, 700, &ms_val) + 2.0 * k + measure(9.0, 600, "ms");
     let graph_w = 138.0 * k;
     let graph_h = 24.0 * k;
-    let badge_w = measure(9.5, 700, series_text) + 14.0 * k;
+    let badge_w = measure(9.5, 700, &series_text) + 14.0 * k;
     let badge_h = 20.0 * k;
+    let row2_w = measure(8.8, 600, &row2_text) + 2.0 * pad;
     let gpu_w = measure(9.0, 600, "GPU") + 4.0 * k + measure(10.5, 600, &gpu_val);
     let vram_w = measure(9.0, 600, "VRAM") + 4.0 * k + measure(10.5, 600, &vram_val);
     let pso_w = measure(9.0, 600, "PSO") + 4.0 * k + measure(10.5, 600, &pso_val);
@@ -133,8 +159,9 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     total += badge_w + gap + gpu_w + gap + vram_w + gap + div + gap;
     total += pso_w + gap + status_w + pad;
 
-    let cw = total.ceil().max(8.0) as u32;
-    let ch = bar_h.ceil().max(8.0) as u32;
+    let cw = total.max(row2_w).ceil().max(8.0) as u32;
+    let total_h = bar_h + row2_h;
+    let ch = total_h.ceil().max(8.0) as u32;
     let mut c = Canvas::new(cw, ch);
     c.face = Face::Mono;
     c.k = k;
@@ -193,12 +220,18 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     c.fill_rect(x, 11.0 * k, div, bar_h - 22.0 * k, WHITE, 0.13);
     x += div + gap;
 
-    // Series badge.
-    let badge_col = if s.series_s { PURPLE } else { CYAN };
+    // Profile badge (SERIES X / SERIES S / PS5 PRO / PERFORMANCE).
+    let badge_col = if series_text.contains("PERFORMANCE") {
+        AMBER
+    } else if s.series_s || series_text.contains("PS5") {
+        PURPLE
+    } else {
+        CYAN
+    };
     let badge_top = (bar_h - badge_h) / 2.0;
     c.fill_round_rect(x, badge_top, badge_w, badge_h, 4.0 * k, badge_col, 0.09);
     c.stroke_round_rect(x, badge_top, badge_w, badge_h, 4.0 * k, (1.0 * k).max(1.0), badge_col, 0.36);
-    c.text(x + 7.0 * k, badge_top + 4.5 * k, 9.5 * k, 700, badge_col, 1.0, Align::Left, series_text);
+    c.text(x + 7.0 * k, badge_top + 4.5 * k, 9.5 * k, 700, badge_col, 1.0, Align::Left, &series_text);
     x += badge_w + gap;
 
     // GPU and VRAM.
@@ -230,6 +263,10 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     c.text(tx, badge_top + 4.5 * k, 9.5 * k, 700, status_col, 1.0, Align::Left, status_text);
     let _ = status_w;
 
+    // Row 2: smaller extra telemetry sub-row inside the same pill container.
+    c.fill_rect(pad, bar_h, cw as f32 - 2.0 * pad, (1.0 * k).max(1.0), WHITE, 0.08);
+    c.text(pad, bar_h + 3.5 * k, 8.8 * k, 600, SUBTLE, 0.95, Align::Left, &row2_text);
+
     c
 }
 
@@ -244,6 +281,8 @@ mod tests {
             frame_ms: if compiling { 35.7 } else { 16.7 },
             low1_fps: if compiling { 9.0 } else { 54.0 },
             series_s: false,
+            profile_label: "SERIES X".into(),
+            upscaler: "DLSS".into(),
             pso_active: if compiling { 12 } else { 0 },
             pso_being_made: if compiling { 83_703 } else { 0 },
             stable: !compiling,

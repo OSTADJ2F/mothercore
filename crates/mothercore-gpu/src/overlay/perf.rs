@@ -608,6 +608,7 @@ mod sampler {
             let output = unpack(super::OUTPUT.load(Ordering::Relaxed));
             let dlss_name = crate::dlss::panel_name();
             let dlss_on = dlss_name.as_deref().is_some_and(|n| n.to_ascii_uppercase().contains("DLSS"));
+            let profile_label = crate::profile::current().label().to_ascii_uppercase();
             let rt_on = crate::bvh::hooked();
             let antilag_on = crate::antilag::panel_status().is_some_and(|(on, _)| on);
             let [_, _, pso_active, pso_being_made] = crate::pipeline::host_counts();
@@ -617,6 +618,8 @@ mod sampler {
                 frame_ms,
                 low1_fps,
                 series_s: crate::console::current() == crate::console::Console::SeriesS,
+                profile_label,
+                upscaler: dlss_name.unwrap_or_default(),
                 pso_active,
                 pso_being_made,
                 stable,

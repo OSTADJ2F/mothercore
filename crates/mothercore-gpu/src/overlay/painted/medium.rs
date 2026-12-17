@@ -39,6 +39,10 @@ pub(crate) struct MediumSnapshot {
     pub low1_fps: f64,
     /// Whether the title is running as Xbox Series S (otherwise Series X).
     pub series_s: bool,
+    /// Active profile badge text, e.g. `SERIES X`, `SERIES S`, `PS5 PRO`, `PERFORMANCE`.
+    pub profile_label: String,
+    /// Active upscaler as the performance panel names it (`DLSS`, `FSR 3.x`, `DittoSR`, or empty).
+    pub upscaler: String,
     /// Host pipelines being made right now, and queued to be made (the `being_made` count).
     pub pso_active: u64,
     pub pso_being_made: u64,
@@ -366,6 +370,8 @@ mod tests {
             frame_ms: 35.7,
             low1_fps: 9.0,
             series_s: false,
+            profile_label: "SERIES X".into(),
+            upscaler: "DLSS".into(),
             pso_active: 12,
             pso_being_made: 83_703,
             stable: false,
