@@ -165,7 +165,7 @@
         "look.start.panel_small_detail.about": "Kare hızından sonra kare süresi ve %1 düşük değer (küçük panel). Hemen uygulanır.",
         "look.start.panel_small_detail.label": "Kare süresi ve %1 düşük",
         "look.start.perf_overlay.about": "Performans panelinin başlangıçtaki boyutu. F9 oyun sırasında küçük, orta, büyük ve kapalı arasında geçer.",
-        "look.start.overlay_style.about": "The performance overlay look: Classic keeps the stock Cyber-Glass HUD; Steam draws the compact top-bar overlay from live telemetry.",
+        "look.start.overlay_style.about": "The performance overlay look: Full keeps the Cyber-Glass HUD; Medium draws the compact top-bar overlay from live telemetry.",
   "look.start.overlay_style.label": "Performance overlay style",
   "look.start.perf_overlay.label": "Başlangıçta performans paneli (F9)",
         "look.start.prompts.about": "Oyunun gösterdiği düğmeler: bağlı kumandaya göre (otomatik), Xbox, PlayStation veya klavye tuşları.",

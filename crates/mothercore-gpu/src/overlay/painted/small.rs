@@ -2,7 +2,7 @@
 //! generation the rate shown), then unless hidden the frame time and the 1 % low, then the build.
 
 use super::super::panels::{self, Part};
-use super::canvas::{Align, Canvas};
+use super::canvas::{Align, Canvas, Face};
 use super::paint::{O_CORAL, O_CYAN, O_LABEL, O_WHITE, Snapshot};
 
 /// The build, last on the line.
@@ -59,28 +59,14 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
     // Drawn on a wide picture first, then cut to what it took: the same room at both ends.
     let h = ((16.0 + 18.0) * k).ceil() as u32;
     let mut c = Canvas::new((1400.0 * k).ceil() as u32, h);
+    c.face = Face::Mono;
     c.k = k;
     let mut x = pad;
     for (i, (t, weight, colour)) in parts.iter().enumerate() {
         x += gaps[i];
-        // (Each text's middle on the box's: the figures are drawn larger than the size asked,
-        // `canvas::FIGURES`, and Bahnschrift sits a little lower in its cell.)
-        let (drawn, lift) = if *weight >= 600 {
-            (size * super::canvas::FIGURES, 1.5)
-        } else {
-            (size, 0.0)
-        };
-        let mid = (8.0 + 9.0) - lift;
-        x += c.text(
-            x * k,
-            (mid - drawn * 0.62) * k,
-            size * k,
-            *weight,
-            *colour,
-            1.0,
-            Align::Left,
-            t,
-        ) / k;
+        // Mono text uses the same cell height at every weight, centred in the line.
+        let y = (17.0 - size * 0.62) * k;
+        x += c.text(x * k, y, size * k, *weight, *colour, 1.0, Align::Left, t) / k;
     }
     let w = (((x + pad) * k).ceil() as u32).min(c.w);
     let mut out = Canvas::new(w, h);

@@ -104,7 +104,7 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     let cw = (456.0 * k).round() as u32;
     let ch = (326.0 * k).round() as u32;
     let mut c = Canvas::new(cw, ch);
-    c.face = Face::Plain;
+    c.face = Face::Mono;
     c.k = k;
 
     let pad = 20.0 * k;

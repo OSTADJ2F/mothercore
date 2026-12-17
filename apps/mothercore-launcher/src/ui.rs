@@ -2358,12 +2358,12 @@ impl App {
         {
             let style_now = self.s.get("overlay_style").to_owned();
             let set_style = &mut self.s;
-            card(ui, "Overlay style", "Steam uses the compact top-bar HUD; Minimal uses the stock Classic Cyber-Glass HUD.", true, |ui| {
+            card(ui, "Overlay style", "Full uses the Cyber-Glass HUD; Medium uses the compact top-bar HUD.", true, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if chip(ui, "Minimal", style_now != "steam", 110.0, 32.0).clicked() {
+                    if chip(ui, "Full", style_now != "steam", 110.0, 32.0).clicked() {
                         set_style.set("overlay_style", "classic");
                     }
-                    if chip(ui, "Steam", style_now == "steam", 110.0, 32.0).clicked() {
+                    if chip(ui, "Medium", style_now == "steam", 110.0, 32.0).clicked() {
                         set_style.set("overlay_style", "steam");
                     }
                 });

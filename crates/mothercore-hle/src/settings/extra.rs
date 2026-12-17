@@ -140,7 +140,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "overlay_style",
         store: Store::Menu,
-        values: &[("classic", "Classic"), ("steam", "Steam")],
+        values: &[("classic", "Full"), ("steam", "Medium")],
         first: Some("MOTHERCORE_OVERLAY_STYLE"),
     },
     Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("MOTHERCORE_NO_ADVISOR") },
