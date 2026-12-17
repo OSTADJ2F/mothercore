@@ -66,7 +66,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("memory_check", "on"),
     ("close_on_play", "on"),
     ("last_tab", "game"),
-    ("theme", "luna"),
+    ("theme", "midnight"),
     ("tray", "off"),
     ("nv_heap", "ask"),
     ("nv_heap_crash", "0"),

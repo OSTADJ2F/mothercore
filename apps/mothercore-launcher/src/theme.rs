@@ -1,4 +1,4 @@
-//! The window's colour schemes. Built-ins ship as embedded `themes/*.json` (Luna Bench default,
+//! The window's colour schemes. Built-ins ship as embedded `themes/*.json` (Midnight default,
 //! Dora, Mothercore); extra or overriding files dropped in a `themes` folder beside the exe, in
 //! the working directory, or in the crate's `themes` folder are read at startup. Every colour
 //! the window paints is read from here while a frame is drawn.
@@ -83,80 +83,80 @@ pub const MOTHERCORE: Theme = Theme {
     hero_tint: Color32::from_rgb(255, 255, 255),
 };
 
-/// Dora's deep neutral dark-slate: `#0E0E12` grounds, `#16161D` cards, `#2A2A36` borders and
-/// the `#E8457C` pink accent used sparingly.
+/// Dora's deep dark-slate rose: neutral dark grounds with pink-tinted borders, active states and
+/// highlights, keeping text high-contrast and readable.
 pub const DORA: Theme = Theme {
-    base: Color32::from_rgb(14, 14, 18),
-    side: Color32::from_rgb(18, 18, 24),
-    page: Color32::from_rgb(14, 14, 18),
-    card: Color32::from_rgb(22, 22, 29),
-    card_line: Color32::from_rgb(42, 42, 54),
-    field: Color32::from_rgb(30, 30, 40),
-    field_hover: Color32::from_rgb(38, 38, 48),
-    field_down: Color32::from_rgb(22, 22, 29),
-    field_line: Color32::from_rgb(42, 42, 54),
-    field_off: Color32::from_rgb(22, 22, 29),
-    text: Color32::from_rgb(242, 243, 247),
-    sub: Color32::from_rgb(154, 156, 168),
-    dim: Color32::from_rgb(110, 112, 124),
-    white: Color32::from_rgb(242, 243, 247),
-    line: Color32::from_rgb(42, 42, 54),
-    accent: Color32::from_rgb(232, 69, 124),
-    accent_hover: Color32::from_rgb(255, 90, 146),
-    accent_down: Color32::from_rgb(210, 58, 108),
-    cyan: Color32::from_rgb(232, 69, 124),
-    cyan_hover: Color32::from_rgb(255, 90, 146),
-    off: Color32::from_rgb(40, 40, 52),
-    focus: Color32::from_rgb(232, 69, 124),
+    base: Color32::from_rgb(18, 10, 16),
+    side: Color32::from_rgb(24, 13, 21),
+    page: Color32::from_rgb(20, 11, 18),
+    card: Color32::from_rgb(33, 18, 28),
+    card_line: Color32::from_rgb(77, 41, 64),
+    field: Color32::from_rgb(44, 24, 36),
+    field_hover: Color32::from_rgb(58, 30, 46),
+    field_down: Color32::from_rgb(33, 18, 28),
+    field_line: Color32::from_rgb(89, 48, 74),
+    field_off: Color32::from_rgb(30, 16, 26),
+    text: Color32::from_rgb(248, 240, 245),
+    sub: Color32::from_rgb(196, 163, 180),
+    dim: Color32::from_rgb(142, 111, 128),
+    white: Color32::from_rgb(255, 255, 255),
+    line: Color32::from_rgb(61, 34, 48),
+    accent: Color32::from_rgb(240, 68, 140),
+    accent_hover: Color32::from_rgb(255, 102, 166),
+    accent_down: Color32::from_rgb(201, 46, 111),
+    cyan: Color32::from_rgb(245, 106, 164),
+    cyan_hover: Color32::from_rgb(255, 146, 194),
+    off: Color32::from_rgb(54, 28, 42),
+    focus: Color32::from_rgb(255, 92, 160),
     good: Color32::from_rgb(126, 216, 160),
     warn: Color32::from_rgb(245, 184, 76),
     bad: Color32::from_rgb(255, 130, 130),
-    nav_hover: Color32::from_rgb(30, 30, 40),
-    nav_sel: Color32::from_rgb(30, 30, 40),
-    nav_text: Color32::from_rgb(242, 243, 247),
-    nav_icon: Color32::from_rgb(154, 156, 168),
-    nav_hint: Color32::from_rgb(110, 112, 124),
-    banner_text: Color32::from_rgb(242, 243, 247),
-    keycap: Color32::from_rgb(42, 42, 54),
-    hero_tint: Color32::from_rgb(255, 255, 255),
+    nav_hover: Color32::from_rgb(45, 22, 36),
+    nav_sel: Color32::from_rgb(59, 29, 47),
+    nav_text: Color32::from_rgb(248, 240, 245),
+    nav_icon: Color32::from_rgb(196, 163, 180),
+    nav_hint: Color32::from_rgb(142, 111, 128),
+    banner_text: Color32::from_rgb(248, 230, 239),
+    keycap: Color32::from_rgb(94, 43, 71),
+    hero_tint: Color32::from_rgb(255, 228, 240),
 };
 
-/// Luna Bench: deep navy grounds (`#040B18`), glassy blue-black surfaces, crisp cyan-blue
-/// 1px borders and the `#0EA5E9` / `#38BDF8` accent. This is the unified launcher's default.
-pub const LUNA: Theme = Theme {
-    base: Color32::from_rgb(4, 11, 24),
-    side: Color32::from_rgb(7, 14, 28),
-    page: Color32::from_rgb(6, 13, 26),
-    card: Color32::from_rgb(11, 21, 38),
-    card_line: Color32::from_rgb(27, 53, 80),
-    field: Color32::from_rgb(14, 27, 46),
-    field_hover: Color32::from_rgb(22, 36, 54),
-    field_down: Color32::from_rgb(11, 21, 38),
-    field_line: Color32::from_rgb(30, 59, 87),
-    field_off: Color32::from_rgb(10, 19, 34),
-    text: Color32::from_rgb(232, 238, 249),
-    sub: Color32::from_rgb(135, 149, 173),
-    dim: Color32::from_rgb(95, 108, 131),
+/// Midnight: rich dark warm brown grounds with sunset-orange accents, borders and highlights.
+/// This is the launcher's default theme.
+pub const MIDNIGHT: Theme = Theme {
+    base: Color32::from_rgb(18, 10, 8),
+    side: Color32::from_rgb(26, 15, 10),
+    page: Color32::from_rgb(21, 12, 9),
+    card: Color32::from_rgb(32, 20, 15),
+    card_line: Color32::from_rgb(82, 46, 28),
+    field: Color32::from_rgb(42, 26, 18),
+    field_hover: Color32::from_rgb(56, 34, 22),
+    field_down: Color32::from_rgb(32, 20, 15),
+    field_line: Color32::from_rgb(94, 55, 32),
+    field_off: Color32::from_rgb(28, 17, 13),
+    text: Color32::from_rgb(247, 238, 230),
+    sub: Color32::from_rgb(201, 168, 149),
+    dim: Color32::from_rgb(154, 122, 102),
     white: Color32::from_rgb(255, 255, 255),
-    line: Color32::from_rgb(16, 36, 58),
-    accent: Color32::from_rgb(14, 165, 233),
-    accent_hover: Color32::from_rgb(34, 211, 238),
-    accent_down: Color32::from_rgb(2, 132, 199),
-    cyan: Color32::from_rgb(56, 189, 248),
-    cyan_hover: Color32::from_rgb(125, 211, 252),
-    off: Color32::from_rgb(27, 42, 61),
-    focus: Color32::from_rgb(56, 189, 248),
-    good: Color32::from_rgb(34, 197, 94),
-    warn: Color32::from_rgb(245, 158, 11),
-    bad: Color32::from_rgb(239, 68, 68),
-    nav_hover: Color32::from_rgb(13, 26, 44),
-    nav_sel: Color32::from_rgb(19, 37, 59),
-    nav_text: Color32::from_rgb(232, 238, 249),
-    nav_icon: Color32::from_rgb(135, 149, 173),
-    nav_hint: Color32::from_rgb(95, 108, 131),
-    banner_text: Color32::from_rgb(215, 228, 245),
-    keycap: Color32::from_rgb(34, 56, 79),
-    hero_tint: Color32::from_rgb(255, 255, 255),
+    line: Color32::from_rgb(66, 38, 26),
+    accent: Color32::from_rgb(255, 122, 26),
+    accent_hover: Color32::from_rgb(255, 154, 60),
+    accent_down: Color32::from_rgb(224, 94, 0),
+    cyan: Color32::from_rgb(255, 179, 71),
+    cyan_hover: Color32::from_rgb(255, 197, 107),
+    off: Color32::from_rgb(56, 35, 25),
+    focus: Color32::from_rgb(255, 154, 60),
+    good: Color32::from_rgb(126, 216, 160),
+    warn: Color32::from_rgb(255, 200, 87),
+    bad: Color32::from_rgb(255, 93, 93),
+    nav_hover: Color32::from_rgb(42, 24, 16),
+    nav_sel: Color32::from_rgb(51, 32, 20),
+    nav_text: Color32::from_rgb(247, 238, 230),
+    nav_icon: Color32::from_rgb(201, 168, 149),
+    nav_hint: Color32::from_rgb(154, 122, 102),
+    banner_text: Color32::from_rgb(247, 231, 216),
+    keycap: Color32::from_rgb(90, 55, 35),
+    hero_tint: Color32::from_rgb(255, 243, 232),
 };
 
 #[derive(Clone, Debug)]
@@ -167,7 +167,7 @@ pub struct ThemeEntry {
 }
 
 thread_local! {
-    static CURRENT: RefCell<Theme> = const { RefCell::new(LUNA) };
+    static CURRENT: RefCell<Theme> = const { RefCell::new(MIDNIGHT) };
 }
 
 /// The scheme this frame is drawn in.
@@ -176,24 +176,24 @@ pub fn current() -> Theme {
 }
 
 /// Makes `theme` the scheme: an id or display name from [`catalogue`]; an unknown name falls back
-/// to Luna Bench.
+/// to Midnight.
 pub fn set(theme: &str) {
     let found = catalogue()
         .iter()
         .find(|e| e.id.eq_ignore_ascii_case(theme.trim()) || e.name.eq_ignore_ascii_case(theme.trim()))
         .map(|e| e.theme)
-        .unwrap_or(LUNA);
+        .unwrap_or(MIDNIGHT);
     CURRENT.with(|c| *c.borrow_mut() = found);
 }
 
 /// The default theme id.
 pub fn default_id() -> &'static str {
-    "luna"
+    "midnight"
 }
 
 fn embedded() -> [(&'static str, &'static str); 3] {
     [
-        ("luna", include_str!("../themes/luna.json")),
+        ("midnight", include_str!("../themes/midnight.json")),
         ("dora", include_str!("../themes/dora.json")),
         ("mothercore", include_str!("../themes/mothercore.json")),
     ]
@@ -209,7 +209,7 @@ pub fn parse_theme(text: &str, fallback_id: &str) -> Option<ThemeEntry> {
     let mut theme = match id.to_ascii_lowercase().as_str() {
         "mothercore" => MOTHERCORE,
         "dora" => DORA,
-        _ => LUNA,
+        _ => MIDNIGHT,
     };
     for (key, value) in &pairs {
         if let Some(c) = parse_colour(value) {
@@ -356,7 +356,7 @@ fn json_string_pairs(text: &str) -> Vec<(String, String)> {
     pairs
 }
 
-/// Every theme found at startup: embedded Luna/Dora/Mothercore, then any `themes/*.json` beside
+/// Every theme found at startup: embedded Midnight/Dora/Mothercore, then any `themes/*.json` beside
 /// the exe, in the working directory, or in the crate folder (an entry with the same id replaces
 /// an earlier one; new ids are appended).
 pub fn catalogue() -> &'static [ThemeEntry] {
@@ -454,12 +454,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtins_parse_and_luna_is_default() {
+    fn builtins_parse_and_midnight_is_default() {
         for (id, json) in embedded() {
             let entry = parse_theme(json, id).expect("theme");
             assert_eq!(entry.id, id);
         }
-        assert_eq!(parse_theme(include_str!("../themes/luna.json"), "luna").unwrap().theme, LUNA);
+        assert_eq!(parse_theme(include_str!("../themes/midnight.json"), "midnight").unwrap().theme, MIDNIGHT);
         assert_eq!(parse_theme(include_str!("../themes/dora.json"), "dora").unwrap().theme, DORA);
         assert_eq!(parse_theme(include_str!("../themes/mothercore.json"), "mothercore").unwrap().theme, MOTHERCORE);
         assert!(catalogue().iter().any(|e| e.id == default_id()));
