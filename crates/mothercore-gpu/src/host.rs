@@ -707,6 +707,160 @@ pub(crate) fn tick() {
     COARSE_MS.fetch_max(now_ms(), Ordering::Relaxed);
 }
 
+/// Long-frame (hitch) diagnostics: the microseconds threads stood in the
+/// waits that stretch a frame, added up for each kind of wait. They are
+/// added while `MOTHERCORE_HITCH_MS` names a hitch length in milliseconds
+/// ([`threshold_us`]); with it unset, 0, or not a whole number nothing is
+/// added. The waits only report the time they measured anyway: a note never
+/// changes what a wait waits for.
+pub(crate) mod hitch {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Time in the present call.
+    #[allow(dead_code)]
+    pub(crate) const PRESENT: usize = 0;
+    /// Time preparing a frame's work.
+    #[allow(dead_code)]
+    pub(crate) const PREP: usize = 1;
+    /// Time waiting for the card to land submissions ([`super::relay_wait`]).
+    pub(crate) const GPU_WAIT: usize = 2;
+    /// Time waiting for a pipeline to be made (`crate::pipeline::make`).
+    pub(crate) const PSO_WAIT: usize = 3;
+    /// Time waiting for an earlier frame to finish.
+    #[allow(dead_code)]
+    pub(crate) const FRAME_WAIT: usize = 4;
+    /// The kinds of wait, and the length of [`hitch_snapshot`].
+    pub(crate) const SLOTS: usize = 5;
+
+    /// Microseconds noted so far, by kind.
+    static TOTALS: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
+
+    /// The hitch length in microseconds that `MOTHERCORE_HITCH_MS` (in
+    /// milliseconds) names, 0 when diagnostics are off.
+    fn threshold_of(value: Option<&str>) -> u64 {
+        value
+            .and_then(|ms| ms.trim().parse::<u64>().ok())
+            .map_or(0, |ms| ms.saturating_mul(1000))
+    }
+
+    /// The hitch length to look for in microseconds: `MOTHERCORE_HITCH_MS`
+    /// read once per run; 0 means the diagnostics are off.
+    pub(crate) fn threshold_us() -> u64 {
+        static THRESHOLD: OnceLock<u64> = OnceLock::new();
+        *THRESHOLD
+            .get_or_init(|| threshold_of(std::env::var("MOTHERCORE_HITCH_MS").ok().as_deref()))
+    }
+
+    /// Adds `us` to the total of `slot` in `totals`, when `threshold_us`
+    /// is not 0 and `us` is not 0. A slot there is none of is left out.
+    fn note_in(totals: &[AtomicU64; SLOTS], threshold_us: u64, slot: usize, us: u64) {
+        if threshold_us == 0 || us == 0 {
+            return;
+        }
+        if let Some(total) = totals.get(slot) {
+            total.fetch_add(us, Ordering::Relaxed);
+        }
+    }
+
+    /// Notes `us` microseconds a thread stood in a wait of kind `slot`.
+    pub(crate) fn note_hitch_us(slot: usize, us: u64) {
+        note_in(&TOTALS, threshold_us(), slot, us);
+    }
+
+    /// Every total in `totals`, each read on its own.
+    fn snapshot_of(totals: &[AtomicU64; SLOTS]) -> [u64; SLOTS] {
+        std::array::from_fn(|slot| totals[slot].load(Ordering::Relaxed))
+    }
+
+    /// The microseconds noted so far, by kind of wait.
+    #[allow(dead_code)]
+    pub(crate) fn hitch_snapshot() -> [u64; SLOTS] {
+        snapshot_of(&TOTALS)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn totals() -> [AtomicU64; SLOTS] {
+            [const { AtomicU64::new(0) }; SLOTS]
+        }
+
+        #[test]
+        fn hitch_threshold_reads_milliseconds_and_is_off_for_anything_else() {
+            assert_eq!(threshold_of(None), 0, "unset");
+            assert_eq!(threshold_of(Some("")), 0);
+            assert_eq!(threshold_of(Some("0")), 0);
+            assert_eq!(threshold_of(Some("garbage")), 0);
+            assert_eq!(threshold_of(Some("-5")), 0);
+            assert_eq!(threshold_of(Some("16.5")), 0);
+            assert_eq!(threshold_of(Some("16")), 16_000);
+            assert_eq!(
+                threshold_of(Some(" 33 ")),
+                33_000,
+                "cmd keeps the space before &&"
+            );
+            assert_eq!(threshold_of(Some("1")), 1_000);
+            assert_eq!(
+                threshold_of(Some("18446744073709551615")),
+                u64::MAX,
+                "no wrap"
+            );
+        }
+
+        #[test]
+        fn hitch_note_adds_nothing_while_the_threshold_is_zero() {
+            let totals = totals();
+            for slot in 0..SLOTS {
+                note_in(&totals, 0, slot, 1234);
+            }
+            assert_eq!(snapshot_of(&totals), [0; SLOTS]);
+        }
+
+        #[test]
+        fn hitch_note_adds_the_exact_microseconds_when_on() {
+            let totals = totals();
+            note_in(&totals, 16_000, GPU_WAIT, 250);
+            note_in(&totals, 16_000, GPU_WAIT, 1_001);
+            note_in(&totals, 1, PSO_WAIT, 7);
+            // A wait of no time, and a kind there is none of, add nothing.
+            note_in(&totals, 16_000, PSO_WAIT, 0);
+            note_in(&totals, 16_000, SLOTS, 99);
+            note_in(&totals, 16_000, usize::MAX, 99);
+            let mut want = [0; SLOTS];
+            want[GPU_WAIT] = 1_251;
+            want[PSO_WAIT] = 7;
+            assert_eq!(snapshot_of(&totals), want);
+        }
+
+        #[test]
+        fn hitch_snapshot_reflects_the_totals_of_every_slot() {
+            let totals = totals();
+            for (slot, us) in [PRESENT, PREP, GPU_WAIT, PSO_WAIT, FRAME_WAIT]
+                .into_iter()
+                .zip(1..)
+            {
+                note_in(&totals, 1, slot, us * 100);
+            }
+            assert_eq!(snapshot_of(&totals), [100, 200, 300, 400, 500]);
+            note_in(&totals, 1, FRAME_WAIT, 5);
+            assert_eq!(snapshot_of(&totals)[FRAME_WAIT], 505);
+        }
+
+        #[test]
+        fn hitch_slots_are_distinct_and_inside_the_totals() {
+            let slots = [PRESENT, PREP, GPU_WAIT, PSO_WAIT, FRAME_WAIT];
+            assert!(slots.iter().all(|&slot| slot < SLOTS));
+            let mut sorted = slots;
+            sorted.sort_unstable();
+            assert!(sorted.windows(2).all(|w| w[0] != w[1]));
+            // The process-wide totals read as many slots as the kinds.
+            assert_eq!(super::hitch_snapshot().len(), SLOTS);
+        }
+    }
+}
+
 /// This moment, for telling later how long ago it was ([`long_ago`]): the
 /// frames begun so far (high half, `crate::frame::current`) and tenths of a
 /// second since the start, by [`COARSE_MS`] (the clock itself until that is
@@ -4110,11 +4264,25 @@ fn scratch_buffer(host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8, bo
 struct Spare<T> {
     kept: Vec<(T, u64)>,
     bytes: u64,
+    /// When the pool was last taken from or given to, in milliseconds on
+    /// the clock its caller passes ([`Spare::take_at`]); 0 before any use.
+    last_used_ms: u64,
 }
+
+/// How long a pool must go unused before [`Spare::trim_idle`] lets go of
+/// anything.
+const SPARE_IDLE_MS: u64 = 10_000;
+/// The bytes the scratch chunks ([`SPARE`]) and the list-constants buffers
+/// ([`CONST_SPARE`]) keep through such an idle spell.
+const SPARE_IDLE_KEEP: u64 = 16 << 20;
 
 impl<T> Spare<T> {
     const fn new() -> Self {
-        Spare { kept: Vec::new(), bytes: 0 }
+        Spare {
+            kept: Vec::new(),
+            bytes: 0,
+            last_used_ms: 0,
+        }
     }
 
     /// A kept thing of `size` bytes, the one given last.
@@ -4149,6 +4317,82 @@ impl<T> Spare<T> {
         self.kept.push((thing, size));
         None
     }
+
+    /// [`Spare::take`], noting `now_ms` as when the pool was last used.
+    fn take_at(&mut self, size: u64, now_ms: u64) -> Option<T> {
+        self.last_used_ms = now_ms;
+        self.take(size)
+    }
+
+    /// [`Spare::take_at_least`], noting `now_ms` as when the pool was last
+    /// used.
+    fn take_at_least_at(&mut self, size: u64, now_ms: u64) -> Option<(T, u64)> {
+        self.last_used_ms = now_ms;
+        self.take_at_least(size)
+    }
+
+    /// [`Spare::give`], noting `now_ms` as when the pool was last used.
+    fn give_at(&mut self, thing: T, size: u64, most: u64, now_ms: u64) -> Option<T> {
+        self.last_used_ms = now_ms;
+        self.give(thing, size, most)
+    }
+
+    /// What a pool unused for more than [`SPARE_IDLE_MS`] (at `now_ms`, on
+    /// the clock of its last use) lets go of: the things kept longest, until
+    /// no more than `keep` bytes are kept. Nothing while the pool was used
+    /// lately or holds `keep` bytes or fewer.
+    fn trim_idle(&mut self, now_ms: u64, keep: u64) -> Vec<T> {
+        if now_ms.saturating_sub(self.last_used_ms) <= SPARE_IDLE_MS || self.bytes <= keep {
+            return Vec::new();
+        }
+        let mut left = self.bytes;
+        let mut oldest = 0;
+        for (_, size) in &self.kept {
+            if left <= keep {
+                break;
+            }
+            left -= *size;
+            oldest += 1;
+        }
+        self.bytes = left;
+        self.kept.drain(..oldest).map(|(thing, _)| thing).collect()
+    }
+}
+
+/// `MOTHERCORE_SPARE_IDLE_TRIM`: whether idle pools let go of what they keep
+/// ([`Spare::trim_idle`]). On unless it says `0`. Read once per run.
+fn spare_idle_trim_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        idle_trim_value_on(std::env::var("MOTHERCORE_SPARE_IDLE_TRIM").ok().as_deref())
+    })
+}
+
+/// The value of `MOTHERCORE_SPARE_IDLE_TRIM` as a switch: off for `0` (or
+/// `off`, `false`, `no`, as the other switches read them; cmd keeps the
+/// space before an `&&`), on for anything else, and unset.
+fn idle_trim_value_on(value: Option<&str>) -> bool {
+    let off = |word: &str| {
+        ["0", "off", "false", "no"]
+            .iter()
+            .any(|w| word.eq_ignore_ascii_case(w))
+    };
+    !value.is_some_and(|value| off(value.trim()))
+}
+
+/// [`Spare::trim_idle`] of `spare`, unless the switch is off
+/// ([`spare_idle_trim_on`]).
+fn trim_spare<T>(spare: &mut Spare<T>, now_ms: u64, keep: u64) -> Vec<T> {
+    trim_spare_if(spare_idle_trim_on(), spare, now_ms, keep)
+}
+
+/// [`trim_spare`] with the switch given: off lets go of nothing.
+fn trim_spare_if<T>(on: bool, spare: &mut Spare<T>, now_ms: u64, keep: u64) -> Vec<T> {
+    if on {
+        spare.trim_idle(now_ms, keep)
+    } else {
+        Vec::new()
+    }
 }
 
 /// Scratch chunks no list holds.
@@ -4174,11 +4418,30 @@ static INDIRECT_SPARE: Mutex<Spare<ID3D12Resource>> = Mutex::new(Spare::new());
 /// Puts `buffer` (`size` bytes) back among `spare`'s kept buffers, freed
 /// outside the lock past `most`.
 fn give_spare(spare: &Mutex<Spare<ID3D12Resource>>, buffer: ID3D12Resource, size: u64, most: u64) {
+    let now = now_ms();
     let freed = {
         let mut spare = spare.lock().unwrap_or_else(|e| e.into_inner());
-        spare.give(buffer, size, most)
+        spare.give_at(buffer, size, most, now)
     };
     drop(freed);
+}
+
+/// A kept buffer of `size` bytes from `spare`, if it has one. A pool left
+/// alone for a while first lets go of what it kept past `keep` bytes
+/// ([`trim_spare`]), freed outside the lock.
+fn take_spare(
+    spare: &Mutex<Spare<ID3D12Resource>>,
+    size: u64,
+    keep: u64,
+) -> Option<ID3D12Resource> {
+    let now = now_ms();
+    let (taken, idle) = {
+        let mut spare = spare.lock().unwrap_or_else(|e| e.into_inner());
+        let idle = trim_spare(&mut spare, now, keep);
+        (spare.take_at(size, now), idle)
+    };
+    drop(idle);
+    taken
 }
 
 #[cfg(test)]
@@ -4205,10 +4468,163 @@ mod spare_tests {
     }
 }
 
+#[cfg(test)]
+mod spare_idle_tests {
+    use super::{SPARE_IDLE_MS, Spare, idle_trim_value_on, trim_spare_if};
+
+    /// A pool of things 0, 1, 2... of the given sizes, all given at `at_ms`.
+    fn filled(sizes: &[u64], at_ms: u64) -> Spare<u32> {
+        let mut spare = Spare::new();
+        for (thing, &size) in sizes.iter().enumerate() {
+            assert!(spare.give_at(thing as u32, size, u64::MAX, at_ms).is_none());
+        }
+        spare
+    }
+
+    /// The bytes of the things kept, added up from the things.
+    fn kept_bytes(spare: &Spare<u32>) -> u64 {
+        spare.kept.iter().map(|(_, size)| size).sum()
+    }
+
+    #[test]
+    fn spare_trim_evicts_the_oldest_past_keep_once_idle() {
+        let mut spare = filled(&[100, 200, 300, 400], 1_000);
+        // Given longest ago first: 100, 200 and 300 go before 400 bytes are
+        // left, under the 600 kept.
+        let evicted = spare.trim_idle(1_000 + SPARE_IDLE_MS + 1, 600);
+        assert_eq!(evicted, vec![0, 1, 2]);
+        assert_eq!(spare.take(400), Some(3));
+        assert!(spare.kept.is_empty());
+        // It stops at the first thing that leaves `keep` bytes or fewer.
+        let mut spare = filled(&[100, 200, 300, 400], 0);
+        assert_eq!(spare.trim_idle(SPARE_IDLE_MS + 1, 900), vec![0]);
+        assert_eq!(spare.bytes, 900);
+    }
+
+    #[test]
+    fn spare_trim_evicts_by_age_after_takes_from_the_middle() {
+        let mut spare = filled(&[100, 200, 300, 400], 0);
+        assert_eq!(spare.take(200), Some(1));
+        assert_eq!(spare.trim_idle(SPARE_IDLE_MS + 1, 300), vec![0, 2, 3]);
+        assert_eq!((spare.bytes, spare.kept.len()), (0, 0));
+    }
+
+    #[test]
+    fn spare_trim_leaves_a_fresh_pool_alone() {
+        let mut spare = filled(&[100, 200, 300], 5_000);
+        assert!(spare.trim_idle(5_000, 0).is_empty(), "just used");
+        assert!(
+            spare.trim_idle(5_000 + SPARE_IDLE_MS, 0).is_empty(),
+            "10 s is not more than 10 s"
+        );
+        assert!(spare.trim_idle(100, 0).is_empty(), "a clock that went back");
+        assert_eq!((spare.bytes, spare.kept.len()), (600, 3));
+        assert_eq!(
+            spare.trim_idle(5_000 + SPARE_IDLE_MS + 1, 0),
+            vec![0, 1, 2],
+            "idle now"
+        );
+    }
+
+    #[test]
+    fn spare_trim_leaves_a_pool_at_or_below_keep_alone() {
+        let idle = SPARE_IDLE_MS + 1;
+        let mut spare = filled(&[100, 200, 300], 0);
+        assert!(spare.trim_idle(idle, 600).is_empty(), "exactly keep");
+        assert!(spare.trim_idle(idle, 601).is_empty(), "under keep");
+        assert!(spare.trim_idle(idle, u64::MAX).is_empty());
+        assert_eq!((spare.bytes, spare.kept.len()), (600, 3));
+        assert_eq!(spare.trim_idle(idle, 599), vec![0], "one byte over keep");
+        let mut empty: Spare<u32> = Spare::new();
+        assert!(empty.trim_idle(u64::MAX, 0).is_empty(), "nothing kept");
+    }
+
+    #[test]
+    fn spare_trim_keeps_the_byte_count_exact() {
+        let sizes = [64, 1_000, 4_096, 7, 262_144, 4_194_304, 31];
+        let mut spare = filled(&sizes, 0);
+        let all: u64 = sizes.iter().sum();
+        assert_eq!((spare.bytes, kept_bytes(&spare)), (all, all));
+        let evicted = spare.trim_idle(SPARE_IDLE_MS + 1, 270_000);
+        let evicted_bytes: u64 = evicted.iter().map(|&thing| sizes[thing as usize]).sum();
+        assert_eq!(evicted, vec![0, 1, 2, 3, 4, 5], "the oldest ones, in order");
+        assert_eq!(spare.bytes, all - evicted_bytes);
+        assert_eq!(spare.bytes, kept_bytes(&spare));
+        assert_eq!(spare.bytes, 31);
+        // What is left is still found, and counted out as it goes.
+        assert_eq!(spare.take(31), Some(6));
+        assert_eq!(spare.bytes, 0);
+        // The pool takes things again after a trim.
+        assert!(spare.give_at(9, 50, 100, SPARE_IDLE_MS + 5).is_none());
+        assert_eq!(spare.bytes, 50);
+    }
+
+    #[test]
+    fn spare_use_restarts_the_idle_spell() {
+        // Each way of using the pool notes the time of it.
+        let mut spare = filled(&[100, 200, 300], 0);
+        assert_eq!(spare.take_at(200, 9_000), Some(1));
+        assert!(spare.trim_idle(9_000 + SPARE_IDLE_MS, 0).is_empty());
+        assert_eq!(spare.take_at_least_at(100, 12_000), Some((0, 100)));
+        assert!(spare.trim_idle(12_000 + SPARE_IDLE_MS, 0).is_empty());
+        assert!(spare.give_at(7, 50, 1_000, 20_000).is_none());
+        assert!(spare.trim_idle(20_000 + SPARE_IDLE_MS, 0).is_empty());
+        assert_eq!(spare.trim_idle(20_000 + SPARE_IDLE_MS + 1, 0), vec![2, 7]);
+        // The pool as given and taken from behaves as it did.
+        let mut spare = filled(&[10, 20], 0);
+        assert_eq!(spare.take_at(30, 1), None, "no such size");
+        assert_eq!(
+            spare.give_at(5, 5, 30, 2),
+            Some(5),
+            "past the most comes back"
+        );
+        assert_eq!(spare.bytes, 30);
+    }
+
+    #[test]
+    fn spare_kill_switch_off_evicts_nothing() {
+        let idle = SPARE_IDLE_MS + 1;
+        let mut spare = filled(&[100, 200, 300], 0);
+        assert!(trim_spare_if(false, &mut spare, idle, 0).is_empty());
+        assert_eq!((spare.bytes, spare.kept.len()), (600, 3));
+        assert_eq!(trim_spare_if(true, &mut spare, idle, 0), vec![0, 1, 2]);
+        assert_eq!((spare.bytes, spare.kept.len()), (0, 0));
+    }
+
+    #[test]
+    fn spare_kill_switch_reads_zero_as_off() {
+        for off in ["0", " 0 ", "0 ", "off", "OFF", "false", "No"] {
+            assert!(!idle_trim_value_on(Some(off)), "{off:?}");
+        }
+        for on in ["1", "on", "true", "yes", "", " ", "10", "garbage"] {
+            assert!(idle_trim_value_on(Some(on)), "{on:?}");
+        }
+        assert!(idle_trim_value_on(None), "unset");
+    }
+}
+
 /// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
-    if let Some(chunk) = SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(size)
-    {
+    let now = now_ms();
+    let (kept, idle, idle_bytes) = {
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        // A pool left alone for a while first lets go of what it kept past
+        // [`SPARE_IDLE_KEEP`]: those chunks are no longer alive.
+        let before = spare.bytes;
+        let idle = trim_spare(&mut spare, now, SPARE_IDLE_KEEP);
+        let idle_bytes = before - spare.bytes;
+        (spare.take_at(size, now), idle, idle_bytes)
+    };
+    if !idle.is_empty() {
+        let n = idle.len() as u64;
+        ALIVE[1].fetch_sub(n, Ordering::Relaxed);
+        ALIVE[2].fetch_sub(idle_bytes, Ordering::Relaxed);
+        ALIVE[3].fetch_sub(n, Ordering::Relaxed);
+        ALIVE[4].fetch_sub(idle_bytes, Ordering::Relaxed);
+        // Freed outside the lock.
+        drop(idle);
+    }
+    if let Some(chunk) = kept {
         ALIVE[3].fetch_sub(1, Ordering::Relaxed);
         ALIVE[4].fetch_sub(size, Ordering::Relaxed);
         ALIVE[5].fetch_add(1, Ordering::Relaxed);
@@ -4236,10 +4652,11 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
         return;
     }
     let mut freed = Vec::new();
+    let now = now_ms();
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
-            match spare.give(chunk, size, SPARE_MOST) {
+            match spare.give_at(chunk, size, SPARE_MOST, now) {
                 None => {
                     ALIVE[3].fetch_add(1, Ordering::Relaxed);
                     ALIVE[4].fetch_add(size, Ordering::Relaxed);
@@ -7151,6 +7568,7 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     stood(waiting);
     working(was_working);
     let us = waiting.elapsed().as_micros() as u64;
+    hitch::note_hitch_us(hitch::GPU_WAIT, us);
     LATE_STATS[12].fetch_add(us, Ordering::Relaxed);
     LATE_WAITED[why.min(10)].fetch_add(us, Ordering::Relaxed);
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
@@ -12801,7 +13219,7 @@ impl HostList {
         let room = len.next_multiple_of(256);
         let mut c = self.card_constants.lock().unwrap_or_else(|e| e.into_inner());
         if c.is_none() {
-            let buffer = match CONST_SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(CARD_CONSTANTS_SIZE) {
+            let buffer = match take_spare(&CONST_SPARE, CARD_CONSTANTS_SIZE, SPARE_IDLE_KEEP) {
                 Some(buffer) => buffer,
                 None => {
                     let buffer = host.uav_buffer(Pool::Bind, CARD_CONSTANTS_SIZE)?;
@@ -13306,7 +13724,11 @@ impl HostList {
         // A buffer another list finished with, big enough for this one:
         // sparing the allocation, which the first clamp of a recording
         // would otherwise pay again.
-        let pooled = INDIRECT_SPARE.lock().unwrap_or_else(|e| e.into_inner()).take_at_least(needed);
+        let now = now_ms();
+        let pooled = INDIRECT_SPARE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_at_least_at(needed, now);
         let (buffer, alloc) = match pooled {
             Some((buffer, cap)) => (buffer, cap),
             None => {

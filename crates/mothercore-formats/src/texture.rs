@@ -30,7 +30,9 @@
 //! Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
 //! EXPRESS OR IMPLIED.
 
-use std::sync::LazyLock;
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, OnceLock};
 
 /// A swizzle mode, by its hardware number (addrlib's `ADDR_SW_*` order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -800,7 +802,9 @@ impl Layout {
         row_pitch: usize,
         depth_pitch: usize,
     ) -> Result<(), Error> {
-        self.walk::<true>(tiled, linear, mip, slice, row_pitch, depth_pitch)
+        let parallel = Some(detile_parallel());
+        self.walk::<true>(tiled, linear, mip, slice, row_pitch, depth_pitch, parallel)
+            .map(|_| ())
     }
 
     /// The reverse of [`Layout::detile`]: linear rows into tiled memory.
@@ -813,10 +817,15 @@ impl Layout {
         row_pitch: usize,
         depth_pitch: usize,
     ) -> Result<(), Error> {
-        self.walk::<false>(linear, tiled, mip, slice, row_pitch, depth_pitch)
+        self.walk::<false>(linear, tiled, mip, slice, row_pitch, depth_pitch, None)
+            .map(|_| ())
     }
 
     /// Copies contiguous runs in one direction between the two layouts.
+    /// With `parallel` a big detile of whole macro-tiles runs in bands on
+    /// helper threads as well ([`Parallel`]); every byte is still written by
+    /// the same copy as on one thread. Returns the bands it ran in: 1 for
+    /// the calling thread alone.
     #[allow(clippy::too_many_arguments)]
     fn walk<const DETILE: bool>(
         &self,
@@ -826,7 +835,8 @@ impl Layout {
         slice: u32,
         row_pitch: usize,
         depth_pitch: usize,
-    ) -> Result<(), Error> {
+        parallel: Option<Parallel<'_>>,
+    ) -> Result<usize, Error> {
         let m = self.mips.get(mip as usize).ok_or(Error::Invalid)?;
         let depth = m.depth;
         let first = if self.desc.dimension == Dimension::Tex3d {
@@ -874,7 +884,7 @@ impl Layout {
                     copy_run::<DETILE>(src, dst, tiled_row, linear_row, bytes);
                 }
             }
-            return Ok(());
+            return Ok(1);
         }
 
         let table = self.table.ok_or(Error::Unsupported)?.0;
@@ -942,7 +952,7 @@ impl Layout {
                     }
                 }
             });
-            return Ok(());
+            return Ok(1);
         }
 
         // Process one macro-tile at a time so each block stays hot in L1/L2
@@ -950,41 +960,318 @@ impl Layout {
         // a 64-byte cache line are copied together in a single pass.
         let bw = self.block[0] as usize;
         let bh = self.block[1] as usize;
-        let blocks_per_row = (m.pitch >> self.block_log2[0]) as usize;
-        let tile_rows = (m.height as usize).div_ceil(bh);
-        let tile_cols = (m.width as usize).div_ceil(bw);
+        let tiles = Tiles {
+            layout: self,
+            table,
+            mip: m,
+            first,
+            bw,
+            bh,
+            block_log2,
+            block_bytes,
+            blocks_per_row: (m.pitch >> self.block_log2[0]) as usize,
+            tile_rows: (m.height as usize).div_ceil(bh),
+            tile_cols: (m.width as usize).div_ceil(bw),
+            elem_bytes: n,
+            row_pitch,
+            depth_pitch,
+        };
+        Ok(tiles.copy::<DETILE>(src, dst, parallel))
+    }
+}
 
-        for z in 0..depth {
-            let (s, inner) = self.split(first + z);
-            let base = (u64::from(s) * self.slice_size + m.offset) as usize;
-            let z_off = table.axes[2][inner as usize] as usize;
-            let linear_z = z as usize * depth_pitch;
+/// The most helper threads the detiles of the whole process use at once.
+const DETILE_HELPERS_MOST: usize = 3;
 
-            for by in 0..tile_rows {
-                let y0 = by * bh;
-                let tile_h = (m.height as usize - y0).min(bh);
-                let tile_row_base = base + ((by * blocks_per_row) << block_log2);
+/// Helper threads in use against a most, shared by every thread that
+/// detiles ([`detile_parallel`]): a burst of big textures from several
+/// threads does not start a crowd of helpers.
+struct HelperBudget {
+    in_use: AtomicUsize,
+    most: usize,
+}
 
-                for bx in 0..tile_cols {
-                    let x0 = bx * bw;
-                    let tile_w = (m.width as usize - x0).min(bw);
-                    let block_start = tile_row_base + (bx << block_log2);
-                    let lin_base = linear_z + y0 * row_pitch + x0 * n;
+impl HelperBudget {
+    const fn new(most: usize) -> Self {
+        HelperBudget {
+            in_use: AtomicUsize::new(0),
+            most,
+        }
+    }
+
+    /// Up to `want` helpers: fewer when the others are in use, `None` when
+    /// none are free. They go back to the budget when the lease drops.
+    fn lease(&self, want: usize) -> Option<HelperLease<'_>> {
+        let mut seen = self.in_use.load(Ordering::Relaxed);
+        loop {
+            let count = want.min(self.most.saturating_sub(seen));
+            if count == 0 {
+                return None;
+            }
+            match self.in_use.compare_exchange_weak(
+                seen,
+                seen + count,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return Some(HelperLease {
+                        budget: self,
+                        count,
+                    });
+                }
+                Err(now) => seen = now,
+            }
+        }
+    }
+}
+
+/// Helpers taken from a [`HelperBudget`], given back on drop.
+struct HelperLease<'a> {
+    budget: &'a HelperBudget,
+    count: usize,
+}
+
+impl Drop for HelperLease<'_> {
+    fn drop(&mut self) {
+        self.budget.in_use.fetch_sub(self.count, Ordering::Release);
+    }
+}
+
+/// When a detile may call on helper threads. A detile too small for it, or
+/// finding no helper free, runs on the calling thread alone.
+#[derive(Clone, Copy)]
+struct Parallel<'a> {
+    /// Fewest units ([`Tiles`]) and linear bytes written a detile needs.
+    min_units: usize,
+    min_bytes: usize,
+    /// Linear bytes a helper must have to pay for its thread.
+    bytes_per_helper: usize,
+    /// Threads the host runs at once: the caller is one of them.
+    cpus: usize,
+    budget: &'a HelperBudget,
+}
+
+impl Parallel<'_> {
+    /// The helpers a detile of `units` units writing `bytes` bytes asks for:
+    /// none while it is small, else as many as there are free threads beside
+    /// the caller, up to the most, a helper per `bytes_per_helper` bytes and
+    /// one fewer than the units (every band takes a whole unit).
+    fn helpers_wanted(&self, units: usize, bytes: usize) -> usize {
+        if units < self.min_units || bytes < self.min_bytes {
+            return 0;
+        }
+        self.cpus
+            .saturating_sub(1)
+            .min(DETILE_HELPERS_MOST)
+            .min(bytes / self.bytes_per_helper.max(1))
+            .min(units.saturating_sub(1))
+    }
+}
+
+/// What [`Layout::detile`] works with: a detile of at least 8 units and
+/// 16 MiB, and a helper free in the process-wide budget, splits into bands
+/// (a helper per 2 MiB, 3 at most, beside the caller).
+fn detile_parallel() -> Parallel<'static> {
+    static HELPERS: HelperBudget = HelperBudget::new(DETILE_HELPERS_MOST);
+    static CPUS: OnceLock<usize> = OnceLock::new();
+    Parallel {
+        min_units: 8,
+        min_bytes: 16 << 20,
+        bytes_per_helper: 2 << 20,
+        cpus: *CPUS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from)),
+        budget: &HELPERS,
+    }
+}
+
+/// Where band `i` of `count` begins when `units` units are split into runs
+/// as even as can be: the first `units % count` bands take one more.
+fn band_start(units: usize, count: usize, i: usize) -> usize {
+    units / count * i + (units % count).min(i)
+}
+
+/// A run of units and the stretch of linear memory only they write.
+struct Band<'d> {
+    units: Range<usize>,
+    /// Where `dst` begins in the whole of linear memory.
+    origin: usize,
+    dst: &'d mut [u8],
+    /// Set once its units are copied.
+    done: bool,
+}
+
+/// The macro-tiles of one mip and how its linear rows lie ([`Layout::walk`]).
+///
+/// Copies go by units: one row of macro-tiles of one depth slice, numbered
+/// slice by slice, then row by row. A unit's linear bytes (its rows) lie
+/// after those of the unit before it, so a run of units owns one stretch of
+/// linear memory and may be copied beside the other runs. Each unit copies
+/// its blocks one by one, as a single thread always did.
+struct Tiles<'a> {
+    layout: &'a Layout,
+    table: &'a SwizzleTable,
+    mip: &'a Mip,
+    /// The array slice of the mip's first depth slice.
+    first: u32,
+    /// A macro-tile's size in elements.
+    bw: usize,
+    bh: usize,
+    /// A block's bytes, and their log2.
+    block_bytes: usize,
+    block_log2: u32,
+    /// Blocks in a row of the mip's pitch; macro-tile rows and columns.
+    blocks_per_row: usize,
+    tile_rows: usize,
+    tile_cols: usize,
+    elem_bytes: usize,
+    row_pitch: usize,
+    depth_pitch: usize,
+}
+
+impl Tiles<'_> {
+    fn units(&self) -> usize {
+        self.mip.depth as usize * self.tile_rows
+    }
+
+    /// The depth slice and the macro-tile row of `unit`.
+    fn unit_at(&self, unit: usize) -> (usize, usize) {
+        (unit / self.tile_rows, unit % self.tile_rows)
+    }
+
+    /// The first byte of linear memory `unit` writes.
+    fn linear_start(&self, unit: usize) -> usize {
+        let (z, by) = self.unit_at(unit);
+        z * self.depth_pitch + by * self.bh * self.row_pitch
+    }
+
+    /// One past the last byte of linear memory `unit` writes: the end of its
+    /// last row of elements, without the padding up to the next row.
+    fn linear_end(&self, unit: usize) -> usize {
+        let (z, by) = self.unit_at(unit);
+        let last_row = ((by + 1) * self.bh).min(self.mip.height as usize) - 1;
+        z * self.depth_pitch + last_row * self.row_pitch + self.mip.width as usize * self.elem_bytes
+    }
+
+    /// Copies `units`. `dst` is the linear memory (a detile's output) from
+    /// byte `origin` on: the whole of it, from 0, for a copy on one thread.
+    /// A tile (`DETILE` false) writes tiled memory, which units do not
+    /// split: it takes the units whole, with `origin` 0.
+    fn copy_units<const DETILE: bool>(
+        &self,
+        src: &[u8],
+        dst: &mut [u8],
+        origin: usize,
+        units: Range<usize>,
+    ) {
+        debug_assert!(DETILE || origin == 0);
+        if units.is_empty() {
+            return;
+        }
+        let (layout, m) = (self.layout, self.mip);
+        let first_z = units.start / self.tile_rows;
+        let last_z = (units.end - 1) / self.tile_rows;
+
+        for z in first_z..=last_z {
+            let (s, inner) = layout.split(self.first + z as u32);
+            let base = (u64::from(s) * layout.slice_size + m.offset) as usize;
+            let z_off = self.table.axes[2][inner as usize] as usize;
+            let linear_z = z * self.depth_pitch;
+            // The macro-tile rows of this slice that are among `units`.
+            let before = z * self.tile_rows;
+            let rows = units.start.saturating_sub(before)..(units.end - before).min(self.tile_rows);
+
+            for by in rows {
+                let y0 = by * self.bh;
+                let tile_h = (m.height as usize - y0).min(self.bh);
+                let tile_row_base = base + ((by * self.blocks_per_row) << self.block_log2);
+
+                for bx in 0..self.tile_cols {
+                    let x0 = bx * self.bw;
+                    let tile_w = (m.width as usize - x0).min(self.bw);
+                    let block_start = tile_row_base + (bx << self.block_log2);
+                    let lin_base = linear_z + y0 * self.row_pitch + x0 * self.elem_bytes - origin;
 
                     let block = BlockCopy {
                         block_start,
-                        block_bytes,
+                        block_bytes: self.block_bytes,
                         lin_base,
-                        row_pitch,
-                        elem_bytes: n,
+                        row_pitch: self.row_pitch,
+                        elem_bytes: self.elem_bytes,
                         z_off,
-                        table,
+                        table: self.table,
                     };
-                    copy_block::<DETILE>(src, dst, &block, tile_w, tile_h, block_log2);
+                    copy_block::<DETILE>(src, dst, &block, tile_w, tile_h, self.block_log2);
                 }
             }
         }
-        Ok(())
+    }
+
+    /// Copies every unit. A detile `parallel` allows splits the units into
+    /// contiguous bands, one for the caller and one for each helper thread
+    /// it leases from the budget, each band over its own stretch of `dst`.
+    /// Returns the bands.
+    fn copy<const DETILE: bool>(
+        &self,
+        src: &[u8],
+        dst: &mut [u8],
+        parallel: Option<Parallel<'_>>,
+    ) -> usize {
+        let units = self.units();
+        let lease = parallel.filter(|_| DETILE).and_then(|p| {
+            let m = self.mip;
+            let bytes = m.depth as usize * m.height as usize * m.width as usize * self.elem_bytes;
+            match p.helpers_wanted(units, bytes) {
+                0 => None,
+                wanted => p.budget.lease(wanted),
+            }
+        });
+        let Some(lease) = lease else {
+            self.copy_units::<DETILE>(src, dst, 0, 0..units);
+            return 1;
+        };
+
+        // Each band's bytes are cut out of `dst` in turn, so the bands hold
+        // no byte in common.
+        let count = lease.count + 1;
+        let mut bands = Vec::with_capacity(count);
+        let mut rest = dst;
+        let mut rest_at = 0;
+        for i in 0..count {
+            let run = band_start(units, count, i)..band_start(units, count, i + 1);
+            let (start, end) = (self.linear_start(run.start), self.linear_end(run.end - 1));
+            let (_, from) = std::mem::take(&mut rest).split_at_mut(start - rest_at);
+            let (own, after) = from.split_at_mut(end - start);
+            (rest, rest_at) = (after, end);
+            bands.push(Band {
+                units: run,
+                origin: start,
+                dst: own,
+                done: false,
+            });
+        }
+
+        std::thread::scope(|scope| {
+            if let Some((own, others)) = bands.split_first_mut() {
+                for band in others {
+                    // A thread that cannot start leaves its band undone.
+                    let _ = std::thread::Builder::new()
+                        .name("detile".into())
+                        .spawn_scoped(scope, move || self.copy_band::<DETILE>(src, band));
+                }
+                self.copy_band::<DETILE>(src, own);
+            }
+        });
+        for band in bands.iter_mut().filter(|band| !band.done) {
+            self.copy_band::<DETILE>(src, band);
+        }
+        drop(lease);
+        count
+    }
+
+    /// Copies the units of `band`.
+    fn copy_band<const DETILE: bool>(&self, src: &[u8], band: &mut Band<'_>) {
+        self.copy_units::<DETILE>(src, band.dst, band.origin, band.units.clone());
+        band.done = true;
     }
 }
 
@@ -2332,5 +2619,337 @@ mod tests {
             checked > 100,
             "only {checked} random descriptions were valid"
         );
+    }
+
+    /// Detiles mip `mip` of `d` on the calling thread alone and with
+    /// `parallel`, from the same tiled bytes into buffers just big enough
+    /// for the rows (row padding and a gap between depth slices included,
+    /// filled alike before): the two results must be the same, byte for
+    /// byte. Returns the bands of the second.
+    fn detile_both_ways(d: Desc, mip: u32, parallel: Parallel<'_>) -> usize {
+        let layout = Layout::new(&d).expect("valid layout");
+        let m = layout.mips[mip as usize];
+        let mut tiled = vec![0u8; layout.size as usize];
+        fill_pattern(&mut tiled, 0x7a57_ba2d ^ u64::from(mip));
+        let bytes = m.width as usize * d.element_bytes as usize;
+        let row_pitch = bytes + 16;
+        let depth_pitch = row_pitch * m.height as usize + 32;
+        let need =
+            (m.depth as usize - 1) * depth_pitch + (m.height as usize - 1) * row_pitch + bytes;
+        let mut one = vec![0xAAu8; need];
+        let mut banded = one.clone();
+        let single = layout
+            .walk::<true>(&tiled, &mut one, mip, 0, row_pitch, depth_pitch, None)
+            .unwrap();
+        assert_eq!(single, 1, "no helpers asked for: one band");
+        let bands = layout
+            .walk::<true>(
+                &tiled,
+                &mut banded,
+                mip,
+                0,
+                row_pitch,
+                depth_pitch,
+                Some(parallel),
+            )
+            .unwrap();
+        assert_same_bytes(&banded, &one, &format!("{d:?} mip {mip} in {bands} bands"));
+        bands
+    }
+
+    /// The real limits of a detile, with a budget of the test's own (the
+    /// process-wide one is shared by every test running at once) and 4
+    /// threads to run on.
+    fn real_limits(budget: &HelperBudget) -> Parallel<'_> {
+        Parallel {
+            cpus: 4,
+            budget,
+            ..detile_parallel()
+        }
+    }
+
+    /// Limits that let a detile of a few units and bytes split into bands.
+    fn forced_limits(budget: &HelperBudget) -> Parallel<'_> {
+        Parallel {
+            min_units: 2,
+            min_bytes: 0,
+            bytes_per_helper: 1,
+            cpus: 8,
+            budget,
+        }
+    }
+
+    #[test]
+    fn parallel_detile_matches_one_thread_for_a_large_2d_mip() {
+        // 2048 x 2048 elements of 4 bytes: the 16 MiB a detile needs to call
+        // on helpers, in 16 rows of 128 x 128 macro-tiles.
+        let d = desc(
+            Dimension::Tex2d,
+            [2048, 2048, 1],
+            1,
+            4,
+            1,
+            Swizzle::SW_64KB_S,
+        );
+        let budget = HelperBudget::new(DETILE_HELPERS_MOST);
+        let bands = detile_both_ways(d, 0, real_limits(&budget));
+        assert_eq!(bands, 4, "the caller and 3 helpers");
+        assert_eq!(
+            budget.in_use.load(Ordering::Relaxed),
+            0,
+            "helpers given back"
+        );
+    }
+
+    #[test]
+    fn parallel_detile_matches_one_thread_for_a_deep_3d_mip() {
+        // 256 x 256 x 64 elements of 4 bytes (16 MiB) in blocks of 32 x 32 x
+        // 16: 8 macro-tile rows in each of 64 depth slices, 512 units, in
+        // bands that start and end inside depth slices.
+        let d = desc(
+            Dimension::Tex3d,
+            [256, 256, 64],
+            1,
+            4,
+            1,
+            Swizzle::SW_64KB_S,
+        );
+        let budget = HelperBudget::new(DETILE_HELPERS_MOST);
+        let bands = detile_both_ways(d, 0, real_limits(&budget));
+        assert_eq!(bands, 4, "the caller and 3 helpers");
+        assert_eq!(
+            budget.in_use.load(Ordering::Relaxed),
+            0,
+            "helpers given back"
+        );
+    }
+
+    #[test]
+    fn forced_bands_match_one_thread_across_swizzles_and_shapes() {
+        let budget = HelperBudget::new(DETILE_HELPERS_MOST);
+        let forced = forced_limits(&budget);
+        let mut banded = 0;
+        for swizzle in [1, 2, 5, 6, 9, 10].map(Swizzle) {
+            for element_bytes in [1, 2, 4, 8, 16] {
+                let block = if element_bytes >= 8 { 4 } else { 1 };
+                for [w, h] in [[100, 70], [257, 129], [33, 515]] {
+                    for mips in [1, 3] {
+                        let d = desc(
+                            Dimension::Tex2d,
+                            [w * block, h * block, 1],
+                            mips,
+                            element_bytes,
+                            block,
+                            swizzle,
+                        );
+                        for mip in 0..mips {
+                            banded += usize::from(detile_both_ways(d, mip, forced) > 1);
+                        }
+                    }
+                }
+            }
+        }
+        // Thick 3D blocks (the S modes), with depths that end inside a block.
+        for swizzle in [5, 9].map(Swizzle) {
+            for element_bytes in [1, 4, 16] {
+                for shape in [[33, 17, 9], [20, 70, 40], [64, 32, 33]] {
+                    for mips in [1, 2] {
+                        let d = desc(Dimension::Tex3d, shape, mips, element_bytes, 1, swizzle);
+                        for mip in 0..mips {
+                            banded += usize::from(detile_both_ways(d, mip, forced) > 1);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(banded > 200, "only {banded} detiles ran in bands");
+        assert_eq!(
+            budget.in_use.load(Ordering::Relaxed),
+            0,
+            "helpers given back"
+        );
+    }
+
+    #[test]
+    fn small_detile_stays_on_the_calling_thread() {
+        let budget = HelperBudget::new(DETILE_HELPERS_MOST);
+        let parallel = real_limits(&budget);
+        // 4 MiB: under the 16 MiB.
+        let d = desc(
+            Dimension::Tex2d,
+            [1024, 1024, 1],
+            1,
+            4,
+            1,
+            Swizzle::SW_64KB_S,
+        );
+        assert_eq!(detile_both_ways(d, 0, parallel), 1);
+        // 16 MiB in 4 macro-tile rows: under the 8 units.
+        let d = desc(
+            Dimension::Tex2d,
+            [8192, 512, 1],
+            1,
+            4,
+            1,
+            Swizzle::SW_64KB_S,
+        );
+        assert_eq!(detile_both_ways(d, 0, parallel), 1);
+        // 16 MiB in 8 rows: the least that is big enough.
+        let d = desc(
+            Dimension::Tex2d,
+            [4096, 1024, 1],
+            1,
+            4,
+            1,
+            Swizzle::SW_64KB_S,
+        );
+        assert_eq!(detile_both_ways(d, 0, parallel), 4);
+        // Nothing free in the budget: the detile runs alone and is the same.
+        let spent = HelperBudget::new(0);
+        assert_eq!(detile_both_ways(d, 0, real_limits(&spent)), 1);
+        assert_eq!(
+            budget.in_use.load(Ordering::Relaxed),
+            0,
+            "helpers given back"
+        );
+    }
+
+    #[test]
+    fn tile_never_takes_helpers() {
+        let budget = HelperBudget::new(DETILE_HELPERS_MOST);
+        let d = desc(
+            Dimension::Tex2d,
+            [2048, 2048, 1],
+            1,
+            4,
+            1,
+            Swizzle::SW_64KB_S,
+        );
+        let layout = Layout::new(&d).unwrap();
+        let (row_pitch, depth_pitch) = (2048 * 4, 2048 * 4 * 2048);
+        let mut linear = vec![0u8; depth_pitch];
+        fill_pattern(&mut linear, 0x71e5);
+        let mut tiled = vec![0u8; layout.size as usize];
+        let bands = layout
+            .walk::<false>(
+                &linear,
+                &mut tiled,
+                0,
+                0,
+                row_pitch,
+                depth_pitch,
+                Some(real_limits(&budget)),
+            )
+            .unwrap();
+        assert_eq!(bands, 1, "tiled memory is not split by rows");
+        let mut back = vec![0u8; depth_pitch];
+        layout
+            .detile(&tiled, 0, 0, &mut back, row_pitch, depth_pitch)
+            .unwrap();
+        assert_same_bytes(&back, &linear, "tile then detile");
+    }
+
+    #[test]
+    fn helpers_wanted_follows_size_threads_and_units() {
+        const MIB: usize = 1 << 20;
+        let budget = HelperBudget::new(DETILE_HELPERS_MOST);
+        let on = |cpus| Parallel {
+            cpus,
+            ..real_limits(&budget)
+        };
+        assert_eq!(on(8).helpers_wanted(16, 16 * MIB), 3, "three at most");
+        assert_eq!(
+            on(2).helpers_wanted(16, 16 * MIB),
+            1,
+            "one thread beside the caller"
+        );
+        assert_eq!(on(1).helpers_wanted(16, 16 * MIB), 0, "no thread to spare");
+        assert_eq!(on(8).helpers_wanted(7, 64 * MIB), 0, "under 8 units");
+        assert_eq!(on(8).helpers_wanted(8, 16 * MIB - 1), 0, "under 16 MiB");
+        assert_eq!(on(8).helpers_wanted(8, 16 * MIB), 3);
+        let few = forced_limits(&budget);
+        assert_eq!(
+            few.helpers_wanted(2, 100),
+            1,
+            "a band for each unit at most"
+        );
+        assert_eq!(few.helpers_wanted(3, 100), 2);
+        assert_eq!(few.helpers_wanted(40, 100), 3);
+        let thin = Parallel {
+            bytes_per_helper: 40,
+            ..few
+        };
+        assert_eq!(
+            thin.helpers_wanted(40, 100),
+            2,
+            "2 MiB a helper, here 40 bytes"
+        );
+        assert_eq!(thin.helpers_wanted(40, 39), 0);
+    }
+
+    #[test]
+    fn band_start_splits_units_into_even_contiguous_runs() {
+        for units in 2..60 {
+            for count in 2..=4.min(units) {
+                let edges: Vec<usize> = (0..=count).map(|i| band_start(units, count, i)).collect();
+                assert_eq!(
+                    (edges[0], edges[count]),
+                    (0, units),
+                    "{units} units, {count} bands"
+                );
+                let sizes: Vec<usize> = edges.windows(2).map(|w| w[1] - w[0]).collect();
+                assert!(sizes.iter().all(|&size| size >= 1), "{sizes:?}");
+                let (least, most) = (sizes.iter().min().unwrap(), sizes.iter().max().unwrap());
+                assert!(most - least <= 1, "{sizes:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn helper_budget_never_lends_more_than_its_most() {
+        let budget = HelperBudget::new(3);
+        let in_use = || budget.in_use.load(Ordering::Relaxed);
+        assert!(budget.lease(0).is_none(), "nothing asked for");
+        let first = budget.lease(2).unwrap();
+        assert_eq!((first.count, in_use()), (2, 2));
+        let second = budget.lease(2).unwrap();
+        assert_eq!((second.count, in_use()), (1, 3), "one was left");
+        assert!(budget.lease(1).is_none(), "all lent");
+        drop(first);
+        assert_eq!(in_use(), 1);
+        let third = budget.lease(5).unwrap();
+        assert_eq!((third.count, in_use()), (2, 3));
+        assert!(budget.lease(1).is_none());
+        drop(second);
+        assert_eq!(in_use(), 2);
+        let fourth = budget.lease(1).unwrap();
+        assert_eq!((fourth.count, in_use()), (1, 3));
+        drop((third, fourth));
+        assert_eq!(in_use(), 0);
+        assert!(HelperBudget::new(0).lease(1).is_none(), "a budget of none");
+    }
+
+    #[test]
+    fn helper_budget_holds_its_most_when_threads_race() {
+        let budget = HelperBudget::new(3);
+        let peak = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let (budget, peak) = (&budget, &peak);
+                scope.spawn(move || {
+                    for round in 0..2000 {
+                        let Some(lease) = budget.lease(1 + (thread + round) % 3) else {
+                            continue;
+                        };
+                        let in_use = budget.in_use.load(Ordering::Relaxed);
+                        assert!(in_use >= lease.count && in_use <= 3, "{in_use} in use");
+                        peak.fetch_max(in_use, Ordering::Relaxed);
+                        std::thread::yield_now();
+                    }
+                });
+            }
+        });
+        assert!((1..=3).contains(&peak.load(Ordering::Relaxed)));
+        assert_eq!(budget.in_use.load(Ordering::Relaxed), 0, "all given back");
     }
 }
