@@ -635,8 +635,8 @@
     const profileRow = { section: 'Output', label: 'Profile', key: 'profile', type: 'choice', help: 'Console/performance profile shared by launcher, F10 and runtime in settings.ini: Series S, Series X, PS5 Pro or Performance. Takes effect at the next start.', note: profileCopy().desc };
     const gateRow = {
       section: 'Output', label: 'Allow Gate Violations', key: 'allowGate', type: 'switch', disabled: state.profile !== 'performance',
-      help: 'Default Off. Only available with the Performance profile; enables relaxed gate overrides with a non-parity session tag. Never enabled automatically.',
-      note: state.profile !== 'performance' ? 'Only available with the Performance profile.' : (state.allowGate ? 'Non-parity: gate violations override parity checks.' : 'Takes effect at the next start.')
+      help: 'Default Off. Only available with the Performance profile; applies Performance preset hooks (1280x720, FSR ultra performance, priority) and tags the session gate_violations=true (non-parity). Does not disable or relax shader loops, pipeline waits, or G1-G4 runtime gates. Never enabled automatically.',
+      note: state.profile !== 'performance' ? 'Only available with the Performance profile.' : (state.allowGate ? 'Non-parity tag: gate_violations=true. Performance preset hooks only; no shader-loop or runtime gate changes.' : 'Takes effect at the next start.')
     };
     const tabDefs = {
       'Display': [
@@ -878,7 +878,7 @@
         <div><span>Texture detail</span><b>${state.profile === 'performance' ? '1 level down' : 'full'}</b></div>
         <div><span>Quality ultra</span><b>${state.profile === 'ps5-pro' ? 'on' : 'off'}</b></div>`;
       const gateBanner = gateActive
-        ? `<div class="prop-banner coral"><span>⚠</span><span><b>NON-PARITY WARNING —</b> gate violations are enabled for this Performance session. Parity checks are relaxed; the session tag is <b>gate_violations=true (non-parity)</b>. Use only for testing/benchmarks.</span></div>`
+        ? `<div class="prop-banner coral"><span>⚠</span><span><b>NON-PARITY TAG —</b> Performance preset hooks only (1280x720, FSR ultra performance, priority). Does not disable or relax shader loops, pipeline waits, or G1-G4 runtime gates. Session tag: <b>gate_violations=true (non-parity)</b>. Use only for testing/benchmarks.</span></div>`
         : '';
       const gateNote = gateDisabled
         ? `Restricted to Performance profile — currently disabled and forced Off (${state.profile}).`
@@ -1034,7 +1034,7 @@
   function proposedInspector() {
     const rows = {
       profile: ['Profile', 'Series S / Series X / PS5 Pro / Performance. Shared key: settings.ini [layer] profile. Also visible to launcher. Next start.'],
-      allowGate: ['Allow Gate Violations', 'Performance-only opt-in. Default Off. When On, session tag becomes gate_violations=true (non-parity); never auto-enabled. Changing away from Performance clears it.'],
+      allowGate: ['Allow Gate Violations', 'Performance-only opt-in. Default Off. When On, applies Performance preset hooks (1280x720, FSR ultra performance, priority) and tags the session gate_violations=true (non-parity); does not disable or relax shader loops, pipeline waits, or G1-G4 runtime gates. Never auto-enabled. Changing away from Performance clears it.'],
       resolution: ['Resolution', 'Title output size; written to settings.ini picture section and mirrored by launcher resolution picker.'],
       hdr10: ['HDR10 output', 'Dynamic range output preference; shared with launcher hdr setting.'],
       upscaler: ['Upscaler', 'DLSS / FSR / title TAA; launcher and F10 share the upscaler and mode keys.'],
@@ -1092,7 +1092,7 @@ perf_overlay = ${state.panelShown ? '1' : '0'}`;
   }
 
   function renderFooter() {
-    const toast = state.toast || (state.profile !== 'performance' ? 'Allow Gate Violations restricted to Performance (Off)' : state.allowGate ? 'Non-parity override ON — Performance only' : 'All changes mirrored to settings.ini preview');
+    const toast = state.toast || (state.profile !== 'performance' ? 'Allow Gate Violations restricted to Performance (Off)' : state.allowGate ? 'Non-parity tag ON — Performance preset hooks only' : 'All changes mirrored to settings.ini preview');
     $('propFooter').innerHTML = `
       <span class="hint"><kbd>Q</kbd> / <kbd>E</kbd> tabs</span>
       <span class="hint"><kbd>↑</kbd><kbd>↓</kbd> rows</span>

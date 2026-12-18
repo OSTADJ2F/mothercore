@@ -91,16 +91,30 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
             cjk_fonts.push(name.to_owned());
         }
     }
+    let mut extra_fonts = Vec::new();
+    for (name, files) in [
+        ("meiryo", &["meiryo.ttc", "meiryo.ttf", "YuGothR.ttc", "YuGothM.ttc"][..]),
+        ("malgun", &["malgun.ttf"][..]),
+        ("tahoma", &["tahoma.ttf", "tahomabd.ttf"][..]),
+    ] {
+        if load(name, files) {
+            extra_fonts.push(name.to_owned());
+        }
+    }
     let mut fallback: Vec<String> = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     if cjk {
-        for name in &cjk_fonts {
+        for name in extra_fonts.iter().rev() {
+            fallback.insert(0, name.clone());
+        }
+        for name in cjk_fonts.iter().rev() {
             fallback.insert(0, name.clone());
         }
     } else {
         fallback.extend(cjk_fonts.iter().cloned());
+        fallback.extend(extra_fonts.iter().cloned());
     }
     if let Some(mono) = defs.families.get_mut(&FontFamily::Monospace) {
-        for name in &cjk_fonts {
+        for name in cjk_fonts.iter().chain(extra_fonts.iter()) {
             if !mono.contains(name) {
                 mono.push(name.clone());
             }
@@ -3159,10 +3173,10 @@ impl App {
             }
             if cancel_clicked && let Some(mut p) = self.preload.take() {
                 // Cancel ends only this preload child (never a separately launched game) and
-                // reaps it so its process id disappears from the running check at once.
+                // reaps it so its process id disappears from the running check at once. The
+                // game's own running state is left alone.
                 let _ = p.run.child.kill();
                 let _ = p.run.child.wait();
-                self.running = (None, Vec::new());
             }
             if start_clicked {
                 self.start_preload();

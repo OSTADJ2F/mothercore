@@ -84,6 +84,46 @@ pub struct Catalog {
     pub tabs: Vec<Tab>,
 }
 
+impl Catalog {
+    /// Older `mothercore.exe` catalogues list the four untested option groups as top-level
+    /// tabs (`look.tab.quality|shadows|textures|water`, each with one `look.section.untested`
+    /// section). Fold them under Advanced so the launcher always shows the five F10 tabs
+    /// while keeping every group and option editable.
+    fn fold_legacy_untested(&mut self) {
+        let legacy = |tab: &Tab| {
+            tab.untested()
+                || matches!(tab.id.as_str(), "look.tab.quality" | "look.tab.shadows" | "look.tab.textures" | "look.tab.water")
+        };
+        if !self.tabs.iter().any(legacy) {
+            return;
+        }
+        let mut folded = Vec::new();
+        let mut tabs = Vec::new();
+        for mut tab in std::mem::take(&mut self.tabs) {
+            if legacy(&tab) {
+                for mut section in tab.sections.drain(..) {
+                    if section.id == "look.section.untested" {
+                        section.id = tab.id.clone();
+                        section.title = tab.name.clone();
+                    }
+                    folded.push(section);
+                }
+            } else {
+                tabs.push(tab);
+            }
+        }
+        let advanced = match tabs.iter().position(|t| t.id == "look.nav.advanced") {
+            Some(at) => at,
+            None => {
+                tabs.push(Tab { id: "look.nav.advanced".into(), name: "Advanced".into(), sections: Vec::new() });
+                tabs.len() - 1
+            }
+        };
+        tabs[advanced].sections.extend(folded);
+        self.tabs = tabs;
+    }
+}
+
 /// The catalogue's format this launcher reads (`catalog <n>`, its first line).
 const FORMAT: &str = "1";
 
@@ -129,7 +169,11 @@ pub fn parse(text: &str) -> Option<Catalog> {
             _ => {}
         }
     }
-    (format == Some(FORMAT) && !cat.tabs.is_empty()).then_some(cat)
+    if format != Some(FORMAT) || cat.tabs.is_empty() {
+        return None;
+    }
+    cat.fold_legacy_untested();
+    Some(cat)
 }
 
 /// The language `mothercore.exe` is asked for, for one of the launcher's.
@@ -399,10 +443,65 @@ mod tests {
         assert_eq!((gamma.store, gamma.key.as_str(), gamma.when, gamma.default.as_str()), (Store::Settings, "gamma", When::Now, "default"));
         assert_eq!(gamma.values.len(), 3);
         assert_eq!(cat.tabs[0].sections[1].opts[0].store, Store::Controls);
-        assert!(!cat.tabs[0].untested() && cat.tabs[1].untested());
+        // The sample has a legacy top-level untested tab: it folds under Advanced.
+        assert!(!cat.tabs[0].untested() && !cat.tabs[1].untested());
+        assert_eq!(cat.tabs[1].name, "Advanced");
+        assert_eq!(cat.tabs[1].sections[0].id, "look.tab.water");
+        assert!(cat.tabs[1].sections[0].untested());
         // Another format, or nothing: none.
         assert_eq!(parse(&SAMPLE.replace("catalog\t1", "catalog\t2")), None);
         assert_eq!(parse("error: unrecognized subcommand"), None);
+    }
+
+    #[test]
+    fn legacy_nine_tab_catalogues_fold_untested_groups_under_advanced() {
+        let text = "catalog\t1\n\
+            tab\tlook.nav.profiles\tProfiles\n\
+            tab\tlook.nav.display\tDisplay & Overlay\n\
+            tab\tlook.nav.controls\tControls & Audio\n\
+            tab\tlook.nav.diagnostics\tDiagnostics\n\
+            tab\tlook.nav.advanced\tAdvanced\n\
+            section\tlook.section.advanced\tAdvanced\n\
+            tab\tlook.tab.quality\tQuality\n\
+            section\tlook.section.untested\tUntested\n\
+            option\tsettings\tuntested\twater_quality\treset\tdefault\tWater\tIts quality.\n\
+            value\tdefault\tTitle\n\
+            tab\tlook.tab.shadows\tShadows\n\
+            section\tlook.section.untested\tUntested\n\
+            option\tsettings\tuntested\tshadow_quality\treset\tdefault\tShadows\tIts quality.\n\
+            value\tdefault\tTitle\n\
+            tab\tlook.tab.textures\tTextures\n\
+            section\tlook.section.untested\tUntested\n\
+            option\tsettings\tuntested\ttexture_quality\treset\tdefault\tTextures\tIts quality.\n\
+            value\tdefault\tTitle\n\
+            tab\tlook.tab.water\tWater and volumetrics\n\
+            section\tlook.section.untested\tUntested\n\
+            option\tsettings\tuntested\twater_reflections\treset\tdefault\tWater reflections\tIts quality.\n\
+            value\tdefault\tTitle\n";
+        let cat = parse(text).expect("read old catalogue");
+        assert_eq!(cat.tabs.len(), 5);
+        assert_eq!(
+            cat.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["look.nav.profiles", "look.nav.display", "look.nav.controls", "look.nav.diagnostics", "look.nav.advanced"]
+        );
+        assert!(cat.tabs.iter().all(|t| !t.untested()));
+        let advanced = cat.tabs.last().unwrap();
+        assert_eq!(
+            advanced.sections.iter().map(|s| (s.id.as_str(), s.title.as_str())).collect::<Vec<_>>(),
+            [
+                ("look.section.advanced", "Advanced"),
+                ("look.tab.quality", "Quality"),
+                ("look.tab.shadows", "Shadows"),
+                ("look.tab.textures", "Textures"),
+                ("look.tab.water", "Water and volumetrics"),
+            ]
+        );
+        assert!(advanced.sections[1..].iter().all(|s| s.untested()));
+        assert_eq!(
+            advanced.sections[1..].iter().map(|s| s.opts[0].key.as_str()).collect::<Vec<_>>(),
+            ["water_quality", "shadow_quality", "texture_quality", "water_reflections"]
+        );
+        assert!(advanced.sections[1..].iter().all(|s| s.opts[0].values.len() == 1));
     }
 
     #[test]
