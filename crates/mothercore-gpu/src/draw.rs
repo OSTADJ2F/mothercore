@@ -5424,6 +5424,7 @@ impl State {
             let recorded = self.record_before(list, false, || format!("mesh {x}x{y}x{z}"));
             // SAFETY: an open list with everything set; `ID3D12GraphicsCommandList7` inherits `DispatchMesh`.
             unsafe { list.list7.DispatchMesh(x, y, z) };
+            crate::telemetry::note_dispatch_mesh();
             #[cfg(feature = "diagnostics")]
             crate::passrec::after(list, recorded);
             #[cfg(feature = "diagnostics")]
@@ -7444,6 +7445,7 @@ impl State {
                     list.list.SetComputeRoot32BitConstant(*param, part * crate::indirect::PART, *dword);
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
                     list.list.ExecuteIndirect(signature, 1, &bounded, at, None, 0);
+                    crate::telemetry::note_execute_indirect();
                 }
                 list.list.SetComputeRoot32BitConstant(*param, 0, *dword);
                 self.sent.forget(true, *param);
@@ -7455,7 +7457,8 @@ impl State {
                     at,
                     counter.as_ref().map(|(s, _)| &s.buffer),
                     counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
-                )
+                );
+                crate::telemetry::note_execute_indirect();
             }
         };
         #[cfg(feature = "diagnostics")]

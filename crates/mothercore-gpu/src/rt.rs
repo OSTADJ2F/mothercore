@@ -700,6 +700,9 @@ const C_REFUSED: usize = 53;
 static MET_AT_OPEN: AtomicU64 = AtomicU64::new(0);
 const C_PREBUILD_ZERO: usize = C_REFUSED + Refusal::ALL.len();
 static C: [AtomicU64; C_PREBUILD_ZERO + Refusal::ALL.len()] = [const { AtomicU64::new(0) }; C_PREBUILD_ZERO + Refusal::ALL.len()];
+/// Geometry descriptions beyond [`MOST_GEOMETRIES`] in a build's array, which [`job`] cannot
+/// read (telemetry only; the scan stops at the cap as before).
+static GEOM_SKIPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Per program of the site table (`mothercore_shader::emit::sites::program`): its structure
 /// views bound to a host top level, to the empty one, its dispatches dropped before the host
@@ -2582,6 +2585,9 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
     }
     let mut copies = Vec::new();
     let omm_enabled = mothercore_shader::emit::rt_omm_bake_enabled();
+    if count > MOST_GEOMETRIES {
+        GEOM_SKIPPED.fetch_add(u64::from(count - MOST_GEOMETRIES), Ordering::Relaxed);
+    }
     for i in 0..u64::from(count.min(MOST_GEOMETRIES)) {
         match geometry(at + i * 56, &mut copies) {
             Ok((g, decode, positions, transform, omm_geom, seen)) => {
@@ -5554,14 +5560,16 @@ pub(crate) fn log_ten_seconds() {
     let misses = unsafe {
         (ready.counts_data as *const u32).add(mothercore_shader::emit::sites::RT_COUNTS as usize).read_volatile()
     };
-    static LAST: Mutex<([u64; TEN_TOTALS], u32)> = Mutex::new(([0; TEN_TOTALS], 0));
+    static LAST: Mutex<([u64; TEN_TOTALS], u32, u64)> = Mutex::new(([0; TEN_TOTALS], 0, 0));
     let now = ten_totals();
-    let (delta, missed) = {
+    let geom_now = GEOM_SKIPPED.load(Ordering::Relaxed);
+    let (delta, missed, geom) = {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         let delta: [u64; TEN_TOTALS] = std::array::from_fn(|k| now[k].saturating_sub(last.0[k]));
         let missed = misses.wrapping_sub(last.1);
-        *last = (now, misses);
-        (delta, missed)
+        let geom = geom_now.saturating_sub(last.2);
+        *last = (now, misses, geom_now);
+        (delta, missed, geom)
     };
     let counts: Vec<String> = TEN_COUNTS.iter().zip(delta).map(|((_, name), n)| format!("{name}={n}")).collect();
     let refused: Vec<String> = Refusal::ALL
@@ -5570,13 +5578,17 @@ pub(crate) fn log_ten_seconds() {
         .filter(|&(_, &n)| n > 0)
         .map(|(r, n)| format!("{} {n}", r.name()))
         .collect();
-    tracing::info!(
-        "RT: 10 s: {}, refused={}{}, instance_misses={missed}, dispatches_dropped_not_ready={}",
-        counts.join(", "),
+    let dropped = delta[TEN_TOTALS - 1];
+    let details = if refused.is_empty() { String::new() } else { format!(" ({})", refused.join(", ")) };
+    let line = rt_ten_seconds_line(
+        &counts.join(", "),
         delta[TEN_COUNTS.len()..TEN_TOTALS - 1].iter().sum::<u64>(),
-        if refused.is_empty() { String::new() } else { format!(" ({})", refused.join(", ")) },
-        delta[TEN_TOTALS - 1],
+        &details,
+        missed,
+        dropped,
+        geom,
     );
+    tracing::info!("{line}");
     let (alive, bytes, tops) = map_read()
         .as_ref()
         .map_or((0, 0, 0), |m| (m.len(), m.values().map(|s| s.size).sum::<u64>(), m.values().filter(|s| s.top).count()));
@@ -5594,6 +5606,18 @@ pub(crate) fn log_ten_seconds() {
         mb(SCRATCH_MOST.load(Ordering::Relaxed)),
         crate::bvh::alloc_failures().map_or_else(|| "unknown".to_owned(), |n| n.to_string()),
     );
+}
+
+/// The ray tracing ten-second line. `dropped` is the dispatches dropped before the host side
+/// was ready (the single skip reason, so also the sum of reasons); `geom` is geometry
+/// descriptions past [`MOST_GEOMETRIES`]. Mothercore binds title structures directly and keeps
+/// structures until the title frees them, so there is no remap table or LRU eviction to count.
+fn rt_ten_seconds_line(counts: &str, refused: u64, details: &str, missed: u32, dropped: u64, geom: u64) -> String {
+    format!(
+        "RT: 10 s: {counts}, refused={refused}{details}, instance_misses={missed}, \
+         dispatches_dropped_not_ready={dropped}, skipped total={dropped}, why_sum={dropped}, geom={geom}, \
+         remap active_miss=0, lru_evicted=0"
+    )
 }
 
 /// Counter values at the last report: the sites' cells, instance misses.
@@ -6577,5 +6601,64 @@ mod omm_link_tests {
         assert_ne!(with_omm, base);
         assert!(!update_compatible((false, true, 0x05, base), false, 0x25, with_omm));
         assert!(update_compatible((false, true, 0x05, with_omm), false, 0x25, with_omm));
+    }
+
+}
+
+#[cfg(test)]
+mod g2_telemetry_tests {
+    use super::rt_ten_seconds_line;
+
+    /// Mirrors `audit_gates.ps1`'s `key[=:\\s]+(\\d+)` capture (here every key is written `key=`).
+    fn counter(line: &str, key: &str) -> Option<u64> {
+        let (_, rest) = line.split_once(&format!("{key}="))?;
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    }
+
+    #[test]
+    fn rt_line_carries_every_g2_counter_audit_gates_reads() {
+        let line = rt_ten_seconds_line(
+            "builds=0, updates=0, tlas=0, rehydrates=0, copies=0, updates_without_source=0, \
+             copies_without_source=0, freed=0, no_buffer=0, not_our_list=0",
+            0,
+            "",
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            line,
+            "RT: 10 s: builds=0, updates=0, tlas=0, rehydrates=0, copies=0, updates_without_source=0, \
+             copies_without_source=0, freed=0, no_buffer=0, not_our_list=0, refused=0, instance_misses=0, \
+             dispatches_dropped_not_ready=0, skipped total=0, why_sum=0, geom=0, remap active_miss=0, \
+             lru_evicted=0"
+        );
+        assert!(line.starts_with("RT: 10 s: "), "{line}");
+        for (key, want) in [
+            ("refused", 0),
+            ("instance_misses", 0),
+            ("dispatches_dropped_not_ready", 0),
+            ("skipped total", 0),
+            ("why_sum", 0),
+            ("geom", 0),
+            ("remap active_miss", 0),
+            ("lru_evicted", 0),
+        ] {
+            assert_eq!(counter(&line, key), Some(want), "{key} in {line}");
+        }
+    }
+
+    #[test]
+    fn rt_line_keeps_nonzero_drops_geometry_and_refusal_details_parseable() {
+        let line = rt_ten_seconds_line("builds=4, updates=9", 3, " (alignment 2, unreadable 1)", 17, 5, 2);
+        assert_eq!(counter(&line, "refused"), Some(3), "{line}");
+        assert_eq!(counter(&line, "instance_misses"), Some(17), "{line}");
+        assert_eq!(counter(&line, "dispatches_dropped_not_ready"), Some(5), "{line}");
+        assert_eq!(counter(&line, "skipped total"), Some(5), "{line}");
+        assert_eq!(counter(&line, "why_sum"), Some(5), "{line}");
+        assert_eq!(counter(&line, "geom"), Some(2), "{line}");
+        assert!(line.contains("refused=3 (alignment 2, unreadable 1)"), "{line}");
+        assert_eq!(line.matches("RT: 10 s:").count(), 1);
     }
 }

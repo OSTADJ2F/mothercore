@@ -2418,9 +2418,13 @@ mod state {
         super::count_draw();
         if indirect != 0 {
             const INDIRECT_MESH: u32 = 10;
+            let mut ran = false;
             with_state(this, |list, s| {
-                s.execute_indirect(list, (INDIRECT_MESH, 12, 1), indirect, None);
+                ran = s.execute_indirect(list, (INDIRECT_MESH, 12, 1), indirect, None);
             });
+            if !ran {
+                crate::telemetry::note_indirect_dropped();
+            }
             return;
         }
         with_state(this, |list, s| s.dispatch_mesh(list, x, 1, 1));
@@ -2498,6 +2502,7 @@ extern "system" fn execute_indirect(
         return;
     }
     INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::telemetry::note_indirect_dropped();
     static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if !seen.contains(&(signature as usize)) {

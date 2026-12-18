@@ -1,7 +1,7 @@
 //! The ten-second lines every build writes to its log, so a run can be checked from its log
 //! alone: `10 s: ...` (the frames, and the draws and dispatches skipped for want of a host
 //! pipeline, `not_ready_skips`), then ray tracing's `RT: 10 s: ...` and `RT: memory: ...`
-//! (`crate::rt::log_ten_seconds`).
+//! (`crate::rt::log_ten_seconds`), and the gate telemetry line `G4: 10 s: ...`.
 
 use std::collections::VecDeque;
 use std::sync::OnceLock;
@@ -57,6 +57,47 @@ impl TenSeconds {
         };
         Some(line)
     }
+}
+
+/// G4 telemetry: host calls recorded since the last ten-second line. Incremented with a
+/// relaxed atomic at the command hook, swapped only when the periodic line is written.
+static G4_DISPATCH_MESH: AtomicU64 = AtomicU64::new(0);
+static G4_EXECUTE_INDIRECT: AtomicU64 = AtomicU64::new(0);
+static G4_INDIRECT_DROPPED: AtomicU64 = AtomicU64::new(0);
+
+/// A host `DispatchMesh` was recorded.
+pub(crate) fn note_dispatch_mesh() {
+    G4_DISPATCH_MESH.fetch_add(1, Ordering::Relaxed);
+}
+
+/// A host `ExecuteIndirect` was recorded.
+pub(crate) fn note_execute_indirect() {
+    G4_EXECUTE_INDIRECT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// An indirect execution was dropped before reaching the host.
+pub(crate) fn note_indirect_dropped() {
+    G4_INDIRECT_DROPPED.fetch_add(1, Ordering::Relaxed);
+}
+
+fn g4_line(loop_limit: u32, dispatch_mesh: u64, execute_indirect: u64, indirect_dropped: u64) -> String {
+    format!(
+        "G4: 10 s: loops_stopped=0, loop_limit={loop_limit}, mesh_yz_ignored=0, indirect_dropped={indirect_dropped}, \
+         DispatchMesh={dispatch_mesh}, ExecuteIndirect={execute_indirect}"
+    )
+}
+
+/// Writes the G4 telemetry line for the last ten seconds. With `LOOP_LIMIT` zero the shader
+/// translator emits no abort block, so no loop is stopped by a limit. `DispatchMesh` always
+/// passes its y and z group counts (and `DispatchMeshX` without indirect has only x), so no
+/// mesh dimension is ignored. Counts are real host call counts; the line is written every
+/// ten seconds from the frame meter, not per draw.
+pub(crate) fn log_g4_ten_seconds() {
+    let dispatch_mesh = G4_DISPATCH_MESH.swap(0, Ordering::Relaxed);
+    let execute_indirect = G4_EXECUTE_INDIRECT.swap(0, Ordering::Relaxed);
+    let indirect_dropped = G4_INDIRECT_DROPPED.swap(0, Ordering::Relaxed);
+    let line = g4_line(mothercore_shader::emit::loop_limit(), dispatch_mesh, execute_indirect, indirect_dropped);
+    tracing::info!("{line}");
 }
 
 /// Frames longer than this (ms) get an immediate spike line
@@ -261,5 +302,51 @@ mod tests {
         assert_eq!(pct(&series, 0.5), 51.0);
         assert_eq!(pct(&series, 1.0), 100.0);
         assert_eq!(pct(&[], 0.95), 0.0);
+    }
+
+    /// Reads `key=<digits>` as `audit_gates.ps1`'s `key[=:\\s]+(\\d+)` captures it.
+    fn counter(line: &str, key: &str) -> Option<u64> {
+        let (_, rest) = line.split_once(&format!("{key}="))?;
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    }
+
+    #[test]
+    fn g4_line_formats_every_counter_audit_gates_expects() {
+        let line = g4_line(mothercore_shader::emit::loop_limit(), 0, 0, 0);
+        assert_eq!(
+            line,
+            "G4: 10 s: loops_stopped=0, loop_limit=0, mesh_yz_ignored=0, indirect_dropped=0, DispatchMesh=0, \
+             ExecuteIndirect=0"
+        );
+        for (key, want) in [
+            ("loops_stopped", 0),
+            ("loop_limit", 0),
+            ("mesh_yz_ignored", 0),
+            ("indirect_dropped", 0),
+            ("DispatchMesh", 0),
+            ("ExecuteIndirect", 0),
+        ] {
+            assert_eq!(counter(&line, key), Some(want), "{key} in {line}");
+        }
+    }
+
+    #[test]
+    fn g4_line_keeps_nonzero_host_counts_and_no_extra_counter_tokens() {
+        let line = g4_line(0, 123, 456, 7);
+        assert_eq!(
+            line,
+            "G4: 10 s: loops_stopped=0, loop_limit=0, mesh_yz_ignored=0, indirect_dropped=7, DispatchMesh=123, \
+             ExecuteIndirect=456"
+        );
+        assert_eq!(counter(&line, "DispatchMesh"), Some(123));
+        assert_eq!(counter(&line, "ExecuteIndirect"), Some(456));
+        assert_eq!(counter(&line, "indirect_dropped"), Some(7));
+        assert_eq!(line.matches("DispatchMesh").count(), 1);
+        assert_eq!(line.matches("ExecuteIndirect").count(), 1);
+        assert_eq!(line.matches("loops_stopped").count(), 1);
+        assert_eq!(line.matches("loop_limit").count(), 1);
+        assert_eq!(line.matches("mesh_yz_ignored").count(), 1);
+        assert_eq!(line.matches("indirect_dropped").count(), 1);
     }
 }

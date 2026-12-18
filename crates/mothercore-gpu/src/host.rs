@@ -15556,6 +15556,7 @@ impl Meter {
         if let Some(line) = self.ten.second(elapsed, self.frames, drawn - self.drawn, skipped, crate::pipeline::making()) {
             tracing::info!("{line}");
             crate::rt::log_ten_seconds();
+            crate::telemetry::log_g4_ten_seconds();
         }
         (self.since, self.frames, self.drawn) = (now, 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
