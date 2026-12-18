@@ -85,3 +85,12 @@ Thumbs.db
 # The launcher's own settings (a player's game folder)
 /launcher/launcher.ini
 !crates/mothercore-gpu/src/rt_omm_bake/bake.dxil
+
+# Root diagnostic logs and local UI preview captures
+/*.log
+/perf-diag*.log
+/preload-live*.log
+/*-preview.html
+/theme-*.png
+/mothercore-launcher-screenshot.png
+/COWORK.md
