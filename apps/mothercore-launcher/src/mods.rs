@@ -218,7 +218,7 @@ pub struct Preload {
     pub archive: bool,
 }
 
-pub const PRELOADS: [Preload; 5] = [
+pub const PRELOADS: [Preload; 3] = [
     Preload {
         kind: PreloadKind::SixM,
         name: "SixM (multiplayer)",
@@ -245,24 +245,6 @@ pub const PRELOADS: [Preload; 5] = [
         sha256: "b4ca6e45c62f8eab523cbfc78bdc386831e7e908ee271f745964c14f002515ae",
         size: 5_943_331,
         archive: true,
-    },
-    Preload {
-        kind: PreloadKind::Rpc,
-        name: "GTA VI Rich Presence (Discord RPC)",
-        version: "1.0.6",
-        url: "https://github.com/michaelpopi1/GTA-VI-Rich-Presence/releases/download/v1.0.6/gta6-discord-rpc-windows-x64.zip",
-        sha256: "bb568e24b5be4afae93d3e86b1373f36fd8e248baa1a940baa4c60316bc3f0597",
-        size: 8_984_721,
-        archive: true,
-    },
-    Preload {
-        kind: PreloadKind::Achievements,
-        name: "GTA VI Achievements Enhanced",
-        version: "3.0.0",
-        url: "https://github.com/AliAkczaa/gta-vi-achievements-enhanced/releases/download/v3.0.0/achievements.dll",
-        sha256: "8169c52f3a1e911077f08df61ed1c4fa711678f99329d9810eb9a0165d73dbd8",
-        size: 14_684_672,
-        archive: false,
     },
 ];
 
@@ -308,7 +290,7 @@ pub fn preload_installed(kind: PreloadKind, bin: &Path, mods_dir: &Path) -> bool
 
 /// Where the preloaded Rich Presence bridge went.
 pub fn rpc_exe(bin: &Path) -> PathBuf {
-    bin.join("rpc").join("gta6_rpc.exe")
+    bin.join("rpc").join("rpc_bridge.exe")
 }
 
 /// Starts the bridge if it is installed. It watches the game's logs and saves itself and keeps
@@ -471,7 +453,7 @@ pub fn install_preload(kind: PreloadKind, bin: &Path, mods_dir: &Path, progress:
             PreloadKind::Rpc => {
                 let rpc = bin.join("rpc");
                 std::fs::create_dir_all(&rpc)?;
-                for f in ["gta6_rpc.exe", "config.json", "places.json"] {
+                for f in ["rpc_bridge.exe", "config.json", "places.json"] {
                     copy_file(&x.join(f), &rpc.join(f))?;
                 }
                 if bin.join("scripts").is_dir() {

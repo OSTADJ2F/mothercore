@@ -6,7 +6,7 @@ For anything else, open an issue at https://github.com/motherforge/mothercore/is
 
 ## Diagnosing `exit -2147483645` (`0x80000003`) by Exact Crash Offset
 
-Whenever the game exits with **`-2147483645`**, open **`the `data\7952987A\crashes.log` file in your Mothercore data folder (*Tools > Saves* in the launcher opens the data folder)`** in Notepad and look at `#0` at the end of the file:
+Whenever the game exits with **`-2147483645`**, open **`the `data\<title-id>\crashes.log` file in your Mothercore data folder (*Tools > Saves* in the launcher opens the data folder)`** in Notepad and look at `#0` at the end of the file:
 ```text
 mothercore: unhandled exception 0x80000003 at mothercore-image-b99f876b74d4a77f.dll+0x3e42541
 ```

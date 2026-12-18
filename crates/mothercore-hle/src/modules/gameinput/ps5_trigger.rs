@@ -1,9 +1,8 @@
-//! The PS5 build's trigger effects as the title builds them, and the
-//! DualSense's 11 bytes for each. The kinds and their values (bytes from the
-//! object's +0x10) are the PS5 handler's; the encodings are the pad's own.
-//! DualSense adaptive trigger & haptic report encoding.
+//! DualSense adaptive trigger and haptic report encoding: the 11 bytes per
+//! effect, their kinds and values (bytes from the object's +0x10) follow the
+//! console handler; the encodings are the pad's own.
 
-/// PS5-style adaptive trigger effect intensity (`MOTHERCORE_DS_TRIGGER_STRENGTH` and
+/// adaptive trigger effect intensity (`MOTHERCORE_DS_TRIGGER_STRENGTH` and
 /// live F10 setting): scales resistance and vibration amplitude while keeping
 /// active zones non-zero on `Weak`/`Medium` and cleanly releasing on `Off`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +92,7 @@ pub(super) fn scale_encoded(mut effect: [u8; 11], intensity: Intensity) -> [u8; 
     effect
 }
 
-/// A trigger effect, as the title describes it (the PS5 build's modes).
+/// A trigger effect, as the title describes it (the console modes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Trigger {
     Off,

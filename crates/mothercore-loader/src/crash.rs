@@ -676,7 +676,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
             }
         }
     // An access violation nobody handled: the faulting instruction (which
-    // register it read through, without the reporter's disassembler) and
+    // register it read through, without the reporter's decoder) and
     // the memory the registers point at. A field of ours that was written
     // over (#3345: a vector's pointer and length) is told from a wild
     // pointer by the words beside it, which also show how wide the write

@@ -323,7 +323,7 @@ None gained, so none is kept (the cut rule); the patches are not committed.
 ### 09/12 night: copy packing, 32-lane forms, merged submissions
 
 The standard start moved (the saved progress of play sessions, the template
-gone): C:\dev\mothercore-state-template\7952987A was made again from the
+gone): C:\dev\mothercore-state-template\<title-id> was made again from the
 state of 09/12 (a parking lot by a building), restored before each run.
 Runs since are comparable with each other only; two baseline runs came
 within 0.6% (w64-a/b).

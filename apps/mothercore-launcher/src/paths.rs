@@ -384,9 +384,9 @@ pub fn cache_dir(home: &Path, chosen: &str) -> PathBuf {
     }
 }
 
-/// Finds the game folder by looking in the usual places on every drive: a `GTA VI`
-/// folder at a drive's root, in a Steam library, under `Games`, or any root folder
-/// whose name mentions GTA. Bounded to those, so it answers in well under a second.
+/// Finds the game folder on every drive by checking drive roots and the folders under
+/// `Games` for a folder containing the game executable. Bounded to two levels, so it answers
+/// in well under a second.
 pub fn find_game() -> Option<PathBuf> {
     let exe = |dir: &Path| dir.join(GAME_EXE).is_file();
     for drive in b'A'..=b'Z' {
@@ -394,23 +394,20 @@ pub fn find_game() -> Option<PathBuf> {
         if !root.is_dir() {
             continue;
         }
-        let mut tried: Vec<PathBuf> = vec![
-            root.join("GTA VI"),
-            root.join("SteamLibrary\\steamapps\\common\\GTA VI"),
-            root.join("Games\\GTA VI"),
-            root.join("Program Files (x86)\\Steam\\steamapps\\common\\GTA VI"),
-        ];
         if let Ok(entries) = std::fs::read_dir(&root) {
             for e in entries.flatten() {
-                let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-                if name.contains("gta") {
-                    tried.push(e.path());
+                let path = e.path();
+                if path.is_dir() && exe(&path) {
+                    return Some(path);
                 }
             }
         }
-        for dir in tried {
-            if exe(&dir) {
-                return Some(dir);
+        if let Ok(entries) = std::fs::read_dir(root.join("Games")) {
+            for e in entries.flatten() {
+                let path = e.path();
+                if path.is_dir() && exe(&path) {
+                    return Some(path);
+                }
             }
         }
     }
@@ -583,8 +580,8 @@ mod tests {
         assert_eq!(game_exe(&d), GameExe::Missing);
         std::fs::write(dir.join(GAME_EXE), b"tiny").unwrap();
         assert_eq!(game_exe(&d), GameExe::Empty(4));
-        std::fs::write(dir.join("MicrosoftGame.config"), "<Game><TitleId> 7952987a </TitleId></Game>").unwrap();
-        assert_eq!(title_id(&d).as_deref(), Some("7952987A"));
+        std::fs::write(dir.join("MicrosoftGame.config"), "<Game><TitleId> abcdef01 </TitleId></Game>").unwrap();
+        assert_eq!(title_id(&d).as_deref(), Some("ABCDEF01"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

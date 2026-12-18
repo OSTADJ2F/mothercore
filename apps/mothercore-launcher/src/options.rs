@@ -264,14 +264,18 @@ impl Files {
 }
 
 /// The `controls.ini` the game reads, as `mothercore.exe` looks for it (`settings::extra`): the
-/// first there of the folder above `mothercore.exe`'s, that folder's `data\7952987A`, `mothercore.exe`'s
+/// first there of the folder above `mothercore.exe`'s, that folder's `data\<title-id>`, `mothercore.exe`'s
 /// own and the working folder (the launcher's), else one beside `mothercore.exe`.
 pub fn controls_path(layer: &Layer) -> PathBuf {
     let beside = layer.exe.parent().map_or_else(|| layer.home.clone(), Path::to_path_buf);
     let mut places = Vec::new();
     if let Some(root) = beside.parent() {
         places.push(root.join("controls.ini"));
-        places.push(root.join("data").join("7952987A").join("controls.ini"));
+        if let Ok(entries) = std::fs::read_dir(root.join("data")) {
+            let mut found: Vec<PathBuf> = entries.flatten().map(|e| e.path().join("controls.ini")).collect();
+            found.sort();
+            places.extend(found);
+        }
     }
     places.push(beside.join("controls.ini"));
     places.push(layer.home.join("controls.ini"));
@@ -559,7 +563,7 @@ mod tests {
         // (it used to fail with os error 3, "Not saved" on the page).
         let dir = std::env::temp_dir().join(format!("mothercore-options-folders-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let files = Files { settings: dir.join("data").join("7952987A").join("settings.ini"), menu: dir.join("menu_style.ini"), controls: dir.join("controls.ini") };
+        let files = Files { settings: dir.join("data").join("ABCDEF01").join("settings.ini"), menu: dir.join("menu_style.ini"), controls: dir.join("controls.ini") };
         let cat = parse(SAMPLE).unwrap();
         let mut values = Values::read(&cat, &files);
         let gamma = &cat.tabs[0].sections[0].opts[0];

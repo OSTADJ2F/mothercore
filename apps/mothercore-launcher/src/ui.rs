@@ -976,7 +976,7 @@ impl App {
     }
 
     /// Auto-detects legacy saves left in this build folder's `data\<title>` (e.g.
-    /// `target\release\data\7952987A`) after the `%LOCALAPPDATA%\mothercore` redirect.
+    /// `target\release\data\ABCDEF01`) after the `%LOCALAPPDATA%\mothercore` redirect.
     /// With no active saves they are copied into the active title folder so the game
     /// loads them; when active saves exist, warns with both paths. The legacy files
     /// are left untouched.
@@ -2542,10 +2542,10 @@ impl App {
                         if chip(ui, "Small", style_now == "mini", 110.0, 32.0).clicked() {
                             set_style.set("overlay_style", "mini");
                         }
-                        if chip(ui, "Medium", style_now == "steam", 110.0, 32.0).clicked() {
-                            set_style.set("overlay_style", "steam");
+                        if chip(ui, "Medium", style_now == "wide", 110.0, 32.0).clicked() {
+                            set_style.set("overlay_style", "wide");
                         }
-                        if chip(ui, "Full", style_now != "steam" && style_now != "mini", 110.0, 32.0).clicked() {
+                        if chip(ui, "Full", style_now != "wide" && style_now != "mini", 110.0, 32.0).clicked() {
                             set_style.set("overlay_style", "classic");
                         }
                     });
@@ -4716,8 +4716,8 @@ mod tests {
     #[test]
     fn default_options_take_the_ultra_levels_out_of_the_games_file_too() {
         let dir = folder("reset-ultra", true, true);
-        std::fs::write(dir.join("game").join("MicrosoftGame.config"), "<Game><TitleId>7952987A</TitleId></Game>").unwrap();
-        let data = dir.join("data").join("7952987A");
+        std::fs::write(dir.join("game").join("MicrosoftGame.config"), "<Game><TitleId>ABCDEF01</TitleId></Game>").unwrap();
+        let data = dir.join("data").join("ABCDEF01");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("settings.ini"), "vsync = 0\r\n[untested]\r\nwater_quality = ultra\r\nmirror_quality = low\r\n").unwrap();
         let (mut app, ctx) = app_in(&dir);

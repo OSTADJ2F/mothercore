@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn owned_ids_are_the_comma_separated_non_empty_ones() {
-        assert_eq!(parse_owned("9PN4LLBR8RCH,9PLVSSH8849X"), ["9PN4LLBR8RCH", "9PLVSSH8849X"]);
+        assert_eq!(parse_owned("upgrade,pack"), ["upgrade", "pack"]);
         assert_eq!(parse_owned(" a , ,b,"), ["a", "b"]);
         assert!(parse_owned("").is_empty());
         assert!(parse_owned(" , ").is_empty());

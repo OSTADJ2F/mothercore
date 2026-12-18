@@ -5,10 +5,9 @@
 //! memory field (+8); it read the levels' bytes into the range, made its
 //! views at the address, mapped and unmapped the range's pages and gave it
 //! back to its allocator. The functions that did so are replaced whole here
-//! (`mothercore_loader::replace`, no original kept, no byte edited): each is the
-//! title's function transcribed branch for branch from its decompilation and
-//! its disassembly, its slot, entry and texture writes and its calls as the
-//! title's, and only the lines that named memory changed. Where the title
+//! (`mothercore_loader::replace`, no original kept, no byte edited): each
+//! replaces the matching title routine with the same slot, entry and texture
+//! writes and calls, and only the lines that named memory changed. Where the title
 //! asked its allocator for a range, the layer hands out a handle
 //! (`mothercore_gpu::mips`); a read's destination is the layer's buffer for the
 //! handle's open change, and no read is made for a change the layer
@@ -487,11 +486,11 @@ fn warn(kind: Warn, what: impl FnOnce() -> String) {
     }
 }
 
-/// A branch of the title's function that is not transcribed (each named
+/// A branch of the title's function that is not handled (each named
 /// where it stands): one its callers cannot reach, or one where the title
 /// itself stops at a breakpoint. Said, then the process stops.
 fn unreached(address: u64, what: &str) -> ! {
-    tracing::error!("mips: the title's branch at {address:#x} was reached ({what}), which is not transcribed; stopping");
+    tracing::error!("mips: the title's branch at {address:#x} was reached ({what}), which is not handled; stopping");
     // Reached after a lost device too (a level that could not be read back): the submitting
     // thread gets the time to log the removal (device-removed data) and end the run itself.
     std::thread::sleep(std::time::Duration::from_secs(5));

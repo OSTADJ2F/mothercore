@@ -159,7 +159,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "overlay_style",
         store: Store::Settings,
-        values: &[("classic", "Full"), ("steam", "Medium"), ("mini", "Small")],
+        values: &[("classic", "Full"), ("wide", "Medium"), ("mini", "Small")],
         first: None,
     },
     Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("MOTHERCORE_NO_ADVISOR") },
@@ -407,7 +407,7 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
         "profile" => super::normalize_profile(&lower).and_then(|p| find(p)),
         "overlay_style" => match lower.as_str() {
             "full" => find("classic"),
-            "medium" => find("steam"),
+            "wide" | "medium" => find("wide"),
             "small" => find("mini"),
             _ => None,
         },

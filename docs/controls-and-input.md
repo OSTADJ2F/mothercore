@@ -91,12 +91,12 @@ Original exported icon classes follow the live style too, including hint UI that
 
 Enhanced `mothercore.exe` includes **native HID support** over **both USB and Bluetooth** — no third-party remappers needed!
 
-1. **Close DS4Windows and Steam completely** before launching! Both tools intercept or create virtual Xbox controllers that conflict with native HID polling.
+1. **Close DS4Windows and other controller remappers completely** before launching! These tools intercept or create virtual Xbox controllers that conflict with native HID polling.
 2. Connect your DualSense or DualShock 4 via USB or Bluetooth and launch `series-s.cmd` or `series-x.cmd`.
 3. **PlayStation Prompts** (`Cross`, `Circle`, `Square`, `Triangle`, `L1`–`R2`, `Touchpad`) activate **automatically** when `MOTHERCORE_PROMPTS=auto` detects a PlayStation controller.
 4. **Full PS5 DualSense Features** activate **automatically** whenever a PlayStation pad is connected — including pads woken from sleep or plugged in **after** `mothercore` starts (build `1.0.2.1`; Xbox controllers keep stock Xbox rumble and trigger behavior while no PlayStation pad is connected, and with `MOTHERCORE_CONTROLS=auto`, `MOTHERCORE_PROMPTS=auto` switches to PlayStation prompts once the pad is used):
    - **Adaptive Triggers** (`MOTHERCORE_DS_TRIGGERS=1`, default auto): byte-accurate PS5 trigger effects (`Weapon`, `Feedback`, `MultiFeedback`, `Slope`, `Vibration`, `MultiVibration`) on L2 & R2 over USB and Bluetooth. Active triggers are automatically released (`0x05`) and rumble motors stopped when the game exits so triggers do not stay stiff.
-   - **Full press at 95%**: 95% of a DualSense trigger's travel reads as fully pressed, with or without adaptive triggers. The Xbox build expects a full pull in places, and DualSense triggers often stop a few percent short of their end (wear, unit variation, or an adaptive-trigger effect's resistance).
+   - **Full press at 95%**: 95% of a DualSense trigger's travel reads as fully pressed, with or without adaptive triggers. Some console profiles expect a full pull at the top, and DualSense triggers often stop a few percent short of their end (wear, unit variation, or an adaptive-trigger effect's resistance).
    - **R2 Vehicle Throttle Notch** & **PS5 Rumble Curve**: authentic PS5 70% R2 car throttle bump and PS5 dual-motor rumble split.
    - **Dynamic Light Bar**: follows the title's live PS5 light bar effects (e.g. flashing red/blue police lights) unless overridden via `MOTHERCORE_DS_LIGHTBAR`.
    - **USB Audio Haptics (`PadHaptics`)** (`MOTHERCORE_DS_HAPTICS=1`, default auto): streams the title's `PadHaptics` submix to channels 3–4 (the actuators) of the 4-channel USB DualSense audio endpoint when connected over USB. Channels 1–2 are zeroed, so the **DualSense built-in speaker stays silent**.
@@ -124,16 +124,16 @@ Without extra files, `mothercore.exe` reads pads through **XInput**, which only 
 3. Start the game as usual. `Mothercore\logs\play.log` says which reader is in use:
    - without the DLL: `host pads: from XInput, which sees no DualShock 4 or DualSense: SDL3.dll not loaded from …`
    - with it, when a pad connects: `host pads: connected: <pad name>`
-4. As with the DualSense, close Steam (Steam Input) and remappers such as DS4Windows / BetterJoy, so the pad isn't seen twice.
+4. As with the DualSense, close other controller remappers such as DS4Windows / BetterJoy, so the pad isn't seen twice.
 
 Notes:
 - **Button prompts follow the last device used** with `MOTHERCORE_CONTROLS=auto`. A pad read through SDL cannot say it is a PlayStation pad, so it gets Xbox prompts unless a PlayStation pad was seen over HID at start; force the style you want in `launch.ps1`: `$env:MOTHERCORE_PROMPTS = 'playstation'`. With `MOTHERCORE_CONTROLS=mnk` or `pad`, prompts are chosen once at start.
 - **Input starts once pipeline compilation reaches 100 %**, the same as for any pad.
 - **A DualSense read by SDL gets no adaptive triggers or light bar effects** (see section 2). Leave `SDL3.dll` out if you only play with a PlayStation pad.
 
-### Steam Controller (2026 / Gen 2) on Windows
+### Other SDL controllers on Windows
 
-If Steam's desktop layout sends keyboard or mouse input, you can use the controller directly through SDL for the sticks, d-pad and face buttons. Exit Steam, install the Windows x64 SDL3 DLL as described above, connect the controller and start your usual Series S or Series X launcher. SDL 3.4.22 was tested with the wireless puck.
+Exit controller remappers and start the controller through SDL as described above, then start your usual Series S or Series X launcher. SDL 3.4.22 was tested with a wireless controller puck.
 
 In `Mothercore\logs\play.log`, `host pads: from SDL` identifies the SDL version and DLL path, and `host pads: connected: <pad name>` confirms MOTHERCORE opened the controller. The messages can appear in either order.
 

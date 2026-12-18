@@ -80,7 +80,7 @@ static LAST_ANY_LOOK_US: AtomicU64 = AtomicU64::new(0);
 static LAST_ZOOM_X: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static LAST_ZOOM_Y: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 
-/// Gamepad look-rate snapshot observed from RAGE's own `LookInputBlock` output
+/// Gamepad look-rate snapshot observed from the title's own `LookInputBlock` output
 /// (`+0x00` dHeading, `+0x04` dPitch) before mouse injection, paired with the
 /// live host right-stick deflection at that tick.
 #[derive(Clone, Copy, Default)]
@@ -272,7 +272,7 @@ unsafe extern "C" fn look_entered(regs: *mut Regs) {
 }
 
 /// Computes live-gated gamepad right-stick sub-frame `(dHeading, dPitch)` in
-/// radians from the last observed RAGE `LookInputBlock` angular rate and the
+/// radians from the last observed title `LookInputBlock` angular rate and the
 /// asynchronously polled live right-stick vector.
 fn compute_stick_subframe(
     sample: PadLookSample,
@@ -313,8 +313,8 @@ fn compute_stick_subframe(
 /// Frame Warp (`mothercore_gpu::latewarp`).
 ///
 /// - For mouse (Direct 1:1 camera): reads `CAM_DX`/`CAM_DY` without clearing
-///   them so RAGE still consumes the exact counts on its next tick.
-/// - For gamepad: extrapolates RAGE's measured tick turn rate over elapsed
+///   them so the title still consumes the exact counts on its next tick.
+/// - For gamepad: extrapolates the title's measured tick turn rate over elapsed
 ///   sub-frame time, gated against the live host right stick so release or
 ///   reversal zeroes immediately with no overshoot.
 pub fn subframe_look_delta() -> Option<(f32, f32, u8)> {
@@ -364,7 +364,7 @@ pub fn subframe_look_delta() -> Option<(f32, f32, u8)> {
     None
 }
 
-/// Records zoom scales and RAGE's native gamepad look rate from `block`
+/// Records zoom scales and the title's native gamepad look rate from `block`
 /// before any mouse delta is added, so sub-frame Latewarp prediction works for
 /// both mouse and controller players.
 fn observe_look_block(block: u64) {

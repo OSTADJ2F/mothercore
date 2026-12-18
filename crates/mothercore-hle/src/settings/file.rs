@@ -318,7 +318,7 @@ pub(super) fn default_text() -> String {
          ; Does not disable or relax shader loops, pipeline waits, or G1-G4 runtime gates. Never enabled automatically. Takes effect at the next start.\n\
          allow_gate_violations = default\n\
          \n\
-         ; Performance overlay mode: default (classic/Full), classic (Full), steam (Medium), mini (Small).\n\
+         ; Performance overlay mode: default (classic/Full), classic (Full), wide (Medium), mini (Small).\n\
          ; Takes effect at the next start.\n\
          overlay_style = default\n\
          \n\

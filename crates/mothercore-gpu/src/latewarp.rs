@@ -476,7 +476,7 @@ enum TargetSource {
 /// - `raw_latest`: current `v.index[0]` live camera (if valid & not a cut)
 /// - `max_warp_rad`: smooth clamp ceiling for single-frame warp angle
 ///
-/// Prevents two artifacts observed in double-buffered RAGE viewports:
+/// Prevents two artifacts observed in double-buffered title viewports:
 /// 1. **Stale-slot warp:** When `v.index[0]` just swapped and still holds frame
 ///    `N-1`'s camera, rejects it instead of warping backwards into the past.
 /// 2. **Drop-out snap-back:** When `v.index[0]` has not yet advanced past
@@ -778,7 +778,7 @@ pub(crate) fn record(
             if has_hudless { shown.as_raw() } else { std::ptr::null_mut() },
         );
         map.set_resource(c"Depth", prepared.inputs.depth.as_raw());
-        // Omit GTA VI's pixel-space MotionVectors (nvngx_latewarp has no MvecScale parameter
+        // Omit the title's pixel-space MotionVectors (nvngx_latewarp has no MvecScale parameter
         // and treats MotionVectors as optional), avoiding dynamic-object scale distortion.
         map.set_resource(c"MotionVectors", std::ptr::null_mut());
 
@@ -1129,7 +1129,7 @@ fn basis_angle(a: Basis, b: Basis) -> f64 {
 }
 
 /// Linearly blends and Gram-Schmidt orthonormalizes two close orthonormal bases
-/// (`t` in `0..=1`), preserving exact handedness for both RAGE's Z-up (`det = -1`)
+/// (`t` in `0..=1`), preserving exact handedness for both the title's Z-up (`det = -1`)
 /// and standard LH (`det = +1`) bases.
 fn slerp_basis(a: Basis, b: Basis, t: f64) -> Basis {
     let lerp = |u: [f64; 3], v: [f64; 3]| [
@@ -1152,10 +1152,10 @@ fn slerp_basis(a: Basis, b: Basis, t: f64) -> Basis {
     [right, up, fwd]
 }
 
-/// Applies RAGE's `(dHeading, dPitch)` look delta (radians) to a camera basis
+/// Applies the title's `(dHeading, dPitch)` look delta (radians) to a camera basis
 /// `[right, up, fwd]`:
 /// - `d_heading`: right-handed rotation around world `+Z` when upright (`up[2] > 0.5`),
-///   matching RAGE's Z-up spherical look camera (`d_heading < 0` turns right, zero horizon roll).
+///   matching the title's Z-up spherical look camera (`d_heading < 0` turns right, zero horizon roll).
 ///   Falls back to local `up` yaw when inverted/steeply rolled.
 /// - `d_pitch`: local pitch around `right` (`d_pitch > 0` tilts `fwd` toward `up`),
 ///   clamped to keep `|fwd[2]| <= 0.985` (~80°) so zenith/nadir never flips.
@@ -1510,7 +1510,7 @@ mod tests {
 
     #[test]
     fn heading_pitch_and_slerp_preserve_rage_z_up_handedness() {
-        // RAGE Z-up camera facing North (+Y): right=+X, up=+Z, fwd=+Y (det = -1).
+        // title Z-up camera facing North (+Y): right=+X, up=+Z, fwd=+Y (det = -1).
         let north: Basis = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
         let det = |b: Basis| dot3(b[0], cross3(b[1], b[2]));
         assert!((det(north) - (-1.0)).abs() < 1e-9);
@@ -1528,7 +1528,7 @@ mod tests {
         assert!((up_4[0][0] - 1.0).abs() < 1e-9);
         assert!((det(up_4) - (-1.0)).abs() < 1e-6);
 
-        // Slerp-clamp on RAGE Z-up basis (det = -1) must preserve det = -1 and right direction!
+        // Slerp-clamp on title Z-up basis (det = -1) must preserve det = -1 and right direction!
         let right_12 = apply_heading_pitch(north, (-12.0_f64).to_radians(), 0.0);
         let half = slerp_basis(north, right_12, 0.5);
         assert!((det(half) - (-1.0)).abs() < 1e-6, "slerp flipped Z-up handedness: det={}", det(half));

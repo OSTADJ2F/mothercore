@@ -1120,7 +1120,7 @@ extern "system" fn pager_span_encode(_address: u64, _size: u64) -> u64 {
 }
 
 /// In place of `xmem_readback_item_alloc_dest_q(item)` (0x1409799E0, read
-/// in its disassembly): it sizes the item and says where the CPU reads the
+/// in the title code): it sizes the item and says where the CPU reads the
 /// texture, as the title's does with three differences. The copy into a
 /// block of the general heap is made whenever `tex_readback_copy_wanted_q`
 /// says so (the title's test that window A is not window B is gone: the
@@ -1142,7 +1142,7 @@ extern "system" fn readback_dest(item: *mut u8) -> u64 {
     let calls = &g.readback;
     let at = |rva: usize| g.base + rva;
     // SAFETY: the title's functions at their offsets in this build, with
-    // the signatures read in their disassembly.
+    // the signatures observed in the title code.
     let (substitute, blocks, bits, getter, set_getter, copy_wanted, new16, plain_size) = unsafe {
         (
             std::mem::transmute::<usize, extern "system" fn(u32) -> u32>(at(calls.substitute)),
@@ -2094,7 +2094,7 @@ fn publish_sim_viewport_post(pre: Option<(i32, mothercore_hle::dlssfg::Camera)>)
             ((base + v.index[1]) as *const i32).read_volatile(),
         )
     };
-    // Self-detect whether RAGE swapped `v.index[0] <-> v.index[1]` at the end
+    // Self-detect whether the title swapped `v.index[0] <-> v.index[1]` at the end
     // of `ingame_ticking` (meaning `pre.0` holds the freshly written camera and
     // `after_idx0` now points to stale `N-1`) or wrote into `after_idx0`.
     let chosen = if let Some((before_idx0, before_cam0)) = pre {

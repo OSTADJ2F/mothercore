@@ -296,7 +296,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         let dir = d.join("target").join("release");
         let home = d.join("localappdata").join("mothercore");
-        let legacy = dir.join("data").join("7952987A");
+        let legacy = dir.join("data").join("ABCDEF01");
         std::fs::create_dir_all(legacy.join("saves").join("0009000000000001").join("slot").join("v1")).unwrap();
         std::fs::write(legacy.join("saves").join("0009000000000001").join("slot").join("v1").join("0"), b"save").unwrap();
         let layer = Layer {
@@ -306,7 +306,7 @@ mod tests {
             home: home.clone(),
         };
         let root = Root { dir: dir.clone(), layer: Some(layer), packaged: false, version: "test".into() };
-        let found = legacy_saves(&root, "7952987A").expect("legacy saves");
+        let found = legacy_saves(&root, "ABCDEF01").expect("legacy saves");
         assert_eq!(found.path, legacy);
         assert_eq!(found.files, 1);
         // When the active home is the build folder itself, it is not a separate legacy folder.
@@ -316,7 +316,7 @@ mod tests {
             packaged: true,
             version: "test".into(),
         };
-        assert_eq!(legacy_saves(&same, "7952987A"), None);
+        assert_eq!(legacy_saves(&same, "ABCDEF01"), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 

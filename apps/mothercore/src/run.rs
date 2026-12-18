@@ -266,7 +266,7 @@ pub fn run(
     mothercore_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     mothercore_hle::settings::load(mothercore_hle::runtime::title().settings_file());
-    // Shared overlay settings (`settings.ini` `[layer]`): Full/classic, Medium/steam,
+    // Shared overlay settings (`settings.ini` `[layer]`): Full/classic, Medium/wide,
     // Small/mini, and whether the overlay shows at start.
     let overlay_style = mothercore_hle::settings::shared_value(&settings, "overlay_style");
     let perf_overlay = mothercore_hle::settings::shared_value(&settings, "perf_overlay");

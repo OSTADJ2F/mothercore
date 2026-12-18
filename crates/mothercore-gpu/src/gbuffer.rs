@@ -1,4 +1,4 @@
-//! GTA VI G-buffer MRT discovery and one-shot GPU readback dumper
+//! Title G-buffer MRT discovery and one-shot GPU readback dumper
 //! (`MOTHERCORE_GBUFFER_DUMP`).
 //!
 //! When `MOTHERCORE_GBUFFER_DUMP` is unset (the default), [`enabled`] is a single
@@ -112,7 +112,7 @@ pub(crate) fn should_track() -> bool {
     enabled() || crate::dlssd::active() || crate::dlssd::requested()
 }
 
-/// Title resource pointers for the 3 primary GTA VI RAGE G-buffer MRTs
+/// Title resource pointers for the 3 primary title G-buffer MRTs
 /// needed by DLSS Ray Reconstruction (Pass 3 `rtv0..2`):
 /// - `diffuse`: `t160` (`R8G8B8A8_TYPELESS`/UNORM/SRGB, sRGB diffuse albedo + alpha)
 /// - `normal_roughness`: `t140` (`R8G8B8A8_UNORM`, `.x`=smoothness, `.yzw`=12:12 oct normal)
@@ -343,13 +343,13 @@ fn should_trigger_dump(dispatch_count: u64, passes: &[MrtPass], render: [u32; 2]
     select_primary_pass(passes, render)
 }
 
-/// True for the RGBA8 formats RAGE uses on G-buffer targets `rtv0..2`
+/// True for the RGBA8 formats the title uses on G-buffer targets `rtv0..2`
 /// (`R8G8B8A8_TYPELESS`, `R8G8B8A8_UNORM`, `R8G8B8A8_UNORM_SRGB`).
 fn is_gbuffer_rgba8(fmt: u32) -> bool {
     matches!(fmt, 27 | 28 | 29)
 }
 
-/// Selects the GTA VI RAGE G-buffer MRT pass from `passes` for live DLSS-RR
+/// Selects the title G-buffer MRT pass from `passes` for live DLSS-RR
 /// unpacking, matching Pass 3's empirically verified fingerprint:
 /// - `matches_render(render)` and `rtvs.len() >= 3`
 /// - `rtvs[0..3]` formats in `[27, 28, 29]` (`R8G8B8A8_TYPELESS/UNORM/SRGB`)
@@ -1630,7 +1630,7 @@ fn unpack_flags(has_camera: bool, has_reactive: bool, has_hit_distance: bool) ->
         | (u32::from(has_hit_distance) << 2)
 }
 
-/// Empirically verified GTA VI RAGE G-buffer unpack shader (`cs_5_1`):
+/// Empirically verified title G-buffer unpack shader (`cs_5_1`):
 /// - `t0` (`rtv0` / `t160`): sRGB diffuse albedo -> IEC `srgb_to_linear` (unless HW sRGB SRV)
 /// - `t1` (`rtv1` / `t140`): `.x` smoothness (`roughness = 1 - x` packed into `uNormals.w`), `.yzw` 24-bit 12:12 octahedral Z-up world normal
 /// - `t2` (`rtv2` / `te0`): double-sqrt perceptual specular F0 -> `y^2 * (2 - y^2)` -> NVIDIA `EnvBRDFApprox2`
@@ -1723,7 +1723,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     }
 
     // Optional specular hit-distance point-resample runs for both sky and geometry.
-    // RAGE writes -1.0 on reflection miss; map negative / NaN / Inf to fp16 max
+    // The title writes -1.0 on reflection miss; map negative / NaN / Inf to fp16 max
     // (65504.0 = far/sky miss per DLSS-RR convention) and clamp valid hits to fp16.
     if ((Flags & 4u) != 0u)
     {
@@ -2085,7 +2085,7 @@ fn warn_unpack_none_once(bit: u32, reason: &str) {
     }
 }
 
-/// Runs the G-buffer unpack compute pass on `list`, converting RAGE's packed
+/// Runs the G-buffer unpack compute pass on `list`, converting the title's packed
 /// `rtv0..2` into linear `diffuse_albedo`, `specular_albedo` (`EnvBRDFApprox2`),
 /// `normals` (with roughness packed in `.w` for `PackedInNormalsW`), optional
 /// resampled `specular_hit_distance`, and optional HDR luma `reactive_mask`
@@ -2374,7 +2374,7 @@ pub(crate) fn unpack_frame(
 
     crate::cardzones::own(list, "layer: G-buffer unpack for DLSS-RR");
     #[cfg(feature = "diagnostics")]
-    list.note_op(|| "G-buffer unpack (ours): RAGE MRT rtv0..2 -> linear DLSS-RR inputs".to_owned());
+    list.note_op(|| "G-buffer unpack (ours): title MRT rtv0..2 -> linear DLSS-RR inputs".to_owned());
 
     let cmd = &list.list;
     // SAFETY: open host command list; ring-buffered descriptor slots in our
@@ -2828,7 +2828,7 @@ mod tests {
 
     #[test]
     fn select_gbuffer_pass_prefers_pass3_over_pass5_and_pass2() {
-        // Fixtures matching the live 2000x832 GTA VI Phase 0 manifest.
+        // Fixtures matching the live 2000x832 title manifest.
         let render = [2000, 832];
         let depth_ptr: usize = 0x15f96212410;
         let vectors_ptr: usize = 0x162b956ca20;

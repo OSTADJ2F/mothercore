@@ -1,4 +1,4 @@
-//! The compact Steam-style performance bar: a two-row translucent top-bar pill painted from
+//! The compact Wide-style performance bar: a two-row translucent top-bar pill painted from
 //! Mothercore's live telemetry. Row 1 keeps the primary FPS/frame/GPU/VRAM/PSO bar; Row 2 is a
 //! smaller sub-row with resolution/HDR, RT, upscaler and PSO readouts. Hand-written in Rust for
 //! Mothercore; layout is inspired only by the general shape of compact game-overlay bars.
@@ -78,8 +78,8 @@ fn vram_text(s: &MediumSnapshot) -> String {
     }
 }
 
-/// Paints the compact Steam-style bar. Returns the canvas (width and height scaled by the output
-/// height and the overlay scale) for [`super::show_steam`] to blend over the output.
+/// Paints the compact Wide-style bar. Returns the canvas (width and height scaled by the output
+/// height and the overlay scale) for [`super::show_wide`] to blend over the output.
 pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     let scale = crate::overlay::panels::scale();
     let k = (s.height as f32 / 1080.0).clamp(0.65, 2.2) * scale;
@@ -337,7 +337,7 @@ mod tests {
     /// Both states paint, fit a compact bar, and the PSO Compiling status pill appears only when
     /// pipelines are actively being made.
     #[test]
-    fn steam_bar_paints_compact_and_reacts_to_pso_state() {
+    fn wide_bar_paints_compact_and_reacts_to_pso_state() {
         let idle = paint(&sample(false));
         let compiling = paint(&sample(true));
         assert!(idle.w > 500 && idle.w < 1500, "idle width {}", idle.w);
@@ -345,7 +345,7 @@ mod tests {
         assert!(idle.px.iter().any(|&b| b != 0));
         assert!(compiling.px.iter().any(|&b| b != 0));
         assert!(compiling.w > idle.w, "compiling bar should be wider for the PSO count: {} vs {}", compiling.w, idle.w);
-        if let Some(path) = std::env::var_os("MOTHERCORE_STEAM_PICTURE") {
+        if let Some(path) = std::env::var_os("MOTHERCORE_WIDE_PICTURE") {
             let c = &compiling;
             let mut out = format!("P6 {} {} 255\n", c.w, c.h).into_bytes();
             for p in c.px.chunks_exact(4) {
@@ -353,7 +353,7 @@ mod tests {
                 let mix = |o: u32, ch: u8| ((u32::from(ch) + o * (255 - a) / 255).min(255)) as u8;
                 out.extend([mix(20, p[0]), mix(24, p[1]), mix(32, p[2])]);
             }
-            std::fs::write(std::path::PathBuf::from(path), out).expect("steam picture written");
+            std::fs::write(std::path::PathBuf::from(path), out).expect("wide picture written");
         }
     }
 }

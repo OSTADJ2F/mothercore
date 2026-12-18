@@ -518,9 +518,9 @@ fn write_zip_unique_with(
 /// The controls file mothercore reads, the first of its places that is a file,
 /// in the order `gameinput::mouse` tries them: `MOTHERCORE_CONTROLS_INI`
 /// (`explicit`, trimmed), `<root>\controls.ini`,
-/// `<root>\data\7952987A\controls.ini`, `<bin>\controls.ini`, the working
+/// `<root>\data\<title-id>\controls.ini`, `<bin>\controls.ini`, the working
 /// folder's (`cwd`), then the folder of the title's `settings.ini`
-/// (`settings_dir`: `<data>\7952987A` of the data folder mothercore uses).
+/// (`settings_dir`: `<data>\ABCDEF01` of the data folder mothercore uses).
 fn controls_file(
     explicit: Option<&str>,
     root: &Path,
@@ -529,13 +529,14 @@ fn controls_file(
     settings_dir: Option<&Path>,
 ) -> Option<PathBuf> {
     let explicit = explicit.map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from);
+    let data_controls = std::fs::read_dir(root.join("data"))
+        .ok()
+        .and_then(|rd| rd.flatten().map(|e| e.path().join("controls.ini")).find(|p| p.is_file()));
     explicit
         .into_iter()
-        .chain([
-            root.join("controls.ini"),
-            root.join("data").join("7952987A").join("controls.ini"),
-            bin_dir.join("controls.ini"),
-        ])
+        .chain([root.join("controls.ini")])
+        .chain(data_controls)
+        .chain([bin_dir.join("controls.ini")])
         .chain(cwd.map(|d| d.join("controls.ini")))
         .chain(settings_dir.map(|d| d.join("controls.ini")))
         .find(|p| p.is_file())
@@ -653,7 +654,12 @@ pub fn run() -> Result<()> {
     let env_set = mothercore_core::config::env_path("MOTHERCORE_DATA_DIR").is_some();
     let explicit = std::env::var("MOTHERCORE_CONTROLS_INI").ok();
     let cwd = std::env::current_dir().ok();
-    let settings_dir = configured.as_ref().map(|d| d.join("7952987A"));
+    let settings_dir = configured.as_ref().and_then(|d| {
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        let pick = dirs.iter().find(|p| p.join("settings.ini").is_file() || p.join("controls.ini").is_file()).cloned();
+        pick.or_else(|| dirs.into_iter().next())
+    });
     if let Some(controls) =
         controls_file(explicit.as_deref(), root, bin_dir, cwd.as_deref(), settings_dir.as_deref())
     {
@@ -1039,7 +1045,7 @@ mod place_tests {
     fn the_controls_file_is_the_one_mothercore_reads() {
         let root = scratch("controls");
         let bin = root.join("bin");
-        let title = root.join("data").join("7952987A");
+        let title = root.join("data").join("ABCDEF01");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&title).unwrap();
         assert_eq!(controls_file(None, &root, &bin, None, None), None);
@@ -1067,7 +1073,7 @@ mod place_tests {
         );
         // The folder of the title's settings.ini comes after them all, as in the
         // game's loader: a file there is the one taken when no other place has one.
-        let data = root.join("user-data").join("7952987A");
+        let data = root.join("user-data").join("ABCDEF01");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("controls.ini"), "e").unwrap();
         assert_eq!(

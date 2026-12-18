@@ -7,7 +7,7 @@ mod canvas;
 pub(crate) mod medium;
 mod paint;
 mod small;
-mod steam;
+mod wide;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,9 +34,9 @@ pub(crate) fn show_medium(snap: medium::MediumSnapshot) {
     super::show_painted_in_corner(Arc::new(move |_w, _h| Some((strip.0, strip.1, strip.2.clone()))));
 }
 
-/// Paints and displays the compact Steam-style performance bar in the chosen corner.
-pub(crate) fn show_steam(snap: medium::MediumSnapshot) {
-    let canvas = steam::paint(&snap);
+/// Paints and displays the compact Wide-style performance bar in the chosen corner.
+pub(crate) fn show_wide(snap: medium::MediumSnapshot) {
+    let canvas = wide::paint(&snap);
     let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
     super::show_painted_in_corner(Arc::new(move |_w, _h| Some((strip.0, strip.1, strip.2.clone()))));
 }

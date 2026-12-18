@@ -1,14 +1,14 @@
 //! PlayStation pads read straight from HID: the PS4's DualShock 4 (both
 //! revisions and Sony's wireless adapter) and the PS5's DualSense and
-//! DualSense Edge. They are not XInput devices, so without a remapper (Steam
-//! Input, DS4Windows) XInput never lists them. Reports can be USB or
+//! DualSense Edge. They are not XInput devices, so without a remapper (such as
+//! DS4Windows) XInput never lists them. Reports can be USB or
 //! Bluetooth. A scan thread looks for new pads every [`SCAN`]; each pad has a
 //! reader thread that keeps its latest state until the pad goes away, and
 //! sends the pad the motor speeds the title last asked for. By default XInput
 //! has priority over HID, since a remapper can present the same pad twice.
 //!
 //! Unset, `MOTHERCORE_DS_TRIGGERS` defaults to on when a PlayStation controller is
-//! detected (forwarding the title's PS5 adaptive-trigger effects, light bar, R2
+//! detected (forwarding the title's adaptive-trigger effects, light bar, R2
 //! vehicle notch and PS5 rumble curve); set `0` to turn them off.
 //!
 //! The DualShock 4 reading and the rumble reports (both pads, with the CRC
@@ -512,7 +512,7 @@ const IMAGE_MAX: usize = 0xb06c200;
 
 /// The light bar colour the title's own effects asked for last (target 4 of
 /// its effect objects: type 1 sets the colour from the bytes at +0x10, type 2
-/// puts the default back), as the PS5 build shows it (police lights and the
+/// puts the default back), as the console build shows it (police lights and the
 /// like). Adaptive trigger & lightbar effects. `None`: the pad's
 /// own colour, or `MOTHERCORE_DS_LIGHTBAR`'s.
 static TITLE_LIGHTBAR: std::sync::Mutex<Option<[u8; 3]>> = std::sync::Mutex::new(None);
@@ -566,7 +566,7 @@ pub(super) fn lightbar() -> Option<[u8; 3]> {
     }
 }
 
-/// The colour the PS5 build puts back with a type 2 effect on the light bar.
+/// The colour the console build puts back with a type 2 effect on the light bar.
 const LIGHTBAR_DEFAULT: [u8; 3] = [0, 0, 0x40];
 
 /// Points the title's pad apply at [`apply_hook`], which forwards the effects
@@ -870,9 +870,9 @@ pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadStat
 
 /// How far a DualSense trigger has to travel to read as fully pressed: 95%.
 ///
-/// The Xbox build's input checks ask for a press of very nearly 1.0 in
+/// The desktop build's input checks ask for a press of very nearly 1.0 in
 /// places, and a DualSense trigger often stops a few percent short of its
-/// end: from wear or unit to unit, and further under the PS5 build's
+/// end: from wear or unit to unit, and further under the console build's
 /// resistance, which mothercore adds. One player's L2 read 0.97-0.98 on a normal
 /// full press in any program (1.0 only when forced), peaked at 243-249 of
 /// 255 under a title's resistance, and neither the title's hold-both prompt

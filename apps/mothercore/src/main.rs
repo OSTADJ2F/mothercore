@@ -817,12 +817,12 @@ fn config_shows_the_pipeline_folder_run_uses() {
     use std::ffi::OsStr;
     use std::path::Path;
     let cache = Path::new(r"D:\cache");
-    let ini = Path::new(r"D:\data\7952987A\settings.ini");
+    let ini = Path::new(r"D:\data\ABCDEF01\settings.ini");
     let (dir, from) = pipelines_shown(cache, Some(OsStr::new(r"E:\pc")), Some(r"F:\pc"), Some(ini));
     assert_eq!((dir.as_path(), from.as_str()), (Path::new(r"E:\pc"), "from MOTHERCORE_PIPELINE_CACHE_DIR"));
     let (dir, from) = pipelines_shown(cache, Some(OsStr::new("")), Some(r"F:\pc"), Some(ini));
     assert_eq!(dir, Path::new(r"F:\pc"));
-    assert_eq!(from, r"from pipeline_cache_dir in D:\data\7952987A\settings.ini");
+    assert_eq!(from, r"from pipeline_cache_dir in D:\data\ABCDEF01\settings.ini");
     let (dir, from) = pipelines_shown(cache, None, None, Some(ini));
     assert_eq!((dir, from.as_str()), (cache.join("pipelines"), "the cache's pipelines folder, the default"));
 }

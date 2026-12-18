@@ -1173,7 +1173,11 @@ fn store() -> &'static Mutex<LiveStore> {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(root) = exe.parent().and_then(|p| p.parent()) {
                 candidates.push(root.join("controls.ini"));
-                candidates.push(root.join("data").join("7952987A").join("controls.ini"));
+                if let Ok(entries) = std::fs::read_dir(root.join("data")) {
+                    let mut found: Vec<PathBuf> = entries.flatten().map(|e| e.path().join("controls.ini")).collect();
+                    found.sort();
+                    candidates.extend(found);
+                }
             }
             if let Some(bin) = exe.parent() {
                 candidates.push(bin.join("controls.ini"));
@@ -5309,14 +5313,14 @@ mod tests {
                 bin.clone(),
                 bin.clone(),
             ],
-            std::path::Path::new("/data/7952987A/settings.ini"),
+            std::path::Path::new("/data/ABCDEF01/settings.ini"),
         );
         assert_eq!(
             got,
             vec![
                 PathBuf::from("/mothercore/controls.ini"),
                 bin,
-                PathBuf::from("/data/7952987A/controls.ini"),
+                PathBuf::from("/data/ABCDEF01/controls.ini"),
             ]
         );
     }
@@ -5338,7 +5342,7 @@ mod tests {
     #[test]
     fn first_controls_takes_the_first_readable_file_even_when_empty() {
         let root = std::env::temp_dir().join(format!("mothercore-controls-first-{}", std::process::id()));
-        let (high, data) = (root.join("mothercore"), root.join("data").join("7952987A"));
+        let (high, data) = (root.join("mothercore"), root.join("data").join("ABCDEF01"));
         std::fs::create_dir_all(&high).unwrap();
         std::fs::create_dir_all(&data).unwrap();
         let missing = root.join("bin").join("controls.ini");

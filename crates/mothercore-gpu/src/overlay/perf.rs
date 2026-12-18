@@ -29,20 +29,20 @@ pub enum Size {
     Medium = 2,
 }
 
-/// The overlay's look: the stock Cyber-Glass Classic HUD, or the compact Steam-style bar.
+/// The overlay's look: the stock Cyber-Glass Classic HUD, or the compact Wide-style bar.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Style {
     Classic,
-    Steam,
+    Wide,
     Mini,
 }
 
 impl Style {
-    /// Shared `overlay_style` / `MOTHERCORE_OVERLAY_STYLE`: `classic` (Full), `steam` (Medium),
+    /// Shared `overlay_style` / `MOTHERCORE_OVERLAY_STYLE`: `classic` (Full), `wide` (Medium),
     /// `mini` (Small); aliases `full`, `medium`, `small` are accepted.
     pub fn of(value: &str) -> Style {
         match value.trim().to_ascii_lowercase().as_str() {
-            "steam" | "medium" => Style::Steam,
+            "wide" | "medium" => Style::Wide,
             "mini" | "small" => Style::Mini,
             _ => Style::Classic,
         }
@@ -56,7 +56,7 @@ static STYLE: AtomicU32 = AtomicU32::new(0);
 pub fn set_style(style: Style) {
     STYLE.store(match style {
         Style::Classic => 1,
-        Style::Steam => 2,
+        Style::Wide => 2,
         Style::Mini => 3,
     }, Ordering::Relaxed);
 }
@@ -65,14 +65,14 @@ pub fn set_style(style: Style) {
 pub fn style() -> Style {
     match STYLE.load(Ordering::Relaxed) {
         1 => Style::Classic,
-        2 => Style::Steam,
+        2 => Style::Wide,
         3 => Style::Mini,
         _ => Style::of(&std::env::var("MOTHERCORE_OVERLAY_STYLE").unwrap_or_default()),
     }
 }
 
 /// Applies the shared `settings.ini` overlay keys at startup: `overlay_style`
-/// (`classic`/`steam`/`mini`) and `perf_overlay` (off/on or legacy `mini`).
+/// (`classic`/`wide`/`mini`) and `perf_overlay` (off/on or legacy `mini`).
 pub fn configure(overlay_style: Option<&str>, perf_overlay: Option<&str>) {
     let mut style_given = false;
     if let Some(style) = overlay_style {
@@ -90,7 +90,7 @@ pub fn configure(overlay_style: Option<&str>, perf_overlay: Option<&str>) {
         if matches!(lower.as_str(), "mini" | "small") {
             set_style(Style::Mini);
         } else if !style_given && lower == "medium" {
-            set_style(Style::Steam);
+            set_style(Style::Wide);
         }
         set_start_size(size);
     }
@@ -322,9 +322,9 @@ pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
 pub(crate) use sampler::frame;
 
 #[test]
-fn overlay_style_parses_steam_and_defaults_classic() {
-    assert_eq!(Style::of("steam"), Style::Steam);
-    assert_eq!(Style::of(" Steam "), Style::Steam);
+fn overlay_style_parses_wide_and_defaults_classic() {
+    assert_eq!(Style::of("wide"), Style::Wide);
+    assert_eq!(Style::of(" Wide "), Style::Wide);
     assert_eq!(Style::of(""), Style::Classic);
     assert_eq!(Style::of("classic"), Style::Classic);
     assert_eq!(Style::of("other"), Style::Classic);
@@ -472,7 +472,7 @@ mod sampler {
         }
         let snap = s.medium_snapshot();
         match super::style() {
-            super::Style::Steam => super::super::painted::show_steam(snap),
+            super::Style::Wide => super::super::painted::show_wide(snap),
             super::Style::Classic | super::Style::Mini => super::super::painted::show_medium(snap),
         }
     }

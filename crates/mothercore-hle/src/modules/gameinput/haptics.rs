@@ -1,13 +1,13 @@
 //! DualSense haptics (`MOTHERCORE_DS_HAPTICS`, default on when a PlayStation
-//! controller is detected; `0` disables): the PS5 build's haptic sounds,
+//! controller is detected; `0` disables): the title's haptic sounds,
 //! played on the controller's actuators for Mothercore GameInput
 //! (Windows only).
 //!
-//! Sounds meant for the pad's actuators carry effect route 7, which both
-//! builds' mixers send to the `PadHaptics` mix group. A mix group is one of
+//! Sounds meant for the pad's actuators carry effect route 7, which the
+//! title's mixers send to the `PadHaptics` mix group. A mix group is one of
 //! the title's software submixes: per channel, a buffer of 256 floats each
 //! mixer frame (pointers at group+0x670, channel count at group+0x7d0). The
-//! PS5 build hands that stereo submix to its pad's haptics port; the Xbox
+//! console build hands that stereo submix to its pad's haptics port; the other
 //! build makes the same group but gives it no output (no sends, nothing at
 //! group+0x7b0), so it reaches no speaker.
 //!
@@ -23,7 +23,7 @@
 //! Gain: the title's audio settings give haptics +14 dB on PC with a PS5
 //! controller (`Haptics_PC_With_PS5_Controller_Gain`, our case: Windows
 //! audio to the controller) and +20 dB on the PS5 (`Haptics_PS5_Gain`); the
-//! Xbox build applies neither. The default is +8 dB: in play the group peaks
+//! desktop build applies neither. The default is +8 dB: in play the group peaks
 //! around -5 dBFS, so +14 clips the loudest events, and +8 felt right on a
 //! wired pad. `MOTHERCORE_HAPTICS_GAIN_DB` overrides it. `MOTHERCORE_HAPTICS_LOG=1`
 //! logs the group's state once and the levels and frame counts every few

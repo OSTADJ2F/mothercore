@@ -5510,7 +5510,7 @@ impl State {
             .collect()
     }
 
-    /// Observes known GTA VI compute dispatches to capture the RT reflection
+    /// Observes known title compute dispatches to capture the RT reflection
     /// specular hit-distance texture and fallback camera view constants for
     /// DLSS Ray Reconstruction. Zero-cost fast return when tracking is off.
     fn observe_rr_dispatch(&self, p: &HostPipeline) {

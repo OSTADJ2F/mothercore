@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Signature of the title's spatial audio initializer (`0x1E7_F580` on 1.0.2.1).
 ///
-/// Register layout verified from disassembly:
+/// Register layout verified against the title code:
 /// - `rcx`: `this`
 /// - `rdx`: `IMMDevice*`
 /// - `r8d`: `headphones` flag (`0` or `1`)

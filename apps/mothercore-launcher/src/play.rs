@@ -162,7 +162,7 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     // V-Sync: the F10 menu's own switch (each present waits for the screen's refresh).
     file.push(("vsync", s.get("vsync").into()));
     // Shared launcher/F10/runtime schema in `settings.ini` (`[layer]`): profile, gate override,
-    // overlay mode (Full=classic, Medium=steam, Small=mini) and whether the panel shows at start.
+    // overlay mode (Full=classic, Medium=wide, Small=mini) and whether the panel shows at start.
     file.push(("profile", s.get("console").into()));
     file.push((
         "allow_gate_violations",
@@ -171,7 +171,7 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     file.push((
         "overlay_style",
         match s.get("overlay_style") {
-            "steam" => "steam",
+            "wide" => "wide",
             "mini" => "mini",
             _ => "classic",
         }
@@ -340,7 +340,7 @@ pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dls
     }
     if let Some(v) = st("overlay_style").or_else(|| mn("overlay_style")) {
         let mode = match v.to_ascii_lowercase().as_str() {
-            "steam" | "medium" => "steam",
+            "wide" | "medium" => "wide",
             "mini" | "small" => "mini",
             _ => "classic",
         };
@@ -741,7 +741,7 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     let bin = &layer.bin;
     set(&mut e, "MOTHERCORE_GAME_DIR", s.get("game_dir").trim().to_owned());
     let overlay_style = match s.get("overlay_style") {
-        "steam" => "steam",
+        "wide" => "wide",
         "mini" => "mini",
         _ => "classic",
     };
@@ -757,10 +757,6 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     }
     if s.on("skip_intro") {
         set(&mut e, "MOTHERCORE_SKIP_INTRO", "1".into());
-    }
-    if s.on("owned_dlc") {
-        // The Ultimate Edition upgrade and the Vice City Pack, declared owned (xstore durables).
-        set(&mut e, "MOTHERCORE_OWNED", "9PN4LLBR8RCH,9PLVSSH8849X".into());
     }
     match s.get("window_mode") {
         "fullscreen" => set(&mut e, "MOTHERCORE_DISPLAY_MODE", "fullscreen".into()),
@@ -1297,8 +1293,8 @@ mod tests {
         let home = dir.join("home");
         let game = dir.join("game");
         std::fs::create_dir_all(&game).unwrap();
-        std::fs::write(game.join("MicrosoftGame.config"), "<TitleId>7952987A</TitleId>").unwrap();
-        let data = home.join("data").join("7952987A");
+        std::fs::write(game.join("MicrosoftGame.config"), "<TitleId>ABCDEF01</TitleId>").unwrap();
+        let data = home.join("data").join("ABCDEF01");
         std::fs::create_dir_all(&data).unwrap();
         let settings_ini = data.join("settings.ini");
         std::fs::write(&settings_ini, "").unwrap();
@@ -1375,18 +1371,18 @@ mod tests {
         };
         // Another install, and the saves here (a container's newer version than the import's).
         let other = d.join("other");
-        write(other.join("data").join("7952987A").join("saves").join("c").join("v1").join("0"), "theirs");
-        write(other.join("data").join("7952987A").join("storage").join("s"), "their storage");
-        let data = d.join("home").join("data").join("7952987A");
+        write(other.join("data").join("ABCDEF01").join("saves").join("c").join("v1").join("0"), "theirs");
+        write(other.join("data").join("ABCDEF01").join("storage").join("s"), "their storage");
+        let data = d.join("home").join("data").join("ABCDEF01");
         write(data.join("saves").join("c").join("v2").join("0"), "ours");
         write(data.join("storage").join("s"), "our storage");
         write(data.join("settings.ini"), "kept");
         // Found from the install, its data folder, the title's folder and its saves folder.
-        let from = other.join("data").join("7952987A");
+        let from = other.join("data").join("ABCDEF01");
         for picked in [other.clone(), other.join("data"), from.clone(), from.join("saves")] {
-            assert_eq!(saves_source(&picked, "7952987A").as_deref(), Some(from.as_path()), "{picked:?}");
+            assert_eq!(saves_source(&picked, "ABCDEF01").as_deref(), Some(from.as_path()), "{picked:?}");
         }
-        assert_eq!(saves_source(&d, "7952987A"), None);
+        assert_eq!(saves_source(&d, "ABCDEF01"), None);
         let backups = d.join("home").join("backups");
         let kept = replace_saves(&from, &data, &backups, "1").unwrap().unwrap();
         // The import whole: our newer version gone, theirs alone; the settings untouched.
@@ -1397,7 +1393,7 @@ mod tests {
         assert!(!data.join("saves.import").exists());
         // Ours backed up, and found again there to go back to.
         assert_eq!(std::fs::read_to_string(kept.join("saves").join("c").join("v2").join("0")).unwrap(), "ours");
-        assert_eq!(saves_source(&kept, "7952987A").as_deref(), Some(kept.as_path()));
+        assert_eq!(saves_source(&kept, "ABCDEF01").as_deref(), Some(kept.as_path()));
         replace_saves(&kept, &data, &backups, "2").unwrap();
         assert_eq!(std::fs::read_to_string(data.join("saves").join("c").join("v2").join("0")).unwrap(), "ours");
         assert!(!data.join("saves").join("c").join("v1").exists());
@@ -1551,9 +1547,9 @@ mod tests {
         let d = scratch("ultra-off");
         let game = d.join("game");
         std::fs::create_dir_all(&game).unwrap();
-        std::fs::write(game.join("MicrosoftGame.config"), "<Game><TitleId>7952987A</TitleId></Game>").unwrap();
+        std::fs::write(game.join("MicrosoftGame.config"), "<Game><TitleId>ABCDEF01</TitleId></Game>").unwrap();
         let layer = layer_in(&d, false, false);
-        let data = d.join("data").join("7952987A");
+        let data = d.join("data").join("ABCDEF01");
         std::fs::create_dir_all(&data).unwrap();
         let ini = data.join("settings.ini");
         // As the game's own file has them: under `[untested]`; one level F10 set to another since.

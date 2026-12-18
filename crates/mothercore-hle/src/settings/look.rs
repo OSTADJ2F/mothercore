@@ -746,7 +746,7 @@ fn view(s: &mut State) -> View {
         super::extra::STARTS[i].values[super::extra::current(s, i)].0
     });
     let badge_overlay = match overlay_value {
-        Some("steam") => "MEDIUM OVERLAY",
+        Some("wide") => "MEDIUM OVERLAY",
         Some("mini") => "SMALL OVERLAY",
         _ => "FULL OVERLAY",
     }

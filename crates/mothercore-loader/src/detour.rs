@@ -18,7 +18,7 @@
 //!
 //! shortcut: there is no instruction decoder here. The caller names the
 //! displaced bytes (whole instructions, five bytes or more, from the
-//! disassembly of the one build the hook is for), and they are compared
+//! layout of the one build the hook is for), and they are compared
 //! with the image before anything is written, so another build is refused
 //! and not broken. A moved instruction needs one thing changed, a
 //! RIP-relative displacement, and the caller says where those lie.

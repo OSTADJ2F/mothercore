@@ -1,6 +1,5 @@
-// mvfg.hlsl - mothercore's own frame generation from the title's motion vectors and depth (crate::mvfg). Ported from the
-// PS5 frame generator of the same title (ps5-mvfg fork, native/m3b3/mvfg.comp); the rules and their numbers were tuned
-// there against real frames. One source, compiled once per pass with PASS defined.
+// mvfg.hlsl - mothercore's own frame generation from the title's motion vectors and depth (crate::mvfg). The rules and
+// their numbers were tuned against real frames during development. One source, compiled once per pass with PASS defined.
 //
 // Convention: motion vectors in render pixels after the title's scale, pointing from frame B (the newer, t = 1) to
 // frame A (the older, t = 0): A(p + m(p)) = B(p). Depth is kept as rz, 1 at the near plane and 0 at the far one
