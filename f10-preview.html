@@ -1,0 +1,1221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mothercore F10 Menu Preview — Current vs Proposed</title>
+<style>
+  :root {
+    --bg: #06090e;
+    --panel: #0d141d;
+    --panel-2: #111b27;
+    --line: rgba(148, 180, 214, .16);
+    --line-strong: rgba(148, 180, 214, .28);
+    --text: #eef5fc;
+    --sub: #9eb2c8;
+    --dim: #6f8398;
+    --cyan: #38e8ff;
+    --cyan-soft: rgba(56, 232, 255, .12);
+    --coral: #f26c5b;
+    --amber: #fbbf24;
+    --amber-soft: rgba(251, 191, 36, .12);
+    --red: #fb7185;
+    --good: #34d399;
+    --purple: #c4b5fd;
+    --accent: #ff7a1a;
+    --accent-soft: rgba(255, 122, 26, .13);
+    --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+    --font-cond: "Bahnschrift SemiBold Condensed", "Bahnschrift", "Arial Narrow", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font-ui); }
+  button, select, input { font: inherit; }
+  button { color: inherit; }
+
+  /* ---------- Preview toolbar (not part of either menu) ---------- */
+  .toolbar {
+    position: sticky; top: 0; z-index: 50;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px;
+    padding: 12px 18px; background: #090e15; border-bottom: 1px solid #1b2838;
+    box-shadow: 0 8px 24px rgba(0,0,0,.35);
+  }
+  .tb-title { display: flex; flex-direction: column; gap: 2px; margin-right: 6px; }
+  .tb-title strong { font: 700 13px var(--font-mono); letter-spacing: .08em; color: var(--text); }
+  .tb-title span { font-size: 11px; color: var(--dim); }
+  .tb-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tb-label { color: var(--dim); font: 600 10px var(--font-mono); letter-spacing: .1em; text-transform: uppercase; }
+  .seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 8px; background: #0d1622; border: 1px solid #213249; }
+  .seg-btn {
+    border: 0; border-radius: 6px; padding: 6px 11px; cursor: pointer;
+    background: transparent; color: #9ab0c7; font: 600 12px var(--font-ui);
+  }
+  .seg-btn:hover { color: #eef5fc; background: rgba(255,255,255,.05); }
+  .seg-btn.active { color: #0a1017; background: linear-gradient(180deg, #58efff, #23cfe8); box-shadow: inset 0 1px 0 rgba(255,255,255,.45); }
+  .tb-hint { margin-left: auto; color: var(--dim); font: 500 11px var(--font-mono); }
+  .tb-hint b { color: var(--cyan); font-weight: 600; }
+
+  /* ---------- Workspace ---------- */
+  .workspace {
+    display: grid; gap: 18px; padding: 18px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start;
+  }
+  .workspace[data-view="current"], .workspace[data-view="proposed"] { grid-template-columns: minmax(0, 1fr); }
+  .workspace[data-view="current"] .mode-card[data-mode="proposed"],
+  .workspace[data-view="proposed"] .mode-card[data-mode="current"] { display: none; }
+  .mode-card { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+  .mode-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 2px; }
+  .mode-head h2 { margin: 0; font: 700 11px var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: #b8cce0; }
+  .mode-head .pill { font: 600 10px var(--font-mono); color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 3px 8px; }
+
+  .stage {
+    position: relative; width: 100%; aspect-ratio: 16 / 9; min-height: 620px;
+    border-radius: 12px; overflow: hidden; border: 1px solid #213043;
+    box-shadow: 0 18px 50px rgba(0,0,0,.45);
+    isolation: isolate; background: #0a1119;
+  }
+  .game-frame {
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(520px 250px at 73% 30%, rgba(255, 150, 74, .38), transparent 68%),
+      radial-gradient(700px 360px at 18% 86%, rgba(18, 108, 156, .38), transparent 72%),
+      linear-gradient(180deg, #101d2d 0%, #1b2b3c 34%, #16202c 52%, #090e14 100%);
+  }
+  .game-frame svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .game-frame::after {
+    content: ""; position: absolute; inset: 0;
+    background: repeating-linear-gradient(115deg, rgba(255,255,255,.018) 0 1px, transparent 1px 8px);
+    mix-blend-mode: screen; pointer-events: none;
+  }
+  .frame-caption {
+    position: absolute; left: 12px; bottom: 9px; z-index: 2;
+    font: 600 9px var(--font-mono); letter-spacing: .1em; text-transform: uppercase;
+    color: rgba(190, 214, 236, .42); pointer-events: none;
+  }
+
+  /* ============================================================
+     CURRENT F10 — faithful low-res mock of look.rs paint()
+     ============================================================ */
+  .current-menu {
+    position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column;
+    padding: 3.2% 3.4% 2.2%;
+    background: linear-gradient(135deg, rgba(13,20,30,.80) 0%, rgba(20,38,54,.80) 54%, rgba(10,16,24,.80) 100%);
+    color: #f1f5f9; font-family: Verdana, Tahoma, sans-serif; font-size: clamp(7px, .78vw, 11px);
+  }
+  .cur-header { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+  .cur-logo {
+    width: 24px; height: 24px; border-radius: 50%; flex: 0 0 auto;
+    background: radial-gradient(circle at 35% 30%, #fff0c2, #ff8a3d 45%, #7a2f12 70%, #1a0d08);
+    box-shadow: 0 0 0 1px rgba(255,255,255,.25);
+  }
+  .cur-title { font: 700 clamp(10px, 1.45vw, 19px)/1 "Bahnschrift SemiBold Condensed", "Arial Narrow", sans-serif; letter-spacing: .6px; color: #f1f5f9; white-space: nowrap; }
+  .cur-title small { margin-left: 8px; font-size: .55em; color: #38e8ff; letter-spacing: .8px; }
+  .cur-playtime { margin-left: auto; color: #38e8ff; font-size: .83em; white-space: nowrap; }
+  .cur-tabs { display: flex; align-items: center; gap: 4px; margin-top: 9px; flex: 0 0 auto; overflow: hidden; }
+  .cur-key { font: 700 clamp(8px, .75vw, 11px) "Bahnschrift SemiBold Condensed", sans-serif; background: #f1f5f9; color: #0a121b; padding: 2px 5px; flex: 0 0 auto; }
+  .cur-tab {
+    border: 0; cursor: pointer; flex: 0 0 auto;
+    padding: clamp(4px, .55vw, 7px) clamp(7px, .95vw, 13px);
+    font: 600 clamp(8px, .95vw, 12px) "Bahnschrift SemiBold Condensed", "Arial Narrow", sans-serif;
+    letter-spacing: .3px; text-transform: uppercase;
+    color: #f1f5f9; background: rgba(241,245,249,.14);
+    clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+  }
+  .cur-tab.active { color: #0a121b; background: #38e8ff; }
+  .cur-body { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: clamp(12px, 2vw, 28px); margin-top: 10px; min-height: 0; flex: 1 1 auto; }
+  .cur-list { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 1px; }
+  .cur-heading { margin: 5px 0 2px; font: 600 clamp(8px, 1vw, 12px) "Bahnschrift SemiBold Condensed", sans-serif; letter-spacing: .4px; text-transform: uppercase; color: #f1f5f9; }
+  .cur-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    min-height: clamp(18px, 2.05vw, 25px); padding: 0 6px; cursor: pointer;
+    border-bottom: 1px solid rgba(241,245,249,.18); background: transparent; color: #f1f5f9;
+    width: 100%; text-align: left; font-family: inherit; font-size: inherit;
+  }
+  .cur-row:hover { background: rgba(255,255,255,.06); }
+  .cur-row.selected { color: #0a121b; background: linear-gradient(90deg, #e6f4f8, #38e8ff); border-bottom-color: transparent; }
+  .cur-row.disabled { color: #8a9bb0; }
+  .cur-row.selected.disabled { color: #2a3a48; }
+  .cur-row-label { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cur-dot { width: 4px; height: 4px; border-radius: 50%; background: #f26c5b; flex: 0 0 auto; }
+  .cur-ctrl { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; white-space: nowrap; }
+  .cur-arrow { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 2px; font-size: .9em; opacity: .9; }
+  .cur-count { font-size: .82em; opacity: .72; }
+  .cur-switch { width: 24px; height: 10px; border-radius: 99px; background: rgba(143,123,150,.95); position: relative; flex: 0 0 auto; }
+  .cur-switch.on { background: #f26c5b; }
+  .cur-switch::after { content: ""; position: absolute; top: 1.5px; left: 2px; width: 7px; height: 7px; border-radius: 50%; background: #e6f4f8; }
+  .cur-switch.on::after { left: 15px; }
+  .cur-row.selected .cur-switch { filter: saturate(1.1) brightness(.9); }
+  .cur-help { min-width: 0; display: flex; flex-direction: column; }
+  .cur-help h3 { margin: 0; font: 600 clamp(9px, 1.1vw, 14px) "Bahnschrift SemiBold Condensed", sans-serif; letter-spacing: .4px; text-transform: uppercase; color: #f1f5f9; }
+  .cur-help .cur-pink { height: 2px; margin: 5px 0 9px; background: #f26c5b; }
+  .cur-help p { margin: 0 0 5px; color: #f1f5f9; font-size: .88em; line-height: 1.45; }
+  .cur-help .cur-note { color: #f26c5b; }
+  .cur-help .cur-note.plain { color: #f1f5f9; }
+  .cur-options { margin-top: 6px; font-size: .88em; color: #f1f5f9; }
+  .cur-option { padding: 2px 0 2px 7px; }
+  .cur-option.current { padding-left: 9px; border-left: 3px solid #f26c5b; background: rgba(241,245,249,.16); color: #e6f4f8; font-weight: 700; }
+  .cur-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; flex: 0 0 auto; color: #f1f5f9; font-size: .82em; }
+  .cur-foot .hints { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+  .cur-keycap { border: 1px solid #f1f5f9; padding: 1px 4px; margin-right: 4px; font: 600 .85em "Bahnschrift SemiBold Condensed", sans-serif; }
+
+  /* ============================================================
+     PROPOSED F10 — full-screen frosted dark backdrop + panel
+     ============================================================ */
+  .proposed-backdrop {
+    position: absolute; inset: 0; z-index: 3;
+    background: none;
+    display: flex; align-items: center; justify-content: center;
+    padding: 0;
+  }
+  .proposed-shell {
+    width: 60%; height: 82%; max-width: none;
+    display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+    border-radius: 16px; overflow: hidden;
+    -webkit-backdrop-filter: blur(18px) saturate(1.18);
+    backdrop-filter: blur(18px) saturate(1.18);
+    background:
+      linear-gradient(180deg, rgba(19, 29, 42, .88) 0%, rgba(10, 16, 24, .90) 100%);
+    border: 1px solid rgba(148, 186, 220, .23);
+    box-shadow: 0 24px 70px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.09), inset 0 0 0 1px rgba(255,255,255,.025);
+    font-family: var(--font-mono); color: var(--text);
+  }
+  .prop-header {
+    display: flex; align-items: center; gap: 12px; padding: 11px 15px;
+    border-bottom: 1px solid rgba(148, 186, 220, .14);
+    background: linear-gradient(180deg, rgba(26, 39, 55, .62), rgba(13, 21, 31, .25));
+  }
+  .prop-mark {
+    width: 28px; height: 28px; border-radius: 8px; flex: 0 0 auto;
+    display: grid; place-items: center;
+    background: linear-gradient(140deg, #38e8ff 0%, #1687b8 48%, #0b334d 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.45), 0 0 18px rgba(56,232,255,.22);
+  }
+  .prop-mark svg { width: 19px; height: 19px; display: block; }
+  .prop-title { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  .prop-title strong { font: 700 12px var(--font-mono); letter-spacing: .11em; color: var(--text); white-space: nowrap; }
+  .prop-title span { font: 500 8.5px var(--font-mono); letter-spacing: .12em; color: var(--dim); text-transform: uppercase; white-space: nowrap; }
+  .prop-header-spacer { flex: 1 1 auto; }
+  .prop-badge {
+    display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px;
+    border-radius: 5px; font: 700 9px var(--font-mono); letter-spacing: .08em; text-transform: uppercase;
+    border: 1px solid rgba(56,232,255,.35); background: rgba(56,232,255,.10); color: var(--cyan);
+    white-space: nowrap;
+  }
+  .prop-badge .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; box-shadow: 0 0 7px currentColor; }
+  .prop-badge.amber { border-color: rgba(251,191,36,.4); background: rgba(251,191,36,.11); color: var(--amber); }
+  .prop-badge.purple { border-color: rgba(196,181,253,.4); background: rgba(196,181,253,.1); color: var(--purple); }
+  .prop-badge.coral { border-color: rgba(242,108,91,.42); background: rgba(242,108,91,.11); color: var(--coral); }
+  .prop-keycap { font: 600 8.5px var(--font-mono); color: var(--dim); border: 1px solid rgba(148,186,220,.2); border-radius: 4px; padding: 2px 5px; white-space: nowrap; }
+
+  .prop-mid { display: grid; grid-template-columns: 150px minmax(0, 1fr); min-height: 0; }
+  .prop-nav {
+    display: flex; flex-direction: column; gap: 3px; padding: 11px 9px;
+    border-right: 1px solid rgba(148,186,220,.11);
+    background: rgba(7, 12, 19, .28); min-height: 0; overflow: auto;
+  }
+  .prop-nav-label { font: 700 7.5px var(--font-mono); letter-spacing: .14em; color: var(--dim); text-transform: uppercase; padding: 2px 8px 5px; }
+  .prop-nav-btn {
+    display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; cursor: pointer;
+    border: 1px solid transparent; border-radius: 7px; background: transparent;
+    padding: 7px 8px; color: var(--sub); font: 600 9.5px var(--font-mono); letter-spacing: .02em;
+  }
+  .prop-nav-btn:hover { background: rgba(255,255,255,.04); color: var(--text); }
+  .prop-nav-btn.active { color: var(--text); background: linear-gradient(90deg, rgba(56,232,255,.14), rgba(56,232,255,.04)); border-color: rgba(56,232,255,.25); box-shadow: inset 2px 0 0 var(--cyan); }
+  .prop-nav-btn .ico { width: 14px; text-align: center; color: var(--cyan); font-size: 10px; }
+  .prop-nav-note { margin-top: auto; padding: 8px; border-top: 1px solid rgba(148,186,220,.1); color: var(--dim); font-size: 7.8px; line-height: 1.5; }
+
+  .prop-main { min-height: 0; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .prop-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; }
+  .prop-page-head h1 { margin: 0; font: 700 13px var(--font-mono); letter-spacing: .05em; color: var(--text); }
+  .prop-page-head p { margin: 3px 0 0; font: 500 8.6px var(--font-mono); color: var(--dim); line-height: 1.45; max-width: 560px; }
+  .prop-sync-chip { display: inline-flex; align-items: center; gap: 5px; font: 600 7.8px var(--font-mono); color: var(--dim); border: 1px solid rgba(148,186,220,.16); background: rgba(255,255,255,.025); border-radius: 5px; padding: 4px 6px; white-space: nowrap; }
+  .prop-sync-chip b { color: var(--good); font-weight: 600; }
+
+  .prop-layout { display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; }
+  .prop-col { flex: 1 1 300px; min-width: 240px; display: flex; flex-direction: column; gap: 10px; }
+  .prop-card {
+    border-radius: 9px; border: 1px solid rgba(148,186,220,.14);
+    background: linear-gradient(180deg, rgba(22,34,49,.62), rgba(13,21,31,.54));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.035);
+    overflow: hidden;
+  }
+  .prop-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 8px 10px 6px; }
+  .prop-card-head h3 { margin: 0; font: 700 8.5px var(--font-mono); letter-spacing: .12em; text-transform: uppercase; color: var(--sub); }
+  .prop-card-head span { font: 500 7.8px var(--font-mono); color: var(--dim); }
+  .prop-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    min-height: 31px; padding: 5px 10px; border-top: 1px solid rgba(148,186,220,.08);
+    cursor: default;
+  }
+  .prop-row:hover { background: rgba(255,255,255,.025); }
+  .prop-row.focus { background: linear-gradient(90deg, rgba(56,232,255,.09), rgba(56,232,255,.015)); box-shadow: inset 2px 0 0 var(--cyan); }
+  .prop-row.off { opacity: .48; }
+  .prop-row-copy { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .prop-row-label { font: 600 9.3px var(--font-mono); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .prop-row-sub { font: 500 7.5px var(--font-mono); color: var(--dim); line-height: 1.35; }
+  .prop-row-ctrl { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+
+  .prop-select {
+    appearance: none; -webkit-appearance: none; cursor: pointer;
+    max-width: 144px; height: 24px; padding: 0 20px 0 8px; border-radius: 5px;
+    border: 1px solid rgba(148,186,220,.22); background: #0d1722;
+    background-image: linear-gradient(45deg, transparent 50%, var(--sub) 50%), linear-gradient(135deg, var(--sub) 50%, transparent 50%);
+    background-position: calc(100% - 11px) 10px, calc(100% - 7px) 10px;
+    background-size: 4px 4px, 4px 4px; background-repeat: no-repeat;
+    color: var(--text); font: 600 8.5px var(--font-mono); text-overflow: ellipsis;
+  }
+  .prop-select:focus { outline: 1px solid var(--cyan); outline-offset: 1px; }
+  .prop-select:disabled { opacity: .45; cursor: not-allowed; }
+  .prop-num { width: 52px; height: 24px; padding: 0 6px; border-radius: 5px; border: 1px solid rgba(148,186,220,.22); background: #0d1722; color: var(--text); font: 600 8.5px var(--font-mono); text-align: right; font-variant-numeric: tabular-nums; }
+
+  .prop-switch {
+    width: 32px; height: 17px; border-radius: 99px; border: 1px solid rgba(148,186,220,.22);
+    background: #172331; position: relative; cursor: pointer; padding: 0; flex: 0 0 auto;
+  }
+  .prop-switch::after { content: ""; position: absolute; width: 11px; height: 11px; border-radius: 50%; top: 2px; left: 2px; background: #9eb2c8; transition: transform .12s ease, background .12s ease; }
+  .prop-switch.on { background: linear-gradient(180deg, #3ce8ff, #1cacc6); border-color: rgba(56,232,255,.55); }
+  .prop-switch.on::after { transform: translateX(15px); background: #071018; }
+  .prop-switch:disabled { opacity: .35; cursor: not-allowed; }
+  .prop-switch.accent.on { background: linear-gradient(180deg, #ff9a4d, #f06913); border-color: rgba(255,122,26,.55); }
+  .prop-switch.warn.on { background: linear-gradient(180deg, #fbbf24, #e08d04); border-color: rgba(251,191,36,.55); }
+
+  .prop-chips { display: inline-flex; gap: 3px; padding: 2px; border-radius: 6px; background: rgba(6,11,17,.55); border: 1px solid rgba(148,186,220,.14); }
+  .prop-chip {
+    border: 0; cursor: pointer; border-radius: 4px; padding: 4px 7px;
+    background: transparent; color: var(--sub); font: 600 8px var(--font-mono); white-space: nowrap;
+  }
+  .prop-chip:hover { color: var(--text); background: rgba(255,255,255,.05); }
+  .prop-chip.active { color: #071018; background: linear-gradient(180deg, #69f1ff, #2cd1e8); }
+  .prop-chip.accent.active { background: linear-gradient(180deg, #ffab63, #ff7a1a); color: #160b03; }
+  .prop-chip:disabled { opacity: .35; cursor: not-allowed; }
+
+  .profile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; padding: 9px 10px 10px; border-top: 1px solid rgba(148,186,220,.08); }
+  .profile-card {
+    text-align: left; cursor: pointer; border-radius: 7px; padding: 8px 9px;
+    border: 1px solid rgba(148,186,220,.16); background: rgba(9,15,23,.55);
+    display: flex; flex-direction: column; gap: 3px; min-height: 52px;
+  }
+  .profile-card:hover { border-color: rgba(148,186,220,.35); background: rgba(16,26,39,.7); }
+  .profile-card.active { border-color: rgba(56,232,255,.55); background: linear-gradient(180deg, rgba(56,232,255,.12), rgba(56,232,255,.03)); box-shadow: inset 0 1px 0 rgba(255,255,255,.08); }
+  .profile-card .p-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .profile-card .p-name { font: 700 9.5px var(--font-mono); color: var(--text); letter-spacing: .02em; }
+  .profile-card .p-key { font: 500 7px var(--font-mono); color: var(--dim); }
+  .profile-card .p-desc { font: 500 7.4px var(--font-mono); color: var(--sub); line-height: 1.4; }
+  .profile-card.active .p-name { color: var(--cyan); }
+  .profile-card[data-profile="performance"].active { border-color: rgba(251,191,36,.55); background: linear-gradient(180deg, rgba(251,191,36,.12), rgba(251,191,36,.03)); }
+  .profile-card[data-profile="performance"].active .p-name { color: var(--amber); }
+
+  .prop-banner {
+    display: flex; align-items: flex-start; gap: 7px; margin: 0 10px 9px;
+    border: 1px solid rgba(251,191,36,.38); background: linear-gradient(180deg, rgba(251,191,36,.12), rgba(251,191,36,.06));
+    border-radius: 6px; padding: 6px 8px; color: #fde68a; font: 500 8px/1.45 var(--font-mono);
+  }
+  .prop-banner b { color: var(--amber); }
+  .prop-banner.coral { border-color: rgba(242,108,91,.4); background: rgba(242,108,91,.10); color: #fecaca; }
+  .prop-banner.coral b { color: var(--coral); }
+  .prop-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 10px; padding: 8px 10px 10px; border-top: 1px solid rgba(148,186,220,.08); font: 500 8px var(--font-mono); }
+  .prop-summary div { display: flex; justify-content: space-between; gap: 6px; color: var(--dim); }
+  .prop-summary b { color: var(--text); font-weight: 600; text-align: right; }
+
+  .prop-overlay-preview {
+    margin: 0 10px 10px; border-radius: 7px; border: 1px solid rgba(148,186,220,.14);
+    background: linear-gradient(160deg, #16283a, #0a1119); min-height: 66px;
+    position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  }
+  .prop-overlay-preview .fake-game { position: absolute; inset: 0; background: radial-gradient(240px 90px at 72% 30%, rgba(255,130,60,.32), transparent 70%), linear-gradient(160deg, #152b3e, #0b131c); }
+  .hud-sample { position: relative; z-index: 1; font-family: var(--font-mono); }
+  .hud-full { width: 220px; border-radius: 7px; padding: 6px 8px; background: rgba(11,18,28,.9); border: 1px solid rgba(56,232,255,.32); box-shadow: 0 0 18px rgba(56,232,255,.12); }
+  .hud-full .hf-top { display: flex; justify-content: space-between; color: var(--cyan); font: 700 7px var(--font-mono); letter-spacing: .08em; }
+  .hud-full .hf-big { display: flex; align-items: baseline; gap: 8px; margin-top: 2px; color: var(--cyan); font: 700 14px var(--font-mono); }
+  .hud-full .hf-big small { color: var(--coral); font-size: 8px; }
+  .hud-full .hf-bar { display: flex; gap: 3px; margin-top: 4px; }
+  .hud-full .hf-bar i { height: 3px; border-radius: 2px; background: var(--cyan); opacity: .75; }
+  .hud-medium { display: inline-flex; align-items: center; gap: 7px; border-radius: 6px; padding: 5px 8px; background: rgba(8,12,18,.88); border: 1px solid rgba(255,255,255,.14); color: #e6edf3; font: 700 7.5px var(--font-mono); }
+  .hud-medium .hm-big { color: #7dd3fc; font-size: 10px; }
+  .hud-medium .hm-bar { width: 36px; height: 12px; background: repeating-linear-gradient(90deg, #7dd3fc 0 2px, transparent 2px 4px); opacity: .7; }
+  .hud-small { display: inline-flex; align-items: baseline; gap: 5px; border-radius: 5px; padding: 5px 8px; background: rgba(10,16,24,.9); border: 1px solid rgba(44,64,88,.9); color: var(--cyan); font: 700 10px var(--font-mono); }
+  .hud-small span { color: var(--sub); font-weight: 500; font-size: 7.5px; }
+  .hud-small em { color: var(--coral); font-style: normal; }
+
+  .prop-slider-row { display: flex; align-items: center; gap: 7px; }
+  .prop-slider { width: 92px; accent-color: var(--cyan); height: 3px; }
+  .prop-slider.accent { accent-color: var(--accent); }
+
+  .prop-inspector {
+    flex: 1 1 210px; min-width: 190px; max-width: 270px;
+    border-radius: 9px; border: 1px solid rgba(148,186,220,.13);
+    background: linear-gradient(180deg, rgba(17,27,40,.68), rgba(10,16,24,.55));
+    padding: 10px 11px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .prop-inspector h3 { margin: 0; font: 700 8px var(--font-mono); letter-spacing: .13em; text-transform: uppercase; color: var(--sub); }
+  .prop-inspector .rule { height: 1px; background: linear-gradient(90deg, var(--accent), rgba(255,122,26,.15)); }
+  .prop-inspector p { margin: 0; font: 500 8.2px/1.55 var(--font-mono); color: var(--sub); }
+  .prop-inspector .kv { display: flex; justify-content: space-between; gap: 8px; font: 500 8px var(--font-mono); color: var(--dim); }
+  .prop-inspector .kv b { color: var(--text); font-weight: 600; text-align: right; }
+  .prop-inspector textarea, .prop-inspector pre {
+    margin: 0; border-radius: 6px; border: 1px solid rgba(148,186,220,.13);
+    background: rgba(4,8,13,.65); color: #cfe7f7; padding: 7px 8px;
+    font: 500 7.4px/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere;
+    width: 100%; min-height: 132px; resize: none;
+  }
+  .prop-inspector .mini-action {
+    border: 1px solid rgba(148,186,220,.2); border-radius: 5px; background: rgba(255,255,255,.03);
+    color: var(--sub); cursor: pointer; padding: 5px 7px; font: 600 7.8px var(--font-mono); text-align: left;
+  }
+  .prop-inspector .mini-action:hover { color: var(--text); border-color: rgba(56,232,255,.35); }
+
+  .prop-footer {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 8px 14px; border-top: 1px solid rgba(148,186,220,.13);
+    background: rgba(6, 11, 17, .46); color: var(--dim); font: 500 8px var(--font-mono);
+  }
+  .prop-footer .hint { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .prop-footer kbd { font: 700 7.5px var(--font-mono); color: var(--text); border: 1px solid rgba(148,186,220,.28); border-radius: 3px; padding: 1px 4px; background: rgba(255,255,255,.04); }
+  .prop-footer .toast { margin-left: auto; color: var(--cyan); }
+  .prop-empty-note { padding: 8px 10px; border-top: 1px solid rgba(148,186,220,.08); color: var(--dim); font: 500 8px/1.5 var(--font-mono); }
+
+  @media (max-width: 980px) {
+    .workspace { grid-template-columns: minmax(0, 1fr); }
+    .prop-inspector { max-width: none; }
+  }
+  @media (max-width: 640px) {
+    .toolbar { padding: 10px; }
+    .workspace { padding: 10px; }
+    .prop-mid { grid-template-columns: 108px minmax(0, 1fr); }
+    .profile-grid { grid-template-columns: 1fr; }
+    .prop-summary { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header class="toolbar">
+  <div class="tb-title">
+    <strong>MOTHERCORE // F10 PREVIEW</strong>
+    <span>Current in-game menu audit vs proposed redesign · mock only, no game launched</span>
+  </div>
+  <div class="tb-group">
+    <span class="tb-label">View</span>
+    <div class="seg" role="tablist" aria-label="Preview mode">
+      <button class="seg-btn active" data-view-btn="side">Side by side</button>
+      <button class="seg-btn" data-view-btn="current">Current F10</button>
+      <button class="seg-btn" data-view-btn="proposed">Proposed F10</button>
+    </div>
+  </div>
+  <div class="tb-group">
+    <span class="tb-label">Shared state</span>
+    <div class="seg">
+      <button class="seg-btn active" id="scenario-compile">Shader compile</button>
+      <button class="seg-btn" id="scenario-idle">Idle</button>
+    </div>
+  </div>
+  <span class="tb-hint">shared <b>settings.ini</b> · profile <b id="tb-profile">series-x</b> · overlay <b id="tb-overlay">steam</b></span>
+</header>
+
+<main class="workspace" id="workspace" data-view="side">
+  <!-- ================= CURRENT ================= -->
+  <section class="mode-card" data-mode="current">
+    <div class="mode-head">
+      <h2>Current F10 — new look (20% see-through)</h2>
+      <span class="pill">look.rs · 1920×1080 ref · Bahnschrift + Verdana</span>
+    </div>
+    <div class="stage">
+      <div class="game-frame">
+        <svg viewBox="0 0 960 540" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#13263a"/><stop offset=".55" stop-color="#2b3442"/><stop offset="1" stop-color="#070b10"/></linearGradient>
+            <linearGradient id="road" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b2531"/><stop offset="1" stop-color="#06090d"/></linearGradient>
+            <radialGradient id="sun" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffd29b"/><stop offset=".5" stop-color="#ff8a3d" stop-opacity=".65"/><stop offset="1" stop-color="#ff8a3d" stop-opacity="0"/></radialGradient>
+          </defs>
+          <rect width="960" height="540" fill="url(#sky)"/>
+          <circle cx="700" cy="170" r="120" fill="url(#sun)"/>
+          <circle cx="700" cy="170" r="38" fill="#ffe2b8" opacity=".9"/>
+          <path d="M0 330 L120 295 L160 308 L260 265 L320 286 L410 248 L470 280 L570 300 L650 282 L740 322 L840 290 L960 328 L960 540 L0 540 Z" fill="#0a1119" opacity=".9"/>
+          <path d="M0 364 L100 342 L190 350 L290 320 L380 348 L490 340 L590 358 L720 338 L840 354 L960 332 L960 540 L0 540 Z" fill="#070c12"/>
+          <polygon points="360,540 455,330 520,330 640,540" fill="url(#road)"/>
+          <g stroke="#d7e3ee" stroke-opacity=".25" stroke-width="2"><line x1="484" y1="362" x2="478" y2="382"/><line x1="470" y1="414" x2="462" y2="448"/><line x1="452" y1="486" x2="444" y2="530"/></g>
+          <g fill="#05080c"><rect x="72" y="342" width="38" height="122"/><rect x="128" y="330" width="28" height="134"/><rect x="782" y="326" width="44" height="132"/><rect x="850" y="344" width="34" height="110"/></g>
+          <g fill="#ffcb8a" opacity=".55"><rect x="81" y="358" width="5" height="8"/><rect x="93" y="358" width="5" height="8"/><rect x="81" y="376" width="5" height="8"/><rect x="93" y="394" width="5" height="8"/><rect x="792" y="344" width="5" height="8"/><rect x="806" y="362" width="5" height="8"/><rect x="862" y="360" width="5" height="8"/></g>
+          <g fill="none" stroke="#0a1017" stroke-width="5" stroke-linecap="round"><path d="M830 342 q8 -46 28 -66"/><path d="M856 280 q-34 -6 -46 -22 M856 280 q18 -20 46 -22 M856 280 q-26 8 -38 28 M856 280 q28 2 44 20"/></g>
+        </svg>
+      </div>
+      <div class="frame-caption">game_frame placeholder · no game launched</div>
+      <div class="current-menu" id="currentMenu"></div>
+    </div>
+  </section>
+
+  <!-- ================= PROPOSED ================= -->
+  <section class="mode-card" data-mode="proposed">
+    <div class="mode-head">
+      <h2>Proposed F10 - frosted 60% screen-centered card</h2>
+      <span class="pill">monospace · launcher hierarchy · shared settings.ini</span>
+    </div>
+    <div class="stage">
+      <div class="game-frame">
+        <svg viewBox="0 0 960 540" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="sky2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#102236"/><stop offset=".55" stop-color="#293343"/><stop offset="1" stop-color="#070b10"/></linearGradient>
+            <radialGradient id="sun2" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffd8a8"/><stop offset=".55" stop-color="#ff8a3d" stop-opacity=".65"/><stop offset="1" stop-color="#ff8a3d" stop-opacity="0"/></radialGradient>
+          </defs>
+          <rect width="960" height="540" fill="url(#sky2)"/>
+          <circle cx="690" cy="165" r="128" fill="url(#sun2)"/>
+          <circle cx="690" cy="165" r="36" fill="#ffe2b8" opacity=".9"/>
+          <path d="M0 336 L130 298 L220 312 L320 270 L420 305 L530 276 L650 302 L760 322 L860 296 L960 330 L960 540 L0 540 Z" fill="#0a1119" opacity=".9"/>
+          <path d="M0 370 L110 346 L200 356 L310 328 L420 350 L550 340 L670 360 L790 342 L890 356 L960 338 L960 540 L0 540 Z" fill="#070c12"/>
+          <polygon points="350,540 452,332 522,332 648,540" fill="#141e29"/>
+          <g fill="#05080c"><rect x="60" y="340" width="42" height="128"/><rect x="124" y="326" width="30" height="142"/><rect x="800" y="330" width="40" height="138"/><rect x="862" y="352" width="32" height="116"/></g>
+        </svg>
+      </div>
+      <div class="frame-caption">frosted 60% centered card - outside remains live game view - mock only</div>
+      <div class="proposed-backdrop">
+        <div class="proposed-shell">
+          <div class="prop-header" id="propHeader"></div>
+          <div class="prop-mid">
+            <nav class="prop-nav" id="propNav"></nav>
+            <div class="prop-main" id="propMain"></div>
+          </div>
+          <div class="prop-footer" id="propFooter"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="liveRegion" hidden></div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ---------------- shared mock state (mirrors settings.ini) ---------------- */
+  const OPTIONS = {
+    profile: [['series-x','Series X'],['series-s','Series S'],['ps5-pro','PS5 Pro'],['performance','Performance']],
+    overlayMode: [['classic','Full'],['steam','Medium'],['mini','Small']],
+    panelShown: [['off','Off'],['1','On']],
+    resolution: [['1920x1080','1920x1080 (1080p)'],['2560x1440','2560x1440 (1440p)'],['3840x2160','3840x2160 (4K)'],['monitor','Monitor native']],
+    displayMode: [['borderless','Borderless'],['fullscreen','Fullscreen'],['windowed','Windowed']],
+    frameRate: [['30','30'],['40','40'],['60','60'],['120','120'],['240','240']],
+    resolutionScale: [['native','Native 1:1'],['quality','Quality 2/3'],['balanced','Balanced 58%'],['performance','Performance 50%']],
+    upscaler: [['dlss quality','DLSS Quality'],['dlss balanced','DLSS Balanced'],['fsr quality','FSR Quality'],['fsr performance','FSR Performance'],['game taa','Game TAA']],
+    frameGen: [['off','Off'],['dlss 2x','DLSS 2×'],['dlss 3x','DLSS 3×'],['fsr 2x','FSR 2×']],
+    language: [['en','English'],['de','Deutsch'],['es','Español'],['fr','Français'],['pl','Polski']],
+    weatherFix: [['off','Off'],['on','On']],
+    menuStyle: [['new','New centered card (GDI)'],['modern','Modern centered card (pure-Rust)'],['classic','Classic text panel']],
+    textSize: [['small','Small'],['medium','Medium'],['large','Large'],['xlarge','Extra large']],
+    sensitivity: [['0.5','0.50'],['0.75','0.75'],['1.0','1.00'],['1.25','1.25'],['1.5','1.50'],['2.0','2.00']],
+    autoCenter: [['auto','Auto'],['on','On'],['off','Off']],
+    controls: [['auto','Auto'],['mnk','Mouse + keyboard'],['pad','Controller']],
+    prompts: [['auto','Auto'],['xbox','Xbox'],['playstation','PlayStation'],['nintendo','Nintendo'],['keys','Keyboard keys']],
+    dsTriggers: [['auto','Auto'],['on','On'],['off','Off']],
+    triggerStrength: [['strong','Strong'],['medium','Medium'],['weak','Weak'],['off','Off']],
+    lightbar: [['dynamic','Dynamic'],['blue','Blue'],['red','Red'],['amber','Amber'],['magenta','Magenta'],['white','White'],['off','Off']],
+    haptics: [['auto','Auto'],['on','On'],['off','Off']],
+    hapticGain: [['8','+8 dB'],['0','0 dB'],['4','+4 dB'],['6','+6 dB'],['10','+10 dB']],
+    audioLock: [['auto','Auto'],['on','On'],['off','Off']],
+    panelCorner: [['top-right','Top right'],['top-left','Top left'],['bottom-right','Bottom right'],['bottom-left','Bottom left']],
+    panelScale: [['60','60 %'],['70','70 %'],['80','80 %'],['90','90 %'],['100','100 %'],['110','110 %'],['120','120 %']],
+    panelOpacity: [['0','0 %'],['25','25 %'],['50','50 %'],['75','75 %'],['100','100 %']],
+    panelColor: [['black','Black'],['plum','Plum'],['graphite','Graphite'],['navy','Navy'],['petrol','Petrol'],['midnight','Midnight']],
+    streamBudget: [['default','Default'],['2000','2000 MB'],['3000','3000 MB'],['4000','4000 MB'],['5000','5000 MB']],
+    cardBudget: [['default','Default'],['8192','8192 MB'],['10240','10240 MB'],['12288','12288 MB']],
+    heap: [['512','512 MiB (driver default)'],['1024','1024 MiB'],['2048','2048 MiB']],
+    reflex: [['on','On'],['off','Off']],
+    gamma: [['default','Default'],['-0.25','-0.25'],['0','0'],['0.25','+0.25'],['0.5','+0.50']],
+    exposure: [['default','Default'],['-0.5','-0.50 EV'],['0','0.00 EV'],['0.5','+0.50 EV'],['1.0','+1.00 EV']],
+    fovFoot: [['default','Default'],['75','75'],['90','90'],['100','100'],['85','85']],
+    sharpening: [['default','Default'],['none','Off'],['low','Low'],['medium','Medium'],['high','High']],
+    textureDetail: [['full','Full'],['1 level down','1 level down'],['2 levels down','2 levels down']],
+    motionBlur: [['off','Off'],['low','Low'],['medium','Medium'],['high','High']],
+    qualityPreset: [['default','Default'],['ultra','Ultra'],['high','High'],['medium','Medium'],['low','Low']]
+  };
+
+  const PROFILE_COPY = {
+    'series-x': { label: 'Series X', desc: 'Xbox Series X baseline · 4K target · DLSS/FSR · 60 FPS', badge: 'SERIES X', col: '' },
+    'series-s': { label: 'Series S', desc: 'Xbox Series S · 1080p target · reduced texture budget', badge: 'SERIES S', col: 'purple' },
+    'ps5-pro':  { label: 'PS5 Pro', desc: 'High-fidelity preset · 4K upscaled · stronger RT/LOD', badge: 'PS5 PRO', col: 'purple' },
+    'performance': { label: 'Performance', desc: 'FPS-first · 1080p/FSR Performance · gate overrides opt-in', badge: 'PERFORMANCE', col: 'amber' }
+  };
+
+  const state = {
+    profile: 'series-x',
+    allowGate: false,
+    overlayMode: 'steam',       // classic = Full, steam = Medium, mini = Small
+    panelShown: true,
+    resolution: '2560x1440',
+    displayMode: 'borderless',
+    frameRate: '60',
+    vsync: false,
+    hdr10: true,
+    resolutionScale: 'quality',
+    upscaler: 'dlss quality',
+    frameGen: 'off',
+    sharpening: 'default',
+    textureDetail: 'full',
+    language: 'en',
+    weatherFix: 'off',
+    menuStyle: 'new',
+    menuSee: 20,
+    textSize: 'small',
+    sensitivity: '1.0',
+    invertY: false,
+    wheelInvert: false,
+    firstPerson: false,
+    autoCenter: 'auto',
+    keyboardDriving: false,
+    controls: 'auto',
+    prompts: 'auto',
+    dsTriggers: 'auto',
+    triggerStrength: 'strong',
+    lightbar: 'dynamic',
+    haptics: 'auto',
+    hapticGain: '8',
+    audioLock: 'auto',
+    panelCorner: 'top-right',
+    panelScale: '100',
+    panelOpacity: '50',
+    panelColor: 'black',
+    panelSmallDetail: true,
+    streamBudget: 'default',
+    cardBudget: 'default',
+    heap: '512',
+    nvapiCvv: false,
+    reflex: 'on',
+    reflexWarp: false,
+    antilag2: false,
+    motionBlur: 'off',
+    gamma: 'default',
+    exposure: 'default',
+    fovFoot: 'default',
+    vignette: true,
+    filmGrain: true,
+    lensFlares: true,
+    stretch: false,
+    mfgUnlocker: false,
+    advisor: true,
+    // mock untested page examples
+    lighting_quality: 'high',
+    global_illumination_quality: 'high',
+    reflection_quality: 'high',
+    shadow_soft_shadows: 'on',
+    rt_local_shadows: 'off',
+    texture_quality: 'high',
+    water_quality: 'high',
+    currentTab: 'Display',
+    currentSelected: 4,
+    propTab: 'Profiles',
+    propFocus: 'profile',
+    toast: ''
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const optLabel = (key, val) => (OPTIONS[key] || []).find(([v]) => v === val)?.[1] ?? val;
+  const overlayModeLabel = () => optLabel('overlayMode', state.overlayMode);
+  const profileCopy = () => PROFILE_COPY[state.profile];
+
+  function setState(patch) {
+    Object.assign(state, patch);
+    if (state.profile !== 'performance') state.allowGate = false;
+    if (state.profile === 'series-s' && state.resolution === '3840x2160') state.resolution = '1920x1080';
+    render();
+  }
+  function cycle(key, dir = 1) {
+    const opts = OPTIONS[key]; if (!opts) return;
+    const i = Math.max(0, opts.findIndex(([v]) => v === state[key]));
+    setState({ [key]: opts[(i + dir + opts.length) % opts.length][0] });
+  }
+  function toggle(key) {
+    if (key === 'allowGate' && state.profile !== 'performance') { flash('Allow Gate Violations requires Performance profile'); return; }
+    setState({ [key]: !state[key] });
+  }
+  function flash(msg) { state.toast = msg; render(); clearTimeout(flash._t); flash._t = setTimeout(() => { state.toast = ''; renderFooter(); }, 2200); }
+
+  /* ---------------- current F10 model (actual 2efe5fd layout) ---------------- */
+  function currentModel() {
+    const rows = (arr) => arr;
+    const profileRow = { section: 'Output', label: 'Profile', key: 'profile', type: 'choice', help: 'Console/performance profile shared by launcher, F10 and runtime in settings.ini: Series S, Series X, PS5 Pro or Performance. Takes effect at the next start.', note: profileCopy().desc };
+    const gateRow = {
+      section: 'Output', label: 'Allow Gate Violations', key: 'allowGate', type: 'switch', disabled: state.profile !== 'performance',
+      help: 'Default Off. Only available with the Performance profile; enables relaxed gate overrides with a non-parity session tag. Never enabled automatically.',
+      note: state.profile !== 'performance' ? 'Only available with the Performance profile.' : (state.allowGate ? 'Non-parity: gate violations override parity checks.' : 'Takes effect at the next start.')
+    };
+    const tabDefs = {
+      'Display': [
+        profileRow, gateRow,
+        { section: 'Output', label: 'HDR10 output', key: 'hdr10', type: 'switch', help: 'Output HDR10 to the display when the monitor and game support it.' },
+        { section: 'Output', label: 'Display mode', key: 'displayMode', type: 'choice', help: 'Borderless, fullscreen or windowed presentation.' },
+        { section: 'Output', label: 'Resolution', key: 'resolution', type: 'choice', help: 'Output resolution the title renders and presents at. Shared with the launcher in settings.ini.' },
+        { section: 'Output', label: 'Frame-rate cap', key: 'frameRate', type: 'choice', help: 'Cap the title frame rate. The launcher frame-rate picker shares this value.' },
+        { section: 'Output', label: 'V-Sync', key: 'vsync', type: 'switch', help: 'Wait for the display refresh before presenting each frame.' },
+        { section: 'Output', label: 'Sync interval', type: 'choice', value: 'Auto (1)', values: ['Auto (1)','1','2'], help: 'Present sync interval when V-Sync is on.' },
+        { section: 'Picture', label: 'Gamma', key: 'gamma', type: 'choice', help: 'Display gamma adjustment read by the title.' },
+        { section: 'Picture', label: 'Exposure (EV)', key: 'exposure', type: 'choice', help: 'Exposure compensation in EV stops.' },
+        { section: 'HDR', label: 'HDR10 output', key: 'hdr10', type: 'switch', help: 'HDR10 output for supported displays.' },
+        { section: 'HDR', label: 'HDR paper white (nits)', type: 'choice', value: 'Default (200)', values: ['Default (200)','150','200','300'], help: 'Diffuse white luminance for HDR output.' },
+        { section: 'HDR', label: 'HDR peak brightness (nits)', type: 'choice', value: 'Default (1000)', values: ['Default (1000)','800','1000','1500'], help: 'Peak highlight luminance for HDR output.' },
+        { section: 'Screen effects', label: 'Vignette', key: 'vignette', type: 'switch', help: 'Screen-edge vignette from the title screen-effects hook.' },
+        { section: 'Screen effects', label: 'Film grain', key: 'filmGrain', type: 'switch', help: 'Film grain post effect.' },
+        { section: 'Screen effects', label: 'Lens flares', key: 'lensFlares', type: 'switch', help: 'Lens flare post effect.' },
+        { section: 'Field of view', label: 'FOV: first person, on foot', key: 'fovFoot', type: 'choice', help: 'First-person on-foot field of view.' },
+        { section: 'Field of view', label: 'FOV: third person, on foot', type: 'choice', value: 'Default (65)', values: ['Default (65)','60','65','75','85'], help: 'Third-person on-foot field of view.' },
+        { section: 'Language', label: 'Language', key: 'language', type: 'choice', help: 'Display language for the menu, overlay and advisor.' },
+        { section: 'Weather', label: 'Weather fix', key: 'weatherFix', type: 'choice', help: 'Experimental weather fix, applied at startup.' },
+        { section: 'Output', label: 'Stretch', key: 'stretch', type: 'switch', help: 'Stretch a 4:3 / 16:10 output to fill the screen.' },
+        { section: 'Menu', label: 'Menu style', key: 'menuStyle', type: 'choice', help: 'New control center look or classic text panel.' },
+        { section: 'Menu', label: 'Menu background transparency', type: 'range', valueKey: 'menuSee', min: 0, max: 80, step: 10, help: 'How much of the game shows through the menu background. Text and controls stay solid.' },
+        { section: 'Menu', label: 'Interface text size', key: 'textSize', type: 'choice', help: 'Size of this menu text and button prompts.' },
+        { section: 'Menu', label: 'Export settings', type: 'action', value: 'Export now', help: 'Writes every F10 setting to a shareable .ini beside settings.ini.' },
+        { section: 'Menu', label: 'Import settings', type: 'action', value: 'Choose file...', help: 'Reads an exported .ini chosen in the Windows dialog and applies it.' },
+        { section: 'Menu', label: 'Restart game', type: 'action', value: 'Restart now', help: 'Closes and restarts the game to apply next-start changes.' }
+      ],
+      'Controls': [
+        { section: 'Mouse', label: 'Mouse sensitivity', key: 'sensitivity', type: 'choice', help: 'Camera turn distance per mouse count (1 is the layer default).' },
+        { section: 'Mouse', label: 'Invert mouse Y', key: 'invertY', type: 'switch', help: 'Flip vertical camera axis.' },
+        { section: 'Mouse', label: 'Invert wheel', key: 'wheelInvert', type: 'switch', help: 'Flip weapon/zoom wheel direction.' },
+        { section: 'Camera', label: 'First-person view', key: 'firstPerson', type: 'switch', help: 'First-person camera mode from the title first-person hook.' },
+        { section: 'Camera', label: 'Vehicle camera auto-center', key: 'autoCenter', type: 'choice', help: 'How the driving camera recenters behind the vehicle.' },
+        { section: 'Vehicle', label: 'Keyboard driving', key: 'keyboardDriving', type: 'switch', help: 'W/S gas/brake and A/D steering; takes effect after restart.' },
+        { section: 'Mouse', label: 'Mouse zone', type: 'action', value: 'Open mouse layout', help: 'Remap buttons and presets in controls.ini.' },
+        { section: 'Mouse', label: 'Reset mouse defaults', type: 'action', value: 'Reset', help: 'Reset mouse bindings and extras.' },
+        { section: 'Controller', label: 'Controls', key: 'controls', type: 'choice', help: 'Auto, mouse + keyboard, or controller.' },
+        { section: 'Controller', label: 'Button icons', key: 'prompts', type: 'choice', help: 'Which button icons the title shows.' },
+        { section: 'Controller', label: 'DualSense triggers', key: 'dsTriggers', type: 'choice', help: 'Adaptive trigger effects on a PlayStation pad.' },
+        { section: 'Controller', label: 'Trigger strength', key: 'triggerStrength', type: 'choice', help: 'Adaptive trigger resistance.' },
+        { section: 'Controller', label: 'Lightbar', key: 'lightbar', type: 'choice', help: 'DualSense lightbar color.' },
+        { section: 'Controller', label: 'DualSense haptics', key: 'haptics', type: 'choice', help: 'Haptics support for DualSense.' },
+        { section: 'Controller', label: 'Haptics gain', key: 'hapticGain', type: 'choice', help: 'Haptics output gain.' }
+      ],
+      'HUD and stats': [
+        { section: 'On-screen indicators', label: 'Advisor hints', key: 'advisor', type: 'switch', help: 'On-screen advisor hints.' },
+        { section: 'Performance panels', label: 'Panel shown', key: 'panelShown', type: 'switch', help: 'Show the performance panel now (F9 also cycles size).' },
+        { section: 'Performance panels', label: 'Performance panel at start (F9)', type: 'choice', value: 'On', values: ['Off','On'], help: 'Whether the performance panel shows from the start.' },
+        { section: 'Performance panels', label: 'Performance overlay style', key: 'overlayMode', type: 'choice', help: 'Shared overlay mode in settings.ini: Full (classic), Medium (steam) or Small (mini).' },
+        { section: 'Performance panels', label: 'Panel corner', key: 'panelCorner', type: 'choice', help: 'Corner the small and medium panels sit in.' },
+        { section: 'Performance panels', label: 'Panels size', key: 'panelScale', type: 'choice', help: 'Panel and letter scale; 100 % is reference size.' },
+        { section: 'Performance panels', label: 'Panel background', key: 'panelOpacity', type: 'choice', help: 'Background opacity behind medium/large panels.' },
+        { section: 'Performance panels', label: 'Panel colour', key: 'panelColor', type: 'choice', help: 'Background tint behind the panels.' },
+        { section: 'Small panel', label: 'Frame time and 1% low', key: 'panelSmallDetail', type: 'switch', help: 'Show frame time and 1% low after frame rate in the small panel.' }
+      ],
+      'Memory': [
+        { section: 'Memory budgets', label: 'Streaming budget', key: 'streamBudget', type: 'choice', help: 'Memory the game streams textures/geometry into (MB).' },
+        { section: 'Memory budgets', label: 'Card budget', key: 'cardBudget', type: 'choice', help: 'Override card memory budget (MB).' },
+        { section: 'Memory budgets', label: 'NVIDIA shader heap', key: 'heap', type: 'choice', help: 'Shader heap size set by mothercore nv-profile (requires administrator).' },
+        { section: 'Memory budgets', label: 'NVAPI CPU-Visible VRAM (CVV)', key: 'nvapiCvv', type: 'switch', help: 'Opt-in NVIDIA CPU-visible VRAM; takes effect at next start.' }
+      ],
+      'Upscaling': [
+        { section: 'Upscaler', label: 'Upscaler', key: 'upscaler', type: 'choice', help: 'DLSS, FSR or the title TAA. Shared with the launcher in settings.ini.' },
+        { section: 'Upscaler', label: 'Render scale (title\'s)', key: 'resolutionScale', type: 'choice', help: 'Title render scale; used when upscaler is off.' },
+        { section: 'Upscaler', label: 'Upscaler mode', key: 'upscaler', type: 'choice', value: state.upscaler.includes('performance') ? 'Performance 50%' : state.upscaler.includes('balanced') ? 'Balanced 58%' : state.upscaler.includes('quality') ? 'Quality 66%' : 'Native 100%', values: ['Native 100%','Ultra quality 77%','Quality 66%','Balanced 58%','Performance 50%'], help: 'Upscaler scale preset. Selection is mirrored from the upscaler choice.' },
+        { section: 'Upscaler', label: 'DLSS Ray Reconstruction (Experimental)', type: 'switch', value: false, help: 'Experimental DLSS ray reconstruction.' },
+        { section: 'Upscaler', label: 'Title RT denoisers', type: 'choice', value: 'Default', values: ['Default','Off','On'], help: 'Title denoiser patches applied before startup.' },
+        { section: 'Upscaler', label: 'Upscaler sharpening', key: 'sharpening', type: 'choice', help: 'Sharpening strength after upscaling.' },
+        { section: 'Detail', label: 'Temporal anti-aliasing', type: 'switch', value: true, help: 'Title TAA when upscaling is off.' },
+        { section: 'Detail', label: 'Texture detail', key: 'textureDetail', type: 'choice', help: 'Texture detail tier.' },
+        { section: 'Detail', label: 'Graphics quality preset', type: 'action', value: 'Performance backup', help: 'Applies or restores the launcher performance preset override.' }
+      ],
+      'Frames': [
+        { section: 'Frame generation', label: 'Frame generation', key: 'frameGen', type: 'choice', help: 'DLSS/FSR frame generation multiplier.' },
+        { section: 'Frame generation', label: 'Frame generator', type: 'choice', value: state.frameGen.startsWith('fsr') ? 'FSR' : 'DLSS', values: ['DLSS','FSR'], help: 'Frame generation backend.' },
+        { section: 'Frame generation', label: 'Frame generation backend', type: 'choice', value: 'Mothercore (NGX)', values: ['Mothercore (NGX)','Streamline'], help: 'Streamline can host DLSS frame generation.' },
+        { section: 'Compatibility mods', label: 'MFG unlocker', key: 'mfgUnlocker', type: 'switch', help: 'Multi-frame generation unlocker compatibility switch.' },
+        { section: 'Latency', label: 'NVIDIA Reflex', key: 'reflex', type: 'choice', help: 'Reflex low-latency mode.' },
+        { section: 'Latency', label: 'Reflex 2 Frame Warp (Experimental)', key: 'reflexWarp', type: 'switch', help: 'Experimental Reflex 2 Frame Warp.' },
+        { section: 'Latency', label: 'AMD Anti-Lag 2', key: 'antilag2', type: 'switch', help: 'AMD Anti-Lag 2 low-latency mode.' },
+        { section: 'Motion blur', label: 'Motion blur', key: 'motionBlur', type: 'choice', help: 'Motion blur strength.' },
+        { section: 'Motion blur', label: 'Motion blur limit', type: 'choice', value: 'Default', values: ['Default','0.25','0.5','0.75'], help: 'Maximum blur length.' },
+        { section: 'Motion blur', label: 'Motion blur scale', type: 'choice', value: 'Default', values: ['Default','0.5','1','1.5'], help: 'Motion blur scale.' }
+      ],
+      'Quality': [
+        { section: 'Untested: read by the title, their effect here is not known', label: 'Lighting quality', key: 'lighting_quality', type: 'choice', values: ['low','medium','high','ultra'], help: 'Untested title quality setting.' },
+        { section: 'Untested: read by the title, their effect here is not known', label: 'Global illumination quality', key: 'global_illumination_quality', type: 'choice', values: ['low','medium','high','ultra'], help: 'Untested title quality setting.' },
+        { section: 'Untested: read by the title, their effect here is not known', label: 'Reflection quality', key: 'reflection_quality', type: 'choice', values: ['low','medium','high','ultra'], help: 'Untested title quality setting.' }
+      ],
+      'Shadows': [
+        { section: 'Untested: read by the title, their effect here is not known', label: 'Soft shadows', key: 'shadow_soft_shadows', type: 'choice', values: ['off','on'], help: 'Untested title shadow setting.' },
+        { section: 'Untested: read by the title, their effect here is not known', label: 'Ray-traced local shadows', key: 'rt_local_shadows', type: 'choice', values: ['off','on'], help: 'Untested title ray-tracing setting.' }
+      ],
+      'Textures': [
+        { section: 'Untested: read by the title, their effect here is not known', label: 'Texture quality', key: 'texture_quality', type: 'choice', values: ['low','medium','high','ultra'], help: 'Untested title texture setting.' }
+      ],
+      'Water and volumetrics': [
+        { section: 'Untested: read by the title, their effect here is not known', label: 'Water quality', key: 'water_quality', type: 'choice', values: ['low','medium','high','ultra'], help: 'Untested title water setting.' }
+      ]
+    };
+    return { tabs: Object.keys(tabDefs), tabDefs };
+  }
+
+  function currentRowValue(row) {
+    if (row.value !== undefined) return row.value;
+    if (row.type === 'switch') return !!state[row.key];
+    if (row.type === 'choice') return row.key ? state[row.key] : '';
+    if (row.type === 'range') return `${state[row.valueKey]} %`;
+    return row.value || '';
+  }
+  function currentRowsFor(tab) {
+    const model = currentModel();
+    const list = model.tabDefs[tab] || [];
+    const out = [];
+    for (const row of list) {
+      if (!out.some((r) => r.heading === row.section)) out.push({ heading: row.section });
+      out.push(row);
+    }
+    return out;
+  }
+
+  function renderCurrent() {
+    const model = currentModel();
+    if (!model.tabDefs[state.currentTab]) state.currentTab = 'Display';
+    const rows = currentRowsFor(state.currentTab);
+    let selected = Math.min(Math.max(0, state.currentSelected), Math.max(0, rows.length - 1));
+    if (rows[selected]?.heading) selected = rows.findIndex((r, i) => i > selected && !r.heading);
+    if (selected < 0) selected = rows.findIndex((r) => !r.heading);
+    selected = Math.max(0, selected);
+    state.currentSelected = selected;
+    const sel = rows[selected] || rows[0] || {};
+    const tabBtns = model.tabs.map((t) => `<button class="cur-tab ${t === state.currentTab ? 'active' : ''}" data-cur-tab="${esc(t)}">${esc(t)}</button>`).join('');
+    const listHtml = rows.map((row, i) => {
+      if (row.heading) return `<div class="cur-heading">${esc(row.heading)}</div>`;
+      const isSel = i === selected;
+      const disabled = !!row.disabled;
+      let ctrl = '';
+      if (row.type === 'switch') {
+        const on = currentRowValue(row);
+        ctrl = `<span class="cur-switch ${on && !disabled ? 'on' : ''}"></span><span>${on && !disabled ? 'On' : 'Off'}</span>`;
+      } else if (row.type === 'choice') {
+        const vals = row.values || (row.key ? (OPTIONS[row.key] || []).map(([, l]) => l) : []);
+        const val = row.key ? optLabel(row.key, state[row.key]) : currentRowValue(row);
+        const at = Math.max(0, vals.findIndex((v) => String(v).toLowerCase() === String(val).toLowerCase()));
+        ctrl = `<button class="cur-arrow" data-cur-cycle="${esc(row.key || '')}" data-dir="-1" ${disabled ? 'disabled' : ''}>‹</button><span>${esc(val)}</span>${vals.length > 1 ? `<span class="cur-count">${at + 1} / ${vals.length}</span>` : ''}<button class="cur-arrow" data-cur-cycle="${esc(row.key || '')}" data-dir="1" ${disabled ? 'disabled' : ''}>›</button>`;
+      } else if (row.type === 'range') {
+        ctrl = `<span>${esc(currentRowValue(row))}</span>`;
+      } else {
+        ctrl = `<span>${esc(currentRowValue(row))}</span>`;
+      }
+      return `<div class="cur-row ${isSel ? 'selected' : ''} ${disabled ? 'disabled' : ''}" data-cur-row="${i}" data-key="${esc(row.key || '')}" data-type="${row.type}">
+        <span class="cur-row-label">${row.pending ? '<span class="cur-dot"></span>' : ''}${esc(row.label)}</span>
+        <span class="cur-ctrl">${ctrl}</span>
+      </div>`;
+    }).join('');
+
+    const notes = [];
+    if (sel.note) notes.push(`<p class="cur-note">${esc(sel.note)}</p>`);
+    if (sel.disabled) notes.push('<p class="cur-note plain">Disabled by current profile.</p>');
+    if (sel.key && ['profile','allowGate','overlayMode','resolution','frameRate','vsync','hdr10','upscaler'].includes(sel.key) && !sel.disabled) {
+      notes.push('<p class="cur-note plain">Shared value: written to settings.ini [layer].</p>');
+    }
+    const optList = (sel.type === 'choice' && sel.key && sel.key !== 'profile' && OPTIONS[sel.key]) || [];
+    const optionsHtml = optList.length > 1 ? `<div class="cur-options"><div>Options</div>${optList.map(([v, l]) => `<div class="cur-option ${state[sel.key] === v && !sel.disabled ? 'current' : ''}">${esc(l)}</div>`).join('')}</div>` : '';
+
+    $('currentMenu').innerHTML = `
+      <div class="cur-header">
+        <div class="cur-logo"></div>
+        <div class="cur-title">MOTHERCORE SETTINGS<small>MOTHERCORE // SYSTEM CORE</small></div>
+        <div class="cur-playtime">Playtime 1:47 · total 84:12</div>
+      </div>
+      <div class="cur-tabs"><span class="cur-key">Q</span>${tabBtns}<span class="cur-key">E</span></div>
+      <div class="cur-body">
+        <div class="cur-list">${listHtml}</div>
+        <div class="cur-help">
+          <h3>${esc(sel.section || 'Display')}${sel.label ? ` · ${esc(sel.label)}` : ''}</h3>
+          <div class="cur-pink"></div>
+          <p>${esc(sel.help || 'Select a row to see what it changes and where it is stored.')}</p>
+          ${notes.join('')}
+          ${optionsHtml}
+        </div>
+      </div>
+      <div class="cur-foot">
+        <span>${Math.max(1, rows.slice(0, selected + 1).filter((r) => !r.heading).length)} / ${rows.filter((r) => !r.heading).length}</span>
+        <div class="hints">
+          <span><span class="cur-keycap">F</span>Reset all</span>
+          <span><span class="cur-keycap">SPACE</span>Reset default</span>
+          <span><span class="cur-keycap">Q / E</span>Switch tab</span>
+          <span><span class="cur-keycap">ENTER</span>Select</span>
+          <span><span class="cur-keycap">ESC</span>Back</span>
+        </div>
+      </div>`;
+  }
+
+  /* ---------------- proposed F10 render ---------------- */
+  const PROP_TABS = [
+    { id: 'Profiles', icon: '◈', label: 'Profiles' },
+    { id: 'Display & Overlay', icon: '▣', label: 'Display & Overlay' },
+    { id: 'Controls & Audio', icon: '⌁', label: 'Controls & Audio' },
+    { id: 'Diagnostics', icon: '▥', label: 'Diagnostics' },
+    { id: 'Advanced', icon: '⚙', label: 'Advanced' }
+  ];
+
+  const row = (label, sub, control, opts = {}) => ({ label, sub, control, ...opts });
+  const select = (key, disabled = false) => {
+    const opts = OPTIONS[key] || [];
+    return `<select class="prop-select" data-select="${key}" ${disabled ? 'disabled' : ''}>${opts.map(([v, l]) => `<option value="${esc(v)}" ${state[key] === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  };
+  const sw = (key, cls = '', disabled = false) => `<button class="prop-switch ${cls} ${state[key] ? 'on' : ''}" data-toggle="${key}" ${disabled ? 'disabled' : ''} aria-pressed="${state[key] ? 'true' : 'false'}"></button>`;
+  const chips = (key, items, cls = '') => `<div class="prop-chips">${items.map(([v, l]) => `<button class="prop-chip ${cls} ${state[key] === v ? 'active' : ''}" data-chip="${key}" data-value="${esc(v)}">${esc(l)}</button>`).join('')}</div>`;
+  const rowHtml = (r) => `<div class="prop-row ${r.focus ? 'focus' : ''} ${r.off ? 'off' : ''}" ${r.id ? `data-focus="${r.id}"` : ''}>
+    <div class="prop-row-copy"><div class="prop-row-label">${esc(r.label)}</div>${r.sub ? `<div class="prop-row-sub">${esc(r.sub)}</div>` : ''}</div>
+    <div class="prop-row-ctrl">${r.control}</div>
+  </div>`;
+  const card = (title, hint, body, extra = '') => `<div class="prop-card"><div class="prop-card-head"><h3>${esc(title)}</h3><span>${esc(hint || '')}</span></div>${extra}${body}</div>`;
+
+  function proposedMain() {
+    const p = profileCopy();
+    const gateDisabled = state.profile !== 'performance';
+    const gateActive = state.allowGate && !gateDisabled;
+    const tab = state.propTab;
+
+    if (tab === 'Profiles') {
+      const cards = OPTIONS.profile.map(([id]) => {
+        const c = PROFILE_COPY[id];
+        return `<button class="profile-card ${state.profile === id ? 'active' : ''}" data-profile="${id}">
+          <div class="p-top"><span class="p-name">${esc(c.label)}</span><span class="p-key">${esc(id)}</span></div>
+          <div class="p-desc">${esc(c.desc)}</div>
+        </button>`;
+      }).join('');
+      const summary = `
+        <div><span>Base console</span><b>${state.profile === 'series-s' ? 'series-s' : 'series-x'}</b></div>
+        <div><span>Resolution hook</span><b>${state.profile === 'performance' ? '1920x1080' : state.profile === 'ps5-pro' ? '3840x2160' : 'default'}</b></div>
+        <div><span>Preset upscaler</span><b>${state.profile === 'performance' ? 'fsr performance' : state.profile === 'ps5-pro' ? 'fsr quality' : 'default'}</b></div>
+        <div><span>Frame-rate hook</span><b>60</b></div>
+        <div><span>Texture detail</span><b>${state.profile === 'performance' ? '1 level down' : 'full'}</b></div>
+        <div><span>Quality ultra</span><b>${state.profile === 'ps5-pro' ? 'on' : 'off'}</b></div>`;
+      const gateBanner = gateActive
+        ? `<div class="prop-banner coral"><span>⚠</span><span><b>NON-PARITY WARNING —</b> gate violations are enabled for this Performance session. Parity checks are relaxed; the session tag is <b>gate_violations=true (non-parity)</b>. Use only for testing/benchmarks.</span></div>`
+        : '';
+      const gateNote = gateDisabled
+        ? `Restricted to Performance profile — currently disabled and forced Off (${state.profile}).`
+        : 'Default Off. Explicit opt-in only; never auto-enabled. Takes effect at the next start.';
+      const sameSide = [
+        card('Active profile', 'mirrors current selection', `<div class="profile-grid">${cards}</div>`),
+        card('Gate override', 'settings.ini · [layer] allow_gate_violations', [
+          rowHtml(row('Allow Gate Violations', gateNote,
+            `<span class="prop-row-sub" style="color:${gateActive ? 'var(--coral)' : 'var(--dim)'}">${gateActive ? 'On · non-parity' : 'Off'}</span>${sw('allowGate','warn', gateDisabled)}`, { focus: state.propFocus === 'allowGate', off: gateDisabled, id: 'allowGate' })),
+          gateBanner
+        ].join('') + `<div class="prop-empty-note">Profile preset summary</div><div class="prop-summary">${summary}</div>`)
+      ].join('');
+      const side = card('Profile notes', 'launcher parity', `
+        <div class="prop-empty-note" style="border-top:0">
+          The launcher and F10 now write the same <b style="color:var(--cyan)">profile</b> and <b style="color:var(--cyan)">allow_gate_violations</b> keys in <b style="color:var(--text)">settings.ini</b>.<br><br>
+          Selecting any profile other than Performance clears the gate override automatically.<br><br>
+          Changes show a pending dot in the current menu and apply at the next start; the launcher displays them on next open.
+        </div>`);
+      return { title: 'Profiles', desc: 'Series S / Series X / PS5 Pro / Performance and the explicit, Performance-only Allow Gate Violations override.', body: `<div class="prop-layout"><div class="prop-col">${sameSide}</div><div class="prop-inspector">${side}</div></div>` };
+    }
+
+    if (tab === 'Display & Overlay') {
+      const modeHint = state.overlayMode === 'classic' ? 'Full · Cyber-Glass HUD (classic)' : state.overlayMode === 'steam' ? 'Medium · compact two-row bar (steam)' : 'Small · one-line painted panel (mini)';
+      const overlaySample = state.overlayMode === 'mini'
+        ? `<div class="hud-sample hud-small"><span style="color:var(--cyan);font-weight:700;font-size:11px">60</span><span>FPS</span><em>16.7</em><span>ms</span><span>1%</span><span style="color:#fff;font-weight:700">54</span><span>MOTHERCORE 0.3.6</span></div>`
+        : state.overlayMode === 'steam'
+          ? `<div class="hud-sample hud-medium"><span class="hm-big">60</span><span style="color:#64748b">FPS</span><span>1% LOW 54</span><span>FRAME 16.7 ms</span><span class="hm-bar"></span><span style="color:#7dd3fc">SERIES X</span><span>GPU 84%</span><span>VRAM 8.4 / 12.0</span></div>`
+          : `<div class="hud-sample hud-full"><div class="hf-top"><span>MOTHERCORE 0.3.6</span><span>SERIES X · OPTIMAL</span></div><div class="hf-big">60 <small>FPS · 16.7 ms</small></div><div class="hf-bar"><i style="width:46%"></i><i style="width:22%;background:var(--coral)"></i><i style="width:16%;background:var(--good)"></i><i style="width:16%;background:var(--purple)"></i></div></div>`;
+      const left = [
+        card('Output', 'settings.ini picture/display', [
+          rowHtml(row('Resolution', 'Output size; shared with launcher', select('resolution'), { focus: state.propFocus === 'resolution', id: 'resolution' })),
+          rowHtml(row('HDR10', 'Dynamic range output', sw('hdr10'), { focus: state.propFocus === 'hdr10', id: 'hdr10' })),
+          rowHtml(row('Frame-rate cap', 'Shared launcher value', select('frameRate'))),
+          rowHtml(row('V-Sync', 'Wait for display refresh', sw('vsync'))),
+          rowHtml(row('Display mode', 'Borderless / fullscreen / windowed', select('displayMode'))),
+          rowHtml(row('Language', 'Menu, overlay and advisor', select('language')))
+        ].join('')),
+        card('Upscaling & frames', 'shared picture keys', [
+          rowHtml(row('Upscaler', 'DLSS / FSR / Game TAA', select('upscaler'), { focus: state.propFocus === 'upscaler', id: 'upscaler' })),
+          rowHtml(row('Upscaler scale', 'Render resolution share', select('resolutionScale'))),
+          rowHtml(row('Frame generation', 'Multiplier', select('frameGen'))),
+          rowHtml(row('Sharpening', 'Post-upscale sharpening', select('sharpening')))
+        ].join(''))
+      ].join('');
+      const right = [
+        card('Overlay mode', 'Full / Medium / Small', [
+          rowHtml(row('Performance overlay', modeHint, chips('overlayMode', OPTIONS.overlayMode, 'accent'), { focus: state.propFocus === 'overlayMode', id: 'overlayMode' })),
+          rowHtml(row('Show panel at start', 'perf_overlay = 0 / 1', sw('panelShown'))),
+          `<div class="prop-overlay-preview"><div class="fake-game"></div>${overlaySample}</div>`,
+          rowHtml(row('Panel corner', 'Small / medium placement', select('panelCorner'))),
+          rowHtml(row('Panels size', 'Scale reference size', select('panelScale'))),
+          rowHtml(row('Panel background', 'Opacity', select('panelOpacity'))),
+          rowHtml(row('Panel colour', 'Tinted backdrop', select('panelColor'))),
+          rowHtml(row('Small panel detail', 'Show frame time + 1% low', sw('panelSmallDetail')))
+        ].join('')),
+        card('Performance overlay keys', 'settings.ini', `<div class="prop-empty-note" style="border-top:0">
+          <span style="color:var(--cyan)">overlay_style</span> = <b style="color:var(--text)">${state.overlayMode}</b><br>
+          <span style="color:var(--cyan)">perf_overlay</span> = <b style="color:var(--text)">${state.panelShown ? '1' : '0'}</b>
+        </div>`)
+      ].join('');
+      return { title: 'Display & Overlay', desc: 'Output, upscaling, and the shared Full / Medium / Small overlay modes with live preview.', body: `<div class="prop-layout"><div class="prop-col">${left}</div><div class="prop-col">${right}</div></div>` };
+    }
+
+    if (tab === 'Controls & Audio') {
+      const left = [
+        card('Mouse', 'controls.ini + shared', [
+          rowHtml(row('Mouse sensitivity', 'Look speed presets', `<input class="prop-slider" type="range" min="0" max="5" step="1" value="${Math.max(0, OPTIONS.sensitivity.findIndex(([v]) => v === state.sensitivity))}" data-range="sensitivity"><span class="prop-row-sub" style="min-width:32px;text-align:right;color:var(--text)">${esc(optLabel('sensitivity', state.sensitivity))}</span>`)),
+          rowHtml(row('Invert mouse Y', 'Flip vertical look', sw('invertY'))),
+          rowHtml(row('Invert wheel', 'Flip zoom / weapon wheel', sw('wheelInvert')))
+        ].join('')),
+        card('Camera & vehicle', 'game hooks', [
+          rowHtml(row('First-person view', 'Title first-person hook', sw('firstPerson'))),
+          rowHtml(row('Vehicle auto-center', 'Driving camera recenter', select('autoCenter'))),
+          rowHtml(row('Keyboard driving', 'W/S gas · A/D steer · next start', sw('keyboardDriving')))
+        ].join('')),
+        card('Audio', 'no dedicated current F10 tab', [
+          rowHtml(row('Audio lock', 'Launcher experimental option · shared', select('audioLock'))),
+        ].join('') + '<div class="prop-empty-note">Audit note: current F10 has no separate Audio tab; only controller haptics/triggers/lightbar and audio-related launcher options exist. This section is a preview placeholder for approval.</div>')
+      ].join('');
+      const right = [
+        card('Controller', 'DualSense / prompts', [
+          rowHtml(row('Input style', 'Auto / mouse+keyboard / controller', select('controls'))),
+          rowHtml(row('Button icons', 'Prompts shown by title', select('prompts'))),
+          rowHtml(row('DualSense triggers', 'Adaptive triggers', select('dsTriggers'))),
+          rowHtml(row('Trigger strength', 'Resistance preset', select('triggerStrength'))),
+          rowHtml(row('Lightbar', 'DualSense LED', select('lightbar'))),
+          rowHtml(row('DualSense haptics', 'Haptics support', select('haptics'))),
+          rowHtml(row('Haptics gain', 'Output gain', select('hapticGain')))
+        ].join('')),
+        card('Motion & screen effects', 'existing F10 controls', [
+          rowHtml(row('Motion blur', 'Strength', select('motionBlur'))),
+          rowHtml(row('Vignette', 'Screen effect', sw('vignette'))),
+          rowHtml(row('Film grain', 'Screen effect', sw('filmGrain'))),
+          rowHtml(row('Lens flares', 'Screen effect', sw('lensFlares'))),
+          rowHtml(row('FOV: first person, on foot', 'Title FOV hook', select('fovFoot')))
+        ].join(''))
+      ].join('');
+      return { title: 'Controls & Audio', desc: 'Mouse, camera, vehicle, controller, screen effects and the new Audio placeholder/section.', body: `<div class="prop-layout"><div class="prop-col">${left}</div><div class="prop-col">${right}</div></div>` };
+    }
+
+    if (tab === 'Diagnostics') {
+      const left = [
+        card('Memory budgets', 'settings.ini', [
+          rowHtml(row('Streaming budget', 'Texture + geometry stream memory', select('streamBudget'))),
+          rowHtml(row('Card budget', 'Override VRAM budget', select('cardBudget'))),
+          rowHtml(row('NVIDIA shader heap', 'nv-profile · requires admin', select('heap'))),
+          rowHtml(row('NVAPI CPU-visible VRAM', 'CVV · next start', sw('nvapiCvv')))
+        ].join('')),
+        card('Compatibility & latency', 'diagnostics', [
+          rowHtml(row('Weather fix', 'Experimental startup hook', select('weatherFix'))),
+          rowHtml(row('NVIDIA Reflex', 'Low-latency mode', select('reflex'))),
+          rowHtml(row('Reflex 2 Frame Warp', 'Experimental', sw('reflexWarp'))),
+          rowHtml(row('AMD Anti-Lag 2', 'Low-latency mode', sw('antilag2')))
+        ].join(''))
+      ].join('');
+      const right = [
+        card('Menu & sharing', 'menu_style.ini + actions', [
+          rowHtml(row('Menu style', 'Preview vs fallback', select('menuStyle'))),
+          rowHtml(row('Background transparency', `${state.menuSee} % see-through · current default 20%`, `<input class="prop-slider accent" type="range" min="0" max="80" step="10" value="${state.menuSee}" data-range="menuSee"><span class="prop-row-sub" style="min-width:30px;text-align:right;color:var(--text)">${state.menuSee}%</span>`)),
+          rowHtml(row('Interface text size', 'Applied at once', select('textSize'))),
+          rowHtml(row('Export settings', 'Shareable .ini beside settings.ini', `<button class="prop-chip accent active" data-action="export">Export now</button>`)),
+          rowHtml(row('Import settings', 'Apply exported .ini', `<button class="prop-chip" data-action="import">Choose file…</button>`)),
+          rowHtml(row('Restart game', 'Apply next-start changes', `<button class="prop-chip" data-action="restart">Restart now</button>`))
+        ].join('')),
+        card('Live shared schema', 'settings.ini · [layer]', `<div class="prop-empty-note" style="border-top:0;color:var(--sub)">
+          <span style="color:var(--cyan)">profile</span> = ${esc(state.profile)}<br>
+          <span style="color:var(--cyan)">allow_gate_violations</span> = ${state.allowGate && state.profile === 'performance' ? 'on' : 'off'}<br>
+          <span style="color:var(--cyan)">overlay_style</span> = ${esc(state.overlayMode)}<br>
+          <span style="color:var(--cyan)">perf_overlay</span> = ${state.panelShown ? '1' : '0'}
+        </div>`)
+      ].join('');
+      return { title: 'Diagnostics', desc: 'Memory budgets, latency/compatibility, menu sharing actions and the live shared settings.ini values.', body: `<div class="prop-layout"><div class="prop-col">${left}</div><div class="prop-col">${right}</div></div>` };
+    }
+
+    // Advanced / untested
+    const advTabs = ['Quality','Shadows','Textures','Water and volumetrics'];
+    const first = ['lighting_quality','global_illumination_quality','reflection_quality'];
+    const shadow = ['shadow_soft_shadows','rt_local_shadows'];
+    const left = card('Untested title options', 'read by title; effect not known', `
+      <div class="prop-empty-note" style="border-top:0">Current F10 exposes four untested tabs: <b style="color:var(--text)">Quality, Shadows, Textures, Water and volumetrics</b>. Proposed keeps them under one Advanced tab instead of stretching the main tab strip to 10 tabs.</div>
+      ${advTabs.map((t, i) => {
+        const keys = i === 0 ? first : i === 1 ? shadow : i === 2 ? ['texture_quality'] : ['water_quality'];
+        return `<div class="prop-empty-note" style="border-top:1px solid rgba(148,186,220,.08);padding-top:7px;color:var(--sub);font-weight:700;letter-spacing:.08em;text-transform:uppercase">${t}</div>` + keys.map((k) => rowHtml(row(OPTIONS[k] ? optLabel(k, state[k]) : k, k, select(k)))).join('');
+      }).join('')}
+    `);
+    const right = card('Preview notes', 'audit', `<div class="prop-empty-note" style="border-top:0">
+      The current new-look F10 has 6 tested tabs + 4 untested tabs in one horizontal strip, with slanted white active tabs and a 2-column list/help layout.<br><br>
+      The proposal keeps all keys but groups them by user intent and gives profiles, overlay mode and shared settings.ini top-level visibility.
+    </div>`);
+    return { title: 'Advanced', desc: 'Untested title options grouped into one tab, preserving every existing option and key.', body: `<div class="prop-layout"><div class="prop-col" style="flex-basis:420px">${left}</div><div class="prop-col">${right}</div></div>` };
+  }
+
+  function proposedInspector() {
+    const rows = {
+      profile: ['Profile', 'Series S / Series X / PS5 Pro / Performance. Shared key: settings.ini [layer] profile. Also visible to launcher. Next start.'],
+      allowGate: ['Allow Gate Violations', 'Performance-only opt-in. Default Off. When On, session tag becomes gate_violations=true (non-parity); never auto-enabled. Changing away from Performance clears it.'],
+      resolution: ['Resolution', 'Title output size; written to settings.ini picture section and mirrored by launcher resolution picker.'],
+      hdr10: ['HDR10 output', 'Dynamic range output preference; shared with launcher hdr setting.'],
+      upscaler: ['Upscaler', 'DLSS / FSR / title TAA; launcher and F10 share the upscaler and mode keys.'],
+      overlayMode: ['Overlay mode', 'Full = classic Cyber-Glass HUD; Medium = compact two-row Steam-style bar; Small = one-line painted panel. Shared key: settings.ini [layer] overlay_style (classic / steam / mini).']
+    };
+    const item = rows[state.propFocus] || rows.profile;
+    const ini = `; target/release/data/7952987A/settings.ini
+[picture]
+resolution = ${state.resolution}
+frame_rate = ${state.frameRate}
+vsync = ${state.vsync ? 'on' : 'off'}
+hdr = ${state.hdr10 ? 'on' : 'default'}
+upscaler = ${state.upscaler.split(' ')[0] === 'game' ? 'off' : state.upscaler.split(' ')[0]}
+upscaler_mode = ${state.upscaler.includes(' ') ? state.upscaler.split(' ').slice(1).join(' ') : 'default'}
+
+[layer]
+profile = ${state.profile}
+allow_gate_violations = ${state.allowGate && state.profile === 'performance' ? 'on' : 'off'}
+overlay_style = ${state.overlayMode}
+perf_overlay = ${state.panelShown ? '1' : '0'}`;
+    return `<div class="prop-inspector">
+      <h3>Inspector</h3><div class="rule"></div>
+      <p><b style="color:var(--text)">${esc(item[0])}</b><br>${esc(item[1])}</p>
+      <div class="kv"><span>File</span><b>settings.ini</b></div>
+      <div class="kv"><span>Scope</span><b>launcher ↔ runtime ↔ F10</b></div>
+      <h3 style="margin-top:2px">Shared schema</h3>
+      <pre id="iniPreview">${esc(ini)}</pre>
+      <button class="mini-action" data-action="copy" title="Copy mock settings.ini snippet">Copy schema</button>
+    </div>`;
+  }
+
+  function renderProposed() {
+    const p = profileCopy();
+    $('propHeader').innerHTML = `
+      <div class="prop-mark"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="#06121a" stroke-width="2"/><path d="M5 15c4-1 7-4 9-8M9 18c3-1 5-3 6-6" stroke="#06121a" stroke-width="1.7" stroke-linecap="round"/></svg></div>
+      <div class="prop-title"><strong>MOTHERCORE // CONTROL CENTER</strong><span>F10 · in-game settings · shared settings.ini</span></div>
+      <div class="prop-header-spacer"></div>
+      <span class="prop-badge ${p.col}"><span class="dot"></span>${esc(p.badge)}</span>
+      <span class="prop-badge ${state.allowGate && state.profile === 'performance' ? 'coral' : ''}"><span class="dot"></span>${state.allowGate && state.profile === 'performance' ? 'GATE VIOLATIONS ON' : 'PARITY'}</span>
+      <span class="prop-badge ${state.overlayMode === 'mini' ? 'coral' : ''}">${esc(overlayModeLabel())} OVERLAY</span>
+      <span class="prop-keycap">F10 close</span>`;
+
+    $('propNav').innerHTML = `<div class="prop-nav-label">Sections</div>${PROP_TABS.map((t) => `<button class="prop-nav-btn ${state.propTab === t.id ? 'active' : ''}" data-prop-tab="${esc(t.id)}"><span class="ico">${t.icon}</span><span>${esc(t.label)}</span></button>`).join('')}<div class="prop-nav-note">Preview only · keyboard: Q/E tabs · arrows adjust · Esc back. Current F10 has ${currentModel().tabs.length} tabs (6 tested + 4 untested).</div>`;
+
+    const main = proposedMain();
+    $('propMain').innerHTML = `
+      <div class="prop-page-head">
+        <div><h1>${esc(main.title)}</h1><p>${esc(main.desc)}</p></div>
+        <div class="prop-sync-chip"><b>●</b> settings.ini path synced</div>
+      </div>
+      ${main.body}
+      ${proposedInspector()}`;
+
+    renderFooter();
+  }
+
+  function renderFooter() {
+    const toast = state.toast || (state.profile !== 'performance' ? 'Allow Gate Violations restricted to Performance (Off)' : state.allowGate ? 'Non-parity override ON — Performance only' : 'All changes mirrored to settings.ini preview');
+    $('propFooter').innerHTML = `
+      <span class="hint"><kbd>Q</kbd> / <kbd>E</kbd> tabs</span>
+      <span class="hint"><kbd>↑</kbd><kbd>↓</kbd> rows</span>
+      <span class="hint"><kbd>←</kbd><kbd>→</kbd> adjust</span>
+      <span class="hint"><kbd>Enter</kbd> select</span>
+      <span class="hint"><kbd>Esc</kbd> close</span>
+      <span class="toast">${esc(toast)}</span>`;
+  }
+
+  function render() {
+    $('tb-profile').textContent = state.profile;
+    $('tb-overlay').textContent = state.overlayMode;
+    renderCurrent();
+    renderProposed();
+  }
+
+  /* ---------------- events ---------------- */
+  document.querySelectorAll('[data-view-btn]').forEach((b) => b.addEventListener('click', () => {
+    const view = b.dataset.viewBtn;
+    $('workspace').dataset.view = view;
+    document.querySelectorAll('[data-view-btn]').forEach((x) => x.classList.toggle('active', x === b));
+  }));
+  $('scenario-compile').addEventListener('click', () => {
+    $('scenario-compile').classList.add('active'); $('scenario-idle').classList.remove('active');
+    setState({ profile: 'series-x', overlayMode: 'steam', hdr10: true, resolution: '2560x1440', frameRate: '60', upscaler: 'dlss quality', vsync: false, allowGate: false, panelShown: true });
+    flash('Scenario: shader compiling · 2560x1440 HDR10');
+  });
+  $('scenario-idle').addEventListener('click', () => {
+    $('scenario-idle').classList.add('active'); $('scenario-compile').classList.remove('active');
+    setState({ profile: 'performance', overlayMode: 'mini', hdr10: false, resolution: '1920x1080', frameRate: '120', upscaler: 'fsr performance', vsync: true, allowGate: false, panelShown: true });
+    flash('Scenario: idle · Performance · Small overlay');
+  });
+
+  document.addEventListener('click', (e) => {
+    // current tabs
+    const ct = e.target.closest('[data-cur-tab]');
+    if (ct) { setState({ currentTab: ct.dataset.curTab, currentSelected: 1 }); return; }
+    // current arrows
+    const cyc = e.target.closest('[data-cur-cycle]');
+    if (cyc) {
+      e.stopPropagation();
+      if (cyc.dataset.key) cycle(cyc.dataset.key, Number(cyc.dataset.dir) || 1);
+      return;
+    }
+    // current row select / switch / action
+    const cr = e.target.closest('[data-cur-row]');
+    if (cr) {
+      const i = Number(cr.dataset.curRow);
+      const row = currentRowsFor(state.currentTab)[i];
+      if (row && row.type === 'switch' && row.key) {
+        state.currentSelected = i;
+        toggle(row.key);
+        return;
+      }
+      if (row && row.type === 'action' && row.label === 'Restart game') { flash('Restart requested (preview only)'); state.currentSelected = i; return; }
+      setState({ currentSelected: i });
+      return;
+    }
+    // proposed nav
+    const pt = e.target.closest('[data-prop-tab]');
+    if (pt) { setState({ propTab: pt.dataset.propTab }); return; }
+    // profile cards
+    const pc = e.target.closest('[data-profile]');
+    if (pc) { setState({ profile: pc.dataset.profile }); return; }
+    // switches
+    const swb = e.target.closest('[data-toggle]');
+    if (swb) { toggle(swb.dataset.toggle); return; }
+    // chips
+    const ch = e.target.closest('[data-chip]');
+    if (ch) { setState({ [ch.dataset.chip]: ch.dataset.value }); return; }
+    // actions
+    const ac = e.target.closest('[data-action]');
+    if (ac) {
+      const a = ac.dataset.action;
+      if (a === 'copy') {
+        const pre = $('iniPreview');
+        if (pre && navigator.clipboard) navigator.clipboard.writeText(pre.textContent).catch(() => {});
+        flash('Copied mock settings.ini schema');
+      } else if (a === 'export') flash('Exported mock settings to shareable .ini');
+      else if (a === 'import') flash('Import dialog is preview-only');
+      else if (a === 'restart') flash('Restart requested (preview only)');
+      return;
+    }
+    // focus row for inspector
+    const foc = e.target.closest('[data-focus]');
+    if (foc) { setState({ propFocus: foc.dataset.focus }); }
+  });
+
+  document.addEventListener('change', (e) => {
+    const sel = e.target.closest('[data-select]');
+    if (sel) { setState({ [sel.dataset.select]: sel.value }); return; }
+  });
+  document.addEventListener('input', (e) => {
+    const r = e.target.closest('[data-range]');
+    if (!r) return;
+    if (r.dataset.range === 'sensitivity') {
+      const v = OPTIONS.sensitivity[Math.max(0, Math.min(OPTIONS.sensitivity.length - 1, Number(r.value)))][0];
+      state.sensitivity = v; render();
+    } else if (r.dataset.range === 'menuSee') {
+      state.menuSee = Number(r.value); renderProposed();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'q' || e.key === 'Q') {
+      const i = PROP_TABS.findIndex((t) => t.id === state.propTab);
+      setState({ propTab: PROP_TABS[(i + PROP_TABS.length - 1) % PROP_TABS.length].id });
+    } else if (e.key === 'e' || e.key === 'E') {
+      const i = PROP_TABS.findIndex((t) => t.id === state.propTab);
+      setState({ propTab: PROP_TABS[(i + 1) % PROP_TABS.length].id });
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      const rows = currentRowsFor(state.currentTab).filter((r) => !r.heading);
+      const all = currentRowsFor(state.currentTab);
+      const cur = Math.min(state.currentSelected, all.length - 1);
+      const curRow = all[cur] && !all[cur].heading ? all[cur] : null;
+      const curIdx = curRow ? rows.indexOf(curRow) : -1;
+      const next = Math.max(0, Math.min(rows.length - 1, Math.max(0, curIdx) + (e.key === 'ArrowDown' ? 1 : -1)));
+      const realIdx = all.findIndex((r) => !r.heading && rows[next] === r);
+      setState({ currentSelected: realIdx });
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
