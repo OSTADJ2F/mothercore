@@ -60,8 +60,10 @@ const PAGES: [(&str, &str, char); 5] = [
 
 /// The system fonts the launcher draws with (Segoe UI Variable, then Segoe UI, then Inter
 /// where installed, Bahnschrift for the condensed faces, Segoe's icons), egui's own
-/// where one is missing; with `cjk`, Windows' Chinese fonts (Microsoft YaHei, JhengHei) behind
-/// them, for the Chinese texts (Segoe UI has no Han characters). Loaded only then: 20 MB and more.
+/// where one is missing. Windows' Chinese fonts (Microsoft YaHei, JhengHei, with MingLiU /
+/// SimSun fallbacks) load into the proportional and monospace fallback chains in every UI
+/// language so the picker's `简体中文` / `繁體中文` entries render while the UI is English,
+/// Spanish, etc.; with `cjk` they stay ahead of egui's own fallback defaults as before.
 pub fn fonts(ctx: &egui::Context, cjk: bool) {
     let mut defs = egui::FontDefinitions::default();
     let dir = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
@@ -80,11 +82,27 @@ pub fn fonts(ctx: &egui::Context, cjk: bool) {
     let semi = load("segoe-semibold", &["seguisb.ttf"]);
     let bahn = load("bahnschrift", &["bahnschrift.ttf"]);
     let icons = load("icons", &["SegoeIcons.ttf", "segmdl2.ttf"]);
+    let mut cjk_fonts = Vec::new();
+    for (name, files) in [
+        ("jhenghei", &["msjh.ttc", "msjh.ttf", "mingliu.ttc", "mingliu.ttf"][..]),
+        ("yahei", &["msyh.ttc", "msyh.ttf", "simsun.ttc", "simsun.ttf"][..]),
+    ] {
+        if load(name, files) {
+            cjk_fonts.push(name.to_owned());
+        }
+    }
     let mut fallback: Vec<String> = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     if cjk {
-        for (name, files) in [("jhenghei", ["msjh.ttc", "msjh.ttf"]), ("yahei", ["msyh.ttc", "msyh.ttf"])] {
-            if load(name, &files) {
-                fallback.insert(0, name.to_owned());
+        for name in &cjk_fonts {
+            fallback.insert(0, name.clone());
+        }
+    } else {
+        fallback.extend(cjk_fonts.iter().cloned());
+    }
+    if let Some(mono) = defs.families.get_mut(&FontFamily::Monospace) {
+        for name in &cjk_fonts {
+            if !mono.contains(name) {
+                mono.push(name.clone());
             }
         }
     }
