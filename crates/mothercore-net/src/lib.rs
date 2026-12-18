@@ -240,6 +240,11 @@ fn download_from(url: &str, out: &Path, headers: &str, progress: &mut impl FnMut
     }
     let total = text_header(&answer.request, WINHTTP_QUERY_CONTENT_LENGTH).and_then(|t| t.trim().parse::<u64>().ok());
     let part = part_of(out);
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
     let mut file = std::io::BufWriter::new(std::fs::File::create(&part).with_context(|| format!("creating {}", part.display()))?);
     let mut buf = vec![0u8; 1 << 16];
     let mut done = 0u64;

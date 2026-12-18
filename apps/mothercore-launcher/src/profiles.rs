@@ -41,11 +41,12 @@ pub const SERIES_S: ProfileDef = ProfileDef {
     allow_gate_violations_default: false,
 };
 
-/// High-fidelity preset: upscaled 4K-style output with stronger RT/LOD (ultra quality) enabled.
+/// High-fidelity preset: upscaled 4K-style output with stronger RT/LOD quality. Ultra quality
+/// stays off by default; users can still turn it on manually in Advanced.
 pub const PS5_PRO: ProfileDef = ProfileDef {
     id: "ps5-pro",
     label: "PS5 Pro",
-    description: "High-fidelity profile: upscaled 4K-style output, stronger RT/LOD quality.",
+    description: "High-fidelity profile: upscaled 4K-style output, stronger RT/LOD quality (Ultra quality off by default).",
     base_console: "series-x",
     hooks: &[
         ("resolution", "3840x2160"),
@@ -53,7 +54,7 @@ pub const PS5_PRO: ProfileDef = ProfileDef {
         ("frame_rate", "60"),
         ("texture_detail", "full"),
         ("frame_generation", "off"),
-        ("quality_ultra", "on"),
+        ("quality_ultra", "off"),
     ],
     gate_violation_hooks: &[],
     allow_gate_violations_default: false,
@@ -103,7 +104,10 @@ mod tests {
             let p = get(id).expect("profile");
             assert!(!p.allow_gate_violations_default, "{} must default gate violations off", p.id);
         }
-        assert!(get("ps5-pro").unwrap().hooks.iter().any(|(k, v)| *k == "quality_ultra" && *v == "on"));
+        assert!(get("ps5-pro").unwrap().hooks.iter().any(|(k, v)| *k == "quality_ultra" && *v == "off"));
+        for p in PROFILES {
+            assert!(!p.hooks.iter().any(|(k, v)| *k == "quality_ultra" && *v == "on"), "{} must default ultra off", p.id);
+        }
         assert_eq!(get("performance").unwrap().base_console, "series-x");
         assert!(get("performance").unwrap().hooks.iter().any(|(k, _)| *k == "upscaler"));
         assert!(get("performance").unwrap().gate_violation_hooks.iter().any(|(k, _)| *k == "upscaler"));

@@ -81,7 +81,8 @@ pub const SERIES_S_TUNING: ProfileTuning = ProfileTuning {
     fps_first: false,
 };
 
-/// High-fidelity preset: upscaled 4K-style output with stronger RT/LOD (ultra quality) enabled.
+/// High-fidelity preset: upscaled 4K-style output with stronger RT/LOD quality. Ultra quality
+/// stays off by default; it can still be enabled manually.
 pub const PS5_PRO_TUNING: ProfileTuning = ProfileTuning {
     id: "ps5-pro",
     label: "PS5 Pro",
@@ -94,7 +95,7 @@ pub const PS5_PRO_TUNING: ProfileTuning = ProfileTuning {
     frame_generation: "off",
     rt_quality: "high",
     lod_bias: "-1",
-    quality_ultra: true,
+    quality_ultra: false,
     fps_first: false,
 };
 
@@ -222,7 +223,8 @@ mod tests {
         assert_eq!(Profile::Ps5Pro.base_console(), Console::SeriesX);
         assert_eq!(Profile::Performance.base_console(), Console::SeriesX);
         assert_eq!(Profile::SeriesS.base_console(), Console::SeriesS);
-        assert!(PS5_PRO_TUNING.quality_ultra);
+        assert!(!PS5_PRO_TUNING.quality_ultra);
+        assert!(!SERIES_X_TUNING.quality_ultra && !SERIES_S_TUNING.quality_ultra && !PERFORMANCE_TUNING.quality_ultra);
         assert!(PERFORMANCE_TUNING.fps_first);
     }
 

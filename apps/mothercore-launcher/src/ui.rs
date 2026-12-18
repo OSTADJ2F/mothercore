@@ -851,15 +851,26 @@ impl App {
         format!("{}: {state}", self.t(item))
     }
 
+    /// Whether a `Preload Shaders` run is in flight. Kept separate from the game process check:
+    /// the preload child is also `mothercore.exe`, but it is never treated as a running game.
+    fn preload_running(&self) -> bool {
+        matches!(self.preload.as_ref().map(|p| &p.state), Some(PreloadState::Running))
+    }
+
     /// Whether PLAY takes a click (END GAME, while the game runs): the layer is here, no download
     /// is going on and, to start a game, setup lacks nothing. Enter goes by the same.
     fn play_ready(&self) -> bool {
-        self.root.layer.is_some() && self.task.is_none() && (!self.running.1.is_empty() || self.setup.is_none())
+        self.root.layer.is_some()
+            && self.task.is_none()
+            && !self.preload_running()
+            && (!self.running.1.is_empty() || self.setup.is_none())
     }
 
     /// PLAY's tooltip: what END GAME does, why PLAY is off, or what PLAY does.
     fn play_tip(&self) -> String {
-        if !self.running.1.is_empty() {
+        if self.preload_running() {
+            "Preloading shaders...".to_owned()
+        } else if !self.running.1.is_empty() {
             self.t("end_game_tip").to_owned()
         } else if let Some(m) = self.setup {
             fmt(self.t("play_blocked"), &[&self.missing_text(m)])
@@ -1340,6 +1351,9 @@ impl App {
     /// --preload-shaders`, which compiles every discovered pipeline into the on-disk cache and
     /// leaves. The game file must be there, as for PLAY.
     fn start_preload(&mut self) {
+        if self.preload_running() {
+            return;
+        }
         let Some(layer) = self.root.layer.clone() else { return };
         match self.game_state() {
             GameExe::Ok => {}
@@ -1603,19 +1617,27 @@ impl App {
                 let mods_dir = mods::main_dir(&layer);
                 std::thread::spawn(move || {
                     let mut lines = Vec::new();
+                    let mut failed = false;
+                    if let Err(e) = std::fs::create_dir_all(&mods_dir) {
+                        failed = true;
+                        lines.push(format!("creating {}: {e}", mods_dir.display()));
+                    }
                     for kind in kinds {
                         if let Ok(mut g) = p.lock() {
                             *g = format!("{}: starting", mods::preload_name(kind));
                         }
                         match mods::install_preload(kind, &bin, &mods_dir, &p) {
                             Ok(mut done) => {
-                                lines.push(format!("{} — installed", mods::preload_name(kind)));
+                                lines.push(format!("{} - installed", mods::preload_name(kind)));
                                 lines.append(&mut done);
                             }
-                            Err(e) => lines.push(format!("{} — failed: {e:#}", mods::preload_name(kind))),
+                            Err(e) => {
+                                failed = true;
+                                lines.push(format!("{} - failed: {e:#}", mods::preload_name(kind)));
+                            }
                         }
                     }
-                    let _ = tx.send(Ok(lines));
+                    let _ = if failed { tx.send(Err(lines.join("\n"))) } else { tx.send(Ok(lines)) };
                 });
             }
         }
@@ -1707,7 +1729,7 @@ impl App {
                 }
                 (Some(Work::Preloads(_)), Err(e)) => {
                     self.mods_view = None;
-                    self.say(format!("Download failed: {e}"), Kind::Warning);
+                    self.say(format!("Download failed:\n{e}"), Kind::Error);
                 }
                 (Some(Work::Deps(_)), Ok(lines)) => {
                     self.nvidia_default();
@@ -1744,7 +1766,14 @@ impl App {
         if let Some(layer) = &self.root.layer
             && self.running.0.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1))
         {
-            self.running = (Some(std::time::Instant::now()), paths::game_processes_of(&layer.exe));
+            let mut pids = paths::game_processes_of(&layer.exe);
+            if let Some(p) = &self.preload
+                && matches!(&p.state, PreloadState::Running)
+            {
+                let preload_pid = p.run.child.id();
+                pids.retain(|pid| *pid != preload_pid);
+            }
+            self.running = (Some(std::time::Instant::now()), pids);
         }
         // Smooth 60 FPS animation when focused, low-power refresh when unfocused/minimized.
         let focused = ctx.input(|i| i.focused);
@@ -2872,15 +2901,16 @@ impl App {
         let cy = rect.center().y;
         ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::line()));
 
-        let ending = !self.running.1.is_empty();
-        let play_label = if ending { self.t("end_game") } else { self.t("play") };
-        let play_w = 148.0_f32;
+        let preloading = self.preload_running();
+        let ending = !preloading && !self.running.1.is_empty();
+        let play_label = if preloading { "PRELOADING..." } else if ending { self.t("end_game") } else { self.t("play") };
+        let play_w = if preloading { 190.0_f32 } else { 148.0_f32 };
         // The split pill: PLAY, a 4px seam, then the chevron's 36px half, which ends 24 in from
         // the window's edge. The chevron never takes any of PLAY's place.
         let (chev_w, chev_gap) = (36.0_f32, 4.0_f32);
         let chev_rect = Rect::from_min_max(pos2(rect.right() - 24.0 - chev_w, cy - 19.0), pos2(rect.right() - 24.0, cy + 19.0));
         let play_rect = Rect::from_min_max(pos2(chev_rect.left() - chev_gap - play_w, cy - 19.0), pos2(chev_rect.left() - chev_gap, cy + 19.0));
-        let enabled = self.play_ready();
+        let enabled = !preloading && self.play_ready();
         let clicked = crate::theme_fx::paint_play_pill(ui, play_rect, play_label, ending, enabled, "footer_play")
             .on_hover_text(self.play_tip())
             .clicked();
@@ -2893,8 +2923,9 @@ impl App {
                 ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
                     egui::menu::MenuButton::from_button(egui::Button::new("").frame(false).min_size(chev_rect.size()))
                         .ui(ui, |ui| {
-                            let preload_running = matches!(self.preload.as_ref().map(|p| &p.state), Some(PreloadState::Running));
-                            if ui.add_enabled(!preload_running && self.play_ready(), egui::Button::new("Preload Shaders")).clicked() {
+                            let preload_running = self.preload_running();
+                            let preload_label = if preload_running { "Preloading..." } else { "Preload Shaders" };
+                            if ui.add_enabled(!preload_running && self.play_ready(), egui::Button::new(preload_label)).clicked() {
                                 ui.close();
                                 self.start_preload();
                             }
@@ -3088,19 +3119,29 @@ impl App {
         {
             const PRELOAD_NOTE: &str =
                 "Compiles every pipeline into the on-disk shader cache now, so the game starts without the hitches.";
-            let preload_running = matches!(
-                self.preload.as_ref().map(|p| &p.state),
-                Some(PreloadState::Running)
-            );
+            let preload_running = self.preload_running();
             let (mut start_clicked, mut cancel_clicked) = (false, false);
             if preload_running {
-                card(ui, "Preload Shaders", PRELOAD_NOTE, self.play_ready(), |ui| {
+                card(ui, "Preload Shaders", PRELOAD_NOTE, true, |ui| {
                     if let Some(p) = &self.preload {
-                        let fraction = if p.total > 0 { p.compiled as f32 / p.total as f32 } else { 0.0 };
-                        ui.add(egui::ProgressBar::new(fraction).desired_width(180.0));
-                        ui.label(format!("Compiling shaders: {} / {}", p.compiled, p.total));
-                        if button(ui, "Cancel", false, 120.0, 32.0).clicked() {
-                            cancel_clicked = true;
+                        let fraction = if p.total > 0 { (p.compiled as f32 / p.total as f32).clamp(0.0, 1.0) } else { 0.0 };
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("Compiling shaders: {} / {}", p.compiled, p.total)).font(body()).color(c::text()));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if button(ui, "Cancel", false, 96.0, 28.0).clicked() {
+                                    cancel_clicked = true;
+                                }
+                                ui.add_space(8.0);
+                                ui.label(RichText::new(format!("{:.0}%", fraction * 100.0)).font(body()).color(c::cyan()));
+                            });
+                        });
+                        ui.add_space(6.0);
+                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), egui::Sense::hover());
+                        let rad = CornerRadius::same(4);
+                        ui.painter().rect_filled(rect, rad, c::card_line());
+                        if fraction > 0.0 {
+                            let fill = Rect::from_min_max(rect.min, pos2(rect.left() + rect.width() * fraction, rect.bottom()));
+                            ui.painter().rect_filled(fill, rad, c::cyan());
                         }
                     }
                 });
@@ -3116,10 +3157,12 @@ impl App {
                     }
                 });
             }
-            if cancel_clicked && let Some(p) = &mut self.preload {
+            if cancel_clicked && let Some(mut p) = self.preload.take() {
+                // Cancel ends only this preload child (never a separately launched game) and
+                // reaps it so its process id disappears from the running check at once.
                 let _ = p.run.child.kill();
                 let _ = p.run.child.wait();
-                self.preload = None;
+                self.running = (None, Vec::new());
             }
             if start_clicked {
                 self.start_preload();

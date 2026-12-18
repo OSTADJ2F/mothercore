@@ -35,9 +35,12 @@ pub fn dirs(layer: &Layer) -> Vec<PathBuf> {
     dirs_of(&layer.exe, local.as_deref())
 }
 
-/// The folder a new mod goes to, and the one Open shows: `<mothercore-root>\mods`, the first.
+/// The folder a new mod goes to, and the one Open shows: `mods` in the launcher/mothercore home
+/// (`<package>\mods`, or `%LOCALAPPDATA%\mothercore\mods` for a build tree moved out of the repo).
+/// That folder is one of the runtime loader's own mod directories, and it stays writable after the
+/// `cd3ffa5` move of the launcher home outside the source tree.
 pub fn main_dir(layer: &Layer) -> PathBuf {
-    dirs(layer).into_iter().next().unwrap_or_else(|| layer.home.join("mods"))
+    layer.home.join("mods")
 }
 
 /// Whether `name` is a mod's name as the loader takes it (`.dll`, `.asi`, any case).
@@ -321,16 +324,16 @@ pub fn start_rpc(bin: &Path) {
 
 fn copy_file(from: &Path, to: &Path) -> Result<()> {
     if let Some(dir) = to.parent() {
-        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     std::fs::copy(from, to).with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
     Ok(())
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
+    std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
+    for entry in std::fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+        let entry = entry.with_context(|| format!("reading {}", from.display()))?;
         let (src, dst) = (entry.path(), to.join(entry.file_name()));
         if src.is_dir() {
             copy_tree(&src, &dst)?;
@@ -409,12 +412,14 @@ pub fn install_preload(kind: PreloadKind, bin: &Path, mods_dir: &Path, progress:
         PreloadKind::Rpc => "rpc",
         PreloadKind::Achievements => "achievements",
     };
+    std::fs::create_dir_all(mods_dir).with_context(|| format!("creating {}", mods_dir.display()))?;
+    std::fs::create_dir_all(bin).with_context(|| format!("creating {}", bin.display()))?;
     if let Ok(mut g) = progress.lock() {
         *g = format!("{} {}: downloading", p.name, p.version);
     }
     let temp = std::env::temp_dir().join(format!("mothercore-preload-{slug}"));
     let _ = std::fs::remove_dir_all(&temp);
-    std::fs::create_dir_all(&temp)?;
+    std::fs::create_dir_all(&temp).with_context(|| format!("creating {}", temp.display()))?;
     let finish = |lines: Result<Vec<String>>| {
         let _ = std::fs::remove_dir_all(&temp);
         lines
@@ -604,6 +609,20 @@ mod tests {
         assert!(preload_installed(PreloadKind::Rpc, &bin, &mods_dir));
         assert!(!preload_installed(PreloadKind::Vise, &bin, &mods_dir));
         assert!(!preload_installed(PreloadKind::Kerosene, &bin, &mods_dir));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn new_mods_go_to_the_home_mods_folder() {
+        let d = scratch("main-dir");
+        let layer = Layer {
+            exe: d.join("src").join("target").join("release").join("mothercore.exe"),
+            bin: d.join("src").join("target").join("release"),
+            replace: None,
+            home: d.join("local-mothercore"),
+        };
+        assert_eq!(main_dir(&layer), d.join("local-mothercore").join("mods"));
+        assert_eq!(available_dir(&layer), d.join("local-mothercore").join("mods-available"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
