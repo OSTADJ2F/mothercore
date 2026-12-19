@@ -12,13 +12,13 @@
 //! effect, the newest version the device has (FSR 4 on the AMD cards that
 //! have it, else FSR 3.1); [`prepare`] says which versions it offers.
 //!
-//! A second runtime of the same API is DittoSR ([`Library::Ditto`]): one
+//! A second runtime of the same API is FidelityFX Direct ([`Library::Ditto`]): one
 //! DLL, `amd_fidelityfx_dx12.dll` of its build, from the folder
 //! `MOTHERCORE_DITTOSR_PATH` names, else `dittosr\` beside `mothercore.exe`. It answers
 //! the upscaler itself and, with `frame_gen=1` in the `dittosr.ini` beside
 //! it, frame generation with a context of its own (prepare and dispatch
 //! alone, as [`crate::fsrfg`] drives it). Without AMD's DLL beside it (as
-//! `amd_fidelityfx_dx12.orig.dll`) it is DittoSR alone. Its menu and its
+//! `amd_fidelityfx_dx12.orig.dll`) it is FidelityFX Direct alone. Its menu and its
 //! keys are left off in that ini (`menu_key=0`: no hook of the swap chain or
 //! the queues; `reload_key=0`, `toggle_key=0`: F9 and F10 are the layer's).
 
@@ -263,7 +263,7 @@ pub struct Api {
     pub dispatch: Dispatch,
 }
 
-/// The FidelityFX runtimes the layer can load: AMD's, and DittoSR's.
+/// The FidelityFX runtimes the layer can load: AMD's, and FidelityFX Direct's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Library {
     Amd,
@@ -279,7 +279,7 @@ impl Library {
     pub fn name(self) -> &'static str {
         match self {
             Library::Amd => "FSR",
-            Library::Ditto => "DittoSR",
+            Library::Ditto => "FidelityFX Direct",
         }
     }
 }
@@ -363,7 +363,7 @@ pub fn provider(library: Library, context: &mut Context) -> Option<String> {
 }
 
 /// Loads a runtime once the host device is made: AMD's from
-/// `MOTHERCORE_FSR_PATH`, DittoSR's from `MOTHERCORE_DITTOSR_PATH` (else `dittosr\`
+/// `MOTHERCORE_FSR_PATH`, FidelityFX Direct's from `MOTHERCORE_DITTOSR_PATH` (else `dittosr\`
 /// beside `mothercore.exe`). Ok: the line to print, with the versions offered on
 /// this device; Err: why it is not there. Calling again returns the first
 /// answer.
@@ -447,8 +447,8 @@ fn load(library: Library) -> Result<String, String> {
             let framegeneration = names(CREATE_FRAMEGENERATION);
             Ok(format!("FidelityFX loader {path}; upscaler versions {upscaler}; frame generation versions {framegeneration}"))
         }
-        // (DittoSR lists no frame generation versions: its own context is
+        // (FidelityFX Direct lists no frame generation versions: its own context is
         // made where its ini has `frame_gen=1`.)
-        Library::Ditto => Ok(format!("DittoSR {path}; upscaler versions {upscaler}")),
+        Library::Ditto => Ok(format!("FidelityFX Direct {path}; upscaler versions {upscaler}")),
     }
 }

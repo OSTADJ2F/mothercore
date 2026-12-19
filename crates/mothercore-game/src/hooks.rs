@@ -1214,7 +1214,7 @@ pub struct Speech {
 ///
 /// Seen on one PC on its first runs, with the default playback device's
 /// spatial sound never set; after it was set once (Windows Sonic for
-/// Headphones, then Off again) the setup succeeded every time. On 1.0.2.1,
+/// Headphones, then Off again) the setup succeeded every time. On supported build,
 /// `aud_engine_init_devices_q` (`title+0x43A_EA20`) delegates device setup to
 /// `SpatialAudioInit::init` (`title+0x1E7_F580`), which runs the COM chain
 /// `IMMDevice::Activate(IID_ISpatialAudioClient)` ->
@@ -1257,7 +1257,7 @@ impl AudioMixUnlock {
 }
 
 /// The title's spatial audio endpoint initializer (`title+0x1E7_F580` on
-/// 1.0.2.1), called from `aud_engine_init_devices_q` (`title+0x43A_EA20`)
+/// supported build), called from `aud_engine_init_devices_q` (`title+0x43A_EA20`)
 /// with the selected `IMMDevice*`.
 ///
 /// Inside `0x1E7_F580`, the title runs:
@@ -2207,7 +2207,7 @@ mod tests {
         }
         let s = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
             .and_then(|h| h.spatial_audio_init)
-            .expect("1.0.2.1 spatial_audio_init entry");
+            .expect("supported build spatial_audio_init entry");
         assert_eq!(s.init.rva, 0x1E7_F580);
         assert_eq!(
             s.init.entry,
@@ -2220,7 +2220,7 @@ mod tests {
     fn retail_render_phases_include_decoded_labels_in_sorted_order() {
         let phases = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
             .and_then(|h| h.render_phases.as_ref())
-            .expect("build 1.0.2.1 render phases");
+            .expect("supported build render phases");
         assert!(phases.names.contains(&(36, "sky and environment prepass")));
         assert!(phases.names.contains(&(67, "g-buffer, opaque")));
         assert!(phases.names.contains(&(78, "g-buffer, ray-tracing structures")));

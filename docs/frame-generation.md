@@ -12,8 +12,8 @@ mothercore ships none of these third-party files, and their licences do not let 
 |---|---|---|
 | RTX 50 | DLSS | 2x–6x |
 | RTX 40 | DLSS | 2x; 3x–6x with F10 → Frames → **MFG Unlocker** on (under *Compatibility mods*) (built in, no extra file; needs DLSS-G 310.1 or newer) |
-| RTX 20/30, GTX | FSR, or MVFG | FSR 2x; MVFG up to 6x |
-| AMD, Intel | FSR, or MVFG | FSR 2x; MVFG up to 6x |
+| RTX 20/30, GTX | FSR, or Built-in FG | FSR 2x; Built-in FG up to 6x |
+| AMD, Intel | FSR, or Built-in FG | FSR 2x; Built-in FG up to 6x |
 
 DLSS frame generation does not start on RTX 20/30 cards: NVIDIA's DLSS-G needs an RTX 40 or newer. With no generator named, mothercore uses FSR there.
 
@@ -107,4 +107,4 @@ Installed from the launcher: turn the switch off on the Mods page. Installed by 
 
 ## 4. AMD and Intel
 
-FSR frame generation (2x) and MVFG (up to 6x) are built in and need nothing added. FSR's multi-frame mode is not in the FidelityFX runtime mothercore loads. The OptiScaler route above starts from DLSS frame generation's inputs, which mothercore offers on NVIDIA cards only; it is untested on AMD and Intel.
+FSR frame generation (2x) and Built-in FG (up to 6x) are built in and need nothing added. FSR's multi-frame mode is not in the FidelityFX runtime mothercore loads. The OptiScaler route above starts from DLSS frame generation's inputs, which mothercore offers on NVIDIA cards only; it is untested on AMD and Intel.

@@ -1200,7 +1200,7 @@ mod name_tests {
             "list start, before a draw or dispatch",
             "layer: DLSS upscaling",
             "layer: FSR upscaling",
-            "layer: DittoSR upscaling",
+            "layer: FidelityFX Direct upscaling",
             "layer: frame generation's copies of depth and motion vectors",
             "the title's work behind its upscaler dispatch",
             "layer: frame generation's copy of the colour without the interface",

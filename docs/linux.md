@@ -7,7 +7,7 @@ does not (see "How to report" at the end).
 
 ## What you need
 
-- Your own copy of the game (the folder with `game_scarlett_master.exe` and its archives).
+- Your own copy of the game (the folder with `Game.exe` and its archives).
 - Steam with **Proton - Experimental**, or GE-Proton 11-16 or newer (on AMD it is picked
   first, for FSR 4), or `PROTONPATH=/path/to/proton`.
 - `umu-launcher` (`umu-run`), `winetricks` and `cabextract` from your distribution
@@ -37,7 +37,7 @@ Caches, saves, logs and the Proton prefix live outside the package folder
 3. Start the game:
 
    ```bash
-   ./linux/run.sh /path/to/game/game_scarlett_master.exe
+   ./linux/run.sh /path/to/game/Game.exe
    ```
 
    The first start translates every shader (10 to 30 minutes, the `Compiling pipelines`

@@ -19,10 +19,10 @@ set /p "MOTHERCORE_GAME_DIR="<"%MOTHERCORE_ROOT%\game-dir.txt"
 if defined MOTHERCORE_OLD_CP chcp %MOTHERCORE_OLD_CP% >nul
 set "MOTHERCORE_GAME_DIR=%MOTHERCORE_GAME_DIR:"=%"
 if "%MOTHERCORE_GAME_DIR:~-1%"=="\" set "MOTHERCORE_GAME_DIR=%MOTHERCORE_GAME_DIR:~0,-1%"
-set "MOTHERCORE_GAME_EXE=%MOTHERCORE_GAME_DIR%\game_scarlett_master.exe"
+set "MOTHERCORE_GAME_EXE=%MOTHERCORE_GAME_DIR%\Game.exe"
 
 if not exist "%MOTHERCORE_GAME_EXE%" (
-    echo ERROR: game_scarlett_master.exe not found at:
+    echo ERROR: Game.exe not found at:
     echo   %MOTHERCORE_GAME_EXE%
     echo Please re-run 1-Select-Game-Folder.bat and pick the correct folder.
     pause

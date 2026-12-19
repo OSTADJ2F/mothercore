@@ -1,4 +1,4 @@
-//! The mouse on the title's world map (build 1.0.2.1; RVAs from the
+//! The mouse on the title's world map (supported build; RVAs from the
 //! preferred base `0x140000000`), with mouse and keyboard on (not
 //! `MOTHERCORE_CONTROLS=pad`; `MOTHERCORE_MAP_MOUSE=0` turns this part off).
 //!
@@ -316,7 +316,7 @@ unsafe fn install_virtual_hud_reticle(base: usize) -> bool {
     if !bytes_match(base, MAP_SET_CURSOR_NORM, &MAP_SET_CURSOR_NORM_TO_X)
         || !bytes_match(base, UI_BIND_FLOAT, &UI_BIND_FLOAT_TO_READ)
     {
-        tracing::warn!("virtual HUD: not build 1.0.2.1's map cursor: map reticle hook not placed");
+        tracing::warn!("virtual HUD: not supported build's map cursor: map reticle hook not placed");
         return false;
     }
     MAP_HANDLER_VTABLE.store((base + MAP_INPUT_HANDLER_VTABLE) as u64, Ordering::Relaxed);
@@ -1230,7 +1230,7 @@ pub(crate) fn pad() -> MapPad {
     pad
 }
 
-/// Places the map hooks when the image is build 1.0.2.1.
+/// Places the map hooks when the image is supported build.
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet. Every
@@ -1254,7 +1254,7 @@ pub unsafe fn install(base: usize) {
         || !bytes_match(base, MAP_BIND_INPUT, &MAP_BIND_PROLOGUE)
         || !bytes_match(base, MAP_DTOR_ENTRY, &MAP_DTOR_PROLOGUE)
     {
-        tracing::info!("mouse and keyboard: not build 1.0.2.1's map: no mouse on the map");
+        tracing::info!("mouse and keyboard: not supported build's map: no mouse on the map");
         return;
     }
     BASE.store(base, Ordering::Release);

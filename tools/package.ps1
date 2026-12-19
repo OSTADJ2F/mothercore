@@ -94,7 +94,7 @@ Mothercore - how to install and play
 ================================
 
 Mothercore runs the Xbox Series game on Windows, using YOUR copy of the game
-(the folder with game_scarlett_master.exe). The game is not included.
+(the folder with Game.exe). The game is not included.
 
 1. Double-click  Mothercore Launcher.exe
    The first time it asks to download DirectX 12 (from Microsoft) and FSR

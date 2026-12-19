@@ -1,4 +1,4 @@
-//! The title's screen effects that can be turned off, build 1.0.2.1 only:
+//! The title's screen effects that can be turned off, supported build only:
 //! the settings' `vignette`, `film_grain` and `lens_flares` rows.
 //!
 //! Once a frame the title builds its post-processing settings from the
@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use mothercore_loader::callhook::{self, Regs};
 
-/// The first 16 hex digits of build 1.0.2.1's BLAKE3 hash.
+/// The first 16 hex digits of supported build's BLAKE3 hash.
 const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
 
 /// `0x14162dda4: call 0x14162ddb0`, the post-processing settings built.
@@ -225,7 +225,7 @@ unsafe extern "C" fn built(_rax: u64, back_to: *mut u64) {
 }
 
 /// Redirects the call that builds the post-processing settings, if the image
-/// is build 1.0.2.1 (`blake3_hex`).
+/// is supported build (`blake3_hex`).
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.

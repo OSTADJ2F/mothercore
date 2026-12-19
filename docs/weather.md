@@ -1,4 +1,4 @@
-# Weather fix (game build 1.0.2.1)
+# Weather fix (supported game build)
 
 The title's weather can stay on one preset (usually clear and sunny), and its season on the first chapter's
 winter, for a whole playthrough. It is the title's own behaviour, on the consoles as here, and the layer does not
@@ -10,7 +10,7 @@ cause it. The `weather_fix` option puts three things right. It is **off by defau
 - `weather_fix = on` in `data\<title-id>\settings.ini`, or
 - `MOTHERCORE_WEATHER_FIX=1` (`MOTHERCORE_WEATHER_FIX=0` forces it off, whatever the file says).
 
-It is read once at start. `play.log` then has one line: `weather fix: on for build 1.0.2.1 ...`, or why it was left
+It is read once at start. `play.log` then has one line: `weather fix: on for supported build ...`, or why it was left
 out. On any other game build nothing is read or changed.
 
 ## What it does
@@ -33,7 +33,7 @@ here changes how weather is drawn.
 
 - One hook at the entry of the title's weather update. Before it is placed, 23 instructions of the title that use
   the addresses involved, and the first bytes of the four functions hooked or called, are compared with build
-  1.0.2.1's. One difference places nothing.
+  supported build's. One difference places nothing.
 - No file is written and no save is edited. The season and the released lock are set through the title's own
   functions, so a save made afterwards holds them as it holds any season the title sets itself. Turning the fix off
   does not take a season back.

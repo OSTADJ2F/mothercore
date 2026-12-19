@@ -26,7 +26,7 @@
 //! safety"): it is made, used and destroyed under [`crate::dlssfg`]'s lock
 //! of its presenting side.
 //!
-//! DittoSR's frame generation is the same three calls on its runtime
+//! FidelityFX Direct's frame generation is the same three calls on its runtime
 //! ([`ffx::Library::Ditto`]), which makes a context of its own (no
 //! swap chain) and answers its preparation and generation with its warp.
 //! It takes FSR 3.1's preparation (`ffxDispatchDescFrameGenerationPrepare`),
@@ -638,7 +638,7 @@ impl Context {
             let result = unsafe { (api.create)(&mut handle, &mut desc.header, std::ptr::null()) };
             Ok((result, handle))
         };
-        // AMD's runtime only: DittoSR's answers no version query.
+        // AMD's runtime only: FidelityFX Direct's answers no version query.
         let pinned = if matches!(library, ffx::Library::Amd) { pinned_version(library) } else { None };
         let (mut result, mut handle) = create(pinned.as_ref().map(|(id, _)| *id))?;
         if pinned.is_some() && (result != OK || handle.is_null()) {
@@ -649,10 +649,10 @@ impl Context {
         if result != OK || handle.is_null() {
             return Err(format!("the context could not be made (FidelityFX {result})"));
         }
-        // (DittoSR's own context answers no version query.)
+        // (FidelityFX Direct's own context answers no version query.)
         let provider = ffx::provider(library, &mut handle).unwrap_or_else(|| match library {
             ffx::Library::Amd => "?".to_owned(),
-            ffx::Library::Ditto => "DittoSR".to_owned(),
+            ffx::Library::Ditto => "FidelityFX Direct".to_owned(),
         });
         let mut usage = MemoryUsage::default();
         let mut query = MemoryQuery { header: Header::new(ffx::QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE), usage: &mut usage };
@@ -671,7 +671,7 @@ impl Context {
         // Under AMD's swap chain it generates and shows the frame itself:
         // the context goes onto it, with the callback that records the
         // generation, and only the configuration and preparation are ours.
-        let onto = proxy() && matches!(self.library, ffx::Library::Amd); // (a DittoSR context goes onto no swap chain)
+        let onto = proxy() && matches!(self.library, ffx::Library::Amd); // (a FidelityFX Direct context goes onto no swap chain)
         let own_flags = if onto { 0 } else { NO_SWAP_CHAIN };
         let configure = Configure {
             header: Header::new(ffx::CONFIGURE_FRAMEGENERATION),

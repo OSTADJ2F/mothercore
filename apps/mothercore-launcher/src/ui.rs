@@ -1313,9 +1313,9 @@ impl App {
                 let mut v = vec![
                     ("off".to_owned(), t("v_off_f")),
                     ("fsr 2x".to_owned(), "FSR 2×".to_owned()),
-                    ("mvfg 2x".to_owned(), "MVFG 2×".to_owned()),
-                    ("mvfg 3x".to_owned(), "MVFG 3×".to_owned()),
-                    ("mvfg 4x".to_owned(), "MVFG 4×".to_owned()),
+                    ("mvfg 2x".to_owned(), "Built-in FG 2×".to_owned()),
+                    ("mvfg 3x".to_owned(), "Built-in FG 3×".to_owned()),
+                    ("mvfg 4x".to_owned(), "Built-in FG 4×".to_owned()),
                 ];
                 // On RTX 40 and 50 cards NVIDIA's own frame generation is the recommended one (it
                 // runs on their hardware); Intel XeSS on every other card (1.7.2).
@@ -2574,7 +2574,7 @@ impl App {
             card_why(
                 ui,
                 "Menu style",
-                "F10 renderer shared with settings.ini: Classic (recovery text panel), New (centered card) or Modern (pure-Rust centered card).",
+                "F10 renderer shared with settings.ini: New (GDI centered card) or Modern (pure-Rust centered card).",
                 "",
                 "",
                 true,
@@ -2584,11 +2584,8 @@ impl App {
                         if chip(ui, "Modern", menu_style_now == "modern", 110.0, 32.0).clicked() {
                             set_style.set("menu_style", "modern");
                         }
-                        if chip(ui, "New", menu_style_now != "classic" && menu_style_now != "modern", 110.0, 32.0).clicked() {
+                        if chip(ui, "New", menu_style_now != "modern", 110.0, 32.0).clicked() {
                             set_style.set("menu_style", "new");
-                        }
-                        if chip(ui, "Classic", menu_style_now == "classic", 110.0, 32.0).clicked() {
-                            set_style.set("menu_style", "classic");
                         }
                     });
                 },
@@ -2611,7 +2608,7 @@ impl App {
         let mut find_game = false;
         let mut field = None;
         let lacks_folder = matches!(self.setup, Some(Missing::Game(_)));
-        let game_note = if lacks_folder { "No usable game_scarlett_master.exe in this folder." } else { "The folder with game_scarlett_master.exe (your own copy of the game)." };
+        let game_note = if lacks_folder { "No usable game executable in this folder." } else { "The folder with your game executable (your own copy of the game)." };
         card(ui, &folder_title, game_note, true, |ui| {
             ui.horizontal(|ui| {
                 let bw = ui.fonts_mut(|f| f.layout_no_wrap(browse_label.clone(), body(), c::text()).size().x) + 36.0;
@@ -3099,7 +3096,7 @@ impl App {
             let game_name = if self.s.get("game_dir").is_empty() {
                 "—".to_owned()
             } else {
-                paths::GAME_EXE.to_owned()
+                "Game executable".to_owned()
             };
             let gap = 8.0_f32;
             let w = ((ui.available_width() - 2.0 * gap) / 3.0).max(80.0);
@@ -4594,7 +4591,7 @@ mod tests {
             ini.set(key, value);
         }
         if game {
-            std::fs::File::create(game_dir.join(paths::GAME_EXE)).unwrap().set_len(2 << 20).unwrap();
+            std::fs::File::create(game_dir.join(paths::GAME_EXE_FALLBACK)).unwrap().set_len(2 << 20).unwrap();
             ini.set("game_dir", game_dir.display().to_string());
         }
         ini.save(&dir.join("launcher.ini")).unwrap();

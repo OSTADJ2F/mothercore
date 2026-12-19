@@ -97,7 +97,7 @@ static INVERT_Y: AtomicBool = AtomicBool::new(false);
 static WHEEL_INVERT: AtomicBool = AtomicBool::new(false);
 /// `lmb_melee` / `MOTHERCORE_LMB_MELEE` (off by default): on foot and unarmed, the
 /// left mouse button also presses X (melee). Needs the weapon read
-/// (`crate::vehicle::is_unarmed`, build 1.0.2.1).
+/// (`crate::vehicle::is_unarmed`, supported build).
 static LMB_MELEE: AtomicBool = AtomicBool::new(false);
 /// `ads_sensitivity` / `MOTHERCORE_ADS_SENS` (1.0 by default: no change): the look
 /// sensitivity multiplier while aiming a weapon on foot (stick and direct camera).

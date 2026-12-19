@@ -335,7 +335,7 @@ fn held() -> std::sync::MutexGuard<'static, Option<Running>> {
 
 /// Intel's proxy swap chain for `hwnd` in place of a plain one, when XeSS FG is asked for; `None` (asked for or
 /// not) leaves the plain one to the caller. Depth inverted, motion vectors at render size without jitter: the
-/// title's (1.0.2.1); a frame of another kind is presented without generation.
+/// title's (supported build); a frame of another kind is presented without generation.
 pub(crate) fn swap_chain(
     factory: &IDXGIFactory2,
     device: &ID3D12Device,

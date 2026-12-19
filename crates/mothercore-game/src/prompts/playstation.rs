@@ -29,7 +29,7 @@ type Twips = [f64; 2];
 const CELL_MIDDLE: Twips = [CELL_TWIPS as f64 / 2.0; 2];
 
 /// The share of its disc a letter of the title's button pictures takes
-/// (14 to 15 of 30 to 33 pixels at 1440p, Series 1.0.2.1). The face
+/// (14 to 15 of 30 to 33 pixels at 1440p, Series supported build). The face
 /// symbols are sized against the disc found from it.
 const LETTER_IN_DISC: f64 = 0.46;
 /// Each face symbol's own width and its stroke (the cross's bars), as

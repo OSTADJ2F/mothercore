@@ -3,7 +3,7 @@
 //! Only per-build offsets live here (nothing of the title
 //! itself). Every lookup checks the build's hash first.
 
-/// First 16 hex digits of the BLAKE3 of the Series X 1.0.2.1 executable.
+/// First 16 hex digits of the BLAKE3 of the Series X supported-build executable.
 const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
 
 /// The watchdog's heartbeat (title+0x71b6338): a time three of the title's
@@ -57,7 +57,7 @@ pub(crate) struct KnownEnd {
     pub what_helps: &'static str,
 }
 
-/// The ends of 1.0.2.1 whose cause is known: the table of
+/// The ends of supported build whose cause is known: the table of
 /// `docs/troubleshooting-and-crashes.md` (section 3), one entry per heading
 /// there, so the crash report can say it where the user reads the address.
 /// A test holds the two to the same addresses.
@@ -84,8 +84,8 @@ const KNOWN_ENDS: &[KnownEnd] = &[
     },
     KnownEnd {
         rvas: &[0x2237178, 0x2237320],
-        cause: "the title could not mount its packages: appdata0.rpf is missing, damaged or renamed, or game_scarlett_master.exe is not in the folder of the .rpf files",
-        what_helps: "keep game_scarlett_master.exe in the same folder as appdata0.rpf and the other .rpf files, and choose that folder in the launcher",
+        cause: "the title could not mount its packages: its main package archive is missing, damaged or renamed, or the game executable is not in the folder of the .rpf files",
+        what_helps: "keep the game executable in the same folder as the main package archive and the other .rpf files, and choose that folder in the launcher",
     },
     KnownEnd {
         rvas: &[0x1ce6e13, 0x29defb1],

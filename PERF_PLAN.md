@@ -251,7 +251,7 @@ at the render size as anti-aliasing alone, 60 fps cap.
 ### 08/12 late: an 8 GB card's report, the panel, DirectStorage reads
 
 - A report from an RX 7600 (8 GB, 16 GB of RAM, Ryzen 5 5500, FSR quality,
-  MVFG 4x): slower since 1.5.5. Not a regression. Its own logs, same PC, same
+  Built-in FG 4x): slower since 1.5.5. Not a regression. Its own logs, same PC, same
   automatic stream budget (2455 MB): 1.5.1 17.1 fps, 1.5.6 17.7 (the title's
   frames in the world, median). Here, 1.5.1 against 1.5.7 with
   --card-budget 7365 --stream-budget 2455 and MOTHERCORE_ALIAS_SHARE_MIN=0
@@ -261,7 +261,7 @@ at the render size as anti-aliasing alone, 60 fps cap.
   reached 8.7 GB on the 16 GB card, so this does not reproduce an 8 GB
   card's pressure. What holds that PC back in both: the card's own memory
   over the system's budget (6.6 of 8 GB, the rest taken by other programs)
-  and paging to shared memory (~900 MB); MVFG 4x on a card that makes the
+  and paging to shared memory (~900 MB); Built-in FG 4x on a card that makes the
   first generated picture ~19.5 ms after the title's present, past the
   4x slot (~13 ms): 97% of the pacer's waits end at the cap, the shown
   steps median 13.9 ms, p95 20.6, p99 36.7. 2x fits.

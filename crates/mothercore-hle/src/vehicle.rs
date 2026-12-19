@@ -1,4 +1,4 @@
-//! Two opt-in vehicle controls for mouse and keyboard, build 1.0.2.1 only
+//! Two opt-in vehicle controls for mouse and keyboard, supported build only
 //! (RVAs from the preferred base `0x140000000`; the image's BLAKE3 hash is
 //! checked, and the bytes of the one call hooked). Both are off by default:
 //! the title then behaves as before.
@@ -32,7 +32,7 @@ use mothercore_loader::callhook::{self, Regs};
 
 use crate::modules::gameinput::mouse::{self, AutoCenterMode};
 
-/// The first 16 hex digits of build 1.0.2.1's BLAKE3 hash.
+/// The first 16 hex digits of supported build's BLAKE3 hash.
 const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
 
 const UI_FRONTEND_ACTIVE: usize = 0x0984_8c01;
@@ -88,7 +88,7 @@ const GLOBAL_COMP_REGISTRY: usize = 0x0abb_f3b0;
 const GLOBAL_COMP_REG_STRIDE: usize = 0x238;
 const VEH_SEAT_COMP_SLOT_OFF: usize = 0x77;
 
-/// The image, once it is known to be build 1.0.2.1 and a feature is on (0: off).
+/// The image, once it is known to be supported build and a feature is on (0: off).
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static AC_AFTER: AtomicUsize = AtomicUsize::new(0);
 static AC_HOOKED: AtomicBool = AtomicBool::new(false);
@@ -191,7 +191,7 @@ pub fn keyboard_driving() -> bool {
 }
 
 /// Turns on what `controls.ini` / the environment ask for, if the image is
-/// build 1.0.2.1 (`blake3_hex`).
+/// supported build (`blake3_hex`).
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.
@@ -290,7 +290,7 @@ fn auto_center_state(ac: u64, flag: u64) -> Option<(f32, f32)> {
         return None;
     }
     // SAFETY: `ac + 0xd8` / `ac + 0xe0` hold pointers to the current heading
-    // and pitch (the auto-center's layout in 1.0.2.1), each checked.
+    // and pitch (the auto-center's layout in supported build), each checked.
     let (h, p) = unsafe {
         let h_ptr = ((ac + 0xd8) as *const u64).read_unaligned();
         let p_ptr = ((ac + 0xe0) as *const u64).read_unaligned();
@@ -346,7 +346,7 @@ fn in_play(base: usize) -> bool {
     if crate::mapmouse::is_map_active() {
         return false;
     }
-    // SAFETY: `.data` globals of the 1.0.2.1 image.
+    // SAFETY: `.data` globals of the supported build image.
     unsafe {
         *((base + UI_FRONTEND_ACTIVE) as *const u8) == 0
             && *((base + USER_PAUSE) as *const u8) == 0
@@ -361,7 +361,7 @@ fn in_play(base: usize) -> bool {
 /// (`crate::fov`).
 ///
 /// # Safety
-/// `base` is the mapped build 1.0.2.1 image.
+/// `base` is the mapped supported build image.
 pub unsafe fn know_image(base: usize) {
     BASE.store(base, Ordering::Release);
 }
@@ -387,7 +387,7 @@ pub fn seat() -> Seat {
         reason = "not_in_play";
         Seat::None
     } else {
-        // SAFETY: the 1.0.2.1 image's local player, then its entity state,
+        // SAFETY: the supported build image's local player, then its entity state,
         // each pointer checked before it is read through.
         unsafe {
             let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
@@ -449,7 +449,7 @@ unsafe fn director_rendering(dir: u64, dominant: u64) -> bool {
 }
 
 unsafe fn cinematic_camera_active_in(base: usize) -> (bool, &'static str) {
-    // SAFETY: caller guarantees `base` points to the validated v1.0.2.1 image
+    // SAFETY: caller guarantees `base` points to the validated vsupported build image
     // (or a test arena covering all director pointer slots).
     unsafe {
         let dominant = ((base + CAM_DOMINANT_DIRECTOR) as *const u64).read_unaligned();
@@ -476,7 +476,7 @@ pub fn is_cinematic_camera_active() -> bool {
     let (active, director) = if base == 0 || !in_play(base) {
         (false, "inactive")
     } else {
-        // SAFETY: `BASE` is set only for build 1.0.2.1; all director globals lie in `.data`.
+        // SAFETY: `BASE` is set only for supported build; all director globals lie in `.data`.
         unsafe { cinematic_camera_active_in(base) }
     };
     if LAST.swap(active, Ordering::Relaxed) != active {
@@ -534,7 +534,7 @@ unsafe fn ecs_slot_ptr(
 }
 
 /// # Safety
-/// `base` is the 1.0.2.1 image.
+/// `base` is the supported build image.
 unsafe fn ped_comp_with_size(base: usize, ped_handle: u32, comp_id: usize) -> Option<(u64, u64)> {
     if (ped_handle & 0x003e_0000) != 0x0006_0000 {
         return None;
@@ -555,14 +555,14 @@ unsafe fn ped_comp_with_size(base: usize, ped_handle: u32, comp_id: usize) -> Op
 }
 
 /// # Safety
-/// `base` is the 1.0.2.1 image.
+/// `base` is the supported build image.
 unsafe fn ped_comp(base: usize, ped_handle: u32, comp_id: usize) -> Option<u64> {
     // SAFETY: forwarded to `ped_comp_with_size`.
     unsafe { ped_comp_with_size(base, ped_handle, comp_id).map(|(ptr, _)| ptr) }
 }
 
 /// # Safety
-/// `base` is the 1.0.2.1 image.
+/// `base` is the supported build image.
 unsafe fn ped_from_pool_ref(base: usize, ped_ref: u32) -> Option<u64> {
     let idx = ped_ref & INVALID_HANDLE_IDX;
     if idx == INVALID_HANDLE_IDX {
@@ -598,7 +598,7 @@ unsafe fn ped_from_pool_ref(base: usize, ped_ref: u32) -> Option<u64> {
 }
 
 /// # Safety
-/// `base` is the 1.0.2.1 image; `player` a checked pointer.
+/// `base` is the supported build image; `player` a checked pointer.
 unsafe fn vehicle_ped_is_in(base: usize, player: u64, ped_handle: u32) -> Option<u64> {
     // SAFETY: the player checked a ped, then its vehicle components.
     unsafe {
@@ -628,7 +628,7 @@ unsafe fn vehicle_ped_is_in(base: usize, player: u64, ped_handle: u32) -> Option
 }
 
 /// # Safety
-/// `base` is the 1.0.2.1 image.
+/// `base` is the supported build image.
 unsafe fn veh_seat_comp(base: usize, veh_handle: u32) -> Option<u64> {
     if (veh_handle & 0x003e_0000) != 0x0004_0000 {
         return None;
@@ -650,7 +650,7 @@ unsafe fn veh_seat_comp(base: usize, veh_handle: u32) -> Option<u64> {
 }
 
 /// # Safety
-/// `base` is the 1.0.2.1 image; `veh` a checked vehicle.
+/// `base` is the supported build image; `veh` a checked vehicle.
 unsafe fn is_driver_of(base: usize, veh: u64, player: u64) -> bool {
     // SAFETY: the vehicle's seat manager (`seat_comp + 0x40`) and its driver's ped.
     unsafe {
@@ -689,7 +689,7 @@ unsafe fn is_aircraft(veh: u64) -> bool {
 }
 
 /// # Safety
-/// `base` must point to a validated build 1.0.2.1 image (or synthetic test arena
+/// `base` must point to a validated supported build image (or synthetic test arena
 /// covering `.data` slots `LOCAL_PLAYER` and `PED_COMP_*`).
 unsafe fn equipped_weapon_hash_in(base: usize) -> Option<u32> {
     // SAFETY: caller guarantees `base` has valid `.data` slots; all dereferenced
@@ -715,7 +715,7 @@ pub fn equipped_weapon_hash() -> Option<u32> {
     if base == 0 || !in_play(base) {
         return None;
     }
-    // SAFETY: `BASE` is set only for build 1.0.2.1 and `in_play` verified active gameplay.
+    // SAFETY: `BASE` is set only for supported build and `in_play` verified active gameplay.
     unsafe { equipped_weapon_hash_in(base) }
 }
 

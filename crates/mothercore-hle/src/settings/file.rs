@@ -325,7 +325,7 @@ pub(super) fn default_text() -> String {
          ; Performance overlay shown at start: default (off), 0/off, 1/on, mini/small. Shared with F10.\n\
          perf_overlay = default\n\
          \n\
-         ; F10 menu renderer: default (new), classic, new, modern (pure-Rust renderer). Shared with the launcher.\n\
+         ; F10 menu renderer: default (new), new (GDI centered card), modern (pure-Rust centered card). Shared with the launcher.\n\
          menu_style = default\n",
     );
     out

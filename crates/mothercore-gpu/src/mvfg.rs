@@ -62,12 +62,12 @@ const F_DEPTH_INVERTED: u32 = 1;
 const F_HDR: u32 = 2;
 const F_SHOW_B: u32 = 4;
 
-/// The rules turned off for comparing, as the shader's flag bits: `MOTHERCORE_MVFG_OFF`, names separated by commas
+/// The rules turned off for comparing, as the shader's flag bits: `MOTHERCORE_Built-in FG_OFF`, names separated by commas
 /// (nogap, noedge, noshade, nocore, noboth, nofringe), and `mvflip` for vectors that point the other way.
 fn switches() -> u32 {
     static FLAGS: OnceLock<u32> = OnceLock::new();
     *FLAGS.get_or_init(|| {
-        let Ok(list) = std::env::var("MOTHERCORE_MVFG_OFF") else { return 0 };
+        let Ok(list) = std::env::var("MOTHERCORE_Built-in FG_OFF") else { return 0 };
         let mut flags = 0;
         for name in list.split(',').map(str::trim) {
             flags |= match name {
@@ -82,7 +82,7 @@ fn switches() -> u32 {
             };
         }
         if flags != 0 {
-            tracing::info!(flags = format_args!("{flags:#x}"), "MVFG frame generation: rules off by MOTHERCORE_MVFG_OFF={list}");
+            tracing::info!(flags = format_args!("{flags:#x}"), "Built-in FG frame generation: rules off by MOTHERCORE_Built-in FG_OFF={list}");
         }
         flags
     })
@@ -230,7 +230,7 @@ impl Shared {
             .map_err(|e| format!("its pass {pass}'s pipeline ({e})"))?;
             pipelines.push(pso);
         }
-        tracing::info!(ms = started.elapsed().as_millis() as u64, "MVFG frame generation: {PASSES} passes compiled");
+        tracing::info!(ms = started.elapsed().as_millis() as u64, "Built-in FG frame generation: {PASSES} passes compiled");
         // SAFETY: plain queries of a live heap and device.
         unsafe {
             Ok(Shared {

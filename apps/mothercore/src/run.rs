@@ -365,10 +365,10 @@ pub fn run(
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { mothercore_hle::fov::install(&hash, image.base()) };
     crate::hooks::rain_height_range(&hash, image.base());
-    // The stuck weather (the `weather_fix` option, build 1.0.2.1 only), before the title runs.
+    // The stuck weather (the `weather_fix` option, supported build only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { mothercore_hle::weather::install(&hash, image.base(), image.info().size_of_image as usize) };
-    // The mouse on the world map (build 1.0.2.1 only), before the title runs.
+    // The mouse on the world map (supported build only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { mothercore_hle::mapmouse::install(image.base()) };
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
@@ -654,10 +654,10 @@ fn apply_denoiser_patches(hash: &str, base: usize) {
 }
 
 /// Unless `MOTHERCORE_UPSCALER=off` (or `0`): the title's FidelityFX upscaler is answered
-/// by DLSS, FSR or DittoSR (`mothercore_gpu::dlss`, `mothercore_gpu::fsr`): the four
+/// by DLSS, FSR or FidelityFX Direct (`mothercore_gpu::dlss`, `mothercore_gpu::fsr`): the four
 /// FidelityFX imports go to the layer and the title's upscaler pick is
 /// detoured to the FidelityFX path. Everything is checked first (the build's
-/// hooks, the imports, NGX, AMD's runtime and DittoSR's on the host device);
+/// hooks, the imports, NGX, AMD's runtime and FidelityFX Direct's on the host device);
 /// each one missing is said, and with none the title is left as it is.
 fn dlss(hash: &str, image: &mothercore_loader::LoadedImage) -> Result<()> {
     use mothercore_hle::dlss;
@@ -697,7 +697,7 @@ fn dlss(hash: &str, image: &mothercore_loader::LoadedImage) -> Result<()> {
     for (upscaler, name, prepared) in [
         (dlss::DLSS, "DLSS", dlss::prepare()),
         (dlss::FSR, "FSR", mothercore_hle::fsr::prepare(amd)),
-        (dlss::DITTO, "DittoSR", mothercore_hle::fsr::prepare(ditto)),
+        (dlss::DITTO, "FidelityFX Direct", mothercore_hle::fsr::prepare(ditto)),
     ] {
         match prepared {
             Ok(line) => {
@@ -711,7 +711,7 @@ fn dlss(hash: &str, image: &mothercore_loader::LoadedImage) -> Result<()> {
         }
     }
     if !ready {
-        not_used("neither DLSS, FSR nor DittoSR is there");
+        not_used("neither DLSS, FSR nor FidelityFX Direct is there");
         // #4191: frame generation goes by the layer's upscaler, and the menu
         // still takes it; said here, with what an UPDATE package alone lacks.
         println!("dlss           no frame generation in this run either: it goes by the layer's upscaler");
@@ -1310,7 +1310,7 @@ fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) -> Option<QuietTitleWa
     }
     let Some(flag) = mothercore_loader::watchdog_quit_flag(base, hash) else {
         eprintln!(
-            "MOTHERCORE_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone"
+            "MOTHERCORE_TITLE_WATCHDOG=0: the title's watchdog is not where it is in supported build; left alone"
         );
         return None;
     };

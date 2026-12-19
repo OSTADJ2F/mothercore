@@ -1,5 +1,5 @@
 //! Diagnostic and fallback detour for the title's spatial audio endpoint
-//! initializer (`mothercore_game::hooks::SpatialAudioInit`, `0x1E7_F580` on 1.0.2.1).
+//! initializer (`mothercore_game::hooks::SpatialAudioInit`, `0x1E7_F580` on supported build).
 //!
 //! On setups where the default playback device is a virtual audio router (such
 //! as SteelSeries GG Sonar, #2451) or rejects `ISpatialAudioClient` (#3044),
@@ -28,7 +28,7 @@ use std::cmp::Reverse;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Signature of the title's spatial audio initializer (`0x1E7_F580` on 1.0.2.1).
+/// Signature of the title's spatial audio initializer (`0x1E7_F580` on supported build).
 ///
 /// Register layout verified against the title code:
 /// - `rcx`: `this`

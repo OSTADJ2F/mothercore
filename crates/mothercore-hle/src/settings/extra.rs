@@ -27,7 +27,7 @@ pub(super) enum Store {
     VehicleAutoCenter,
 }
 
-/// A row backed by the menu file or the live controls store.
+/// A row backed by the shared settings file or the live controls store.
 pub(super) struct Start {
     pub(super) key: &'static str,
     pub(super) store: Store,

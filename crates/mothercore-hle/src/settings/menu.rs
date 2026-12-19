@@ -108,7 +108,7 @@ const SENS_STEPS: &[f32] = &[
 ];
 
 /// Rows of the `Controls` tab: MnK options, rebindable actions, and Reset.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ControlRow {
     Profile,
     Enabled,
@@ -138,13 +138,6 @@ fn control_rows() -> Vec<ControlRow> {
     rows
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Rebind {
-    control_idx: usize,
-    /// Wait for the Enter/A press that started rebinding to be released first.
-    wait_release: bool,
-}
-
 #[derive(Default)]
 pub(super) struct Menu {
     open: bool,
@@ -153,13 +146,9 @@ pub(super) struct Menu {
     /// Per page: the option the cursor is on and the first one shown.
     cursor: [usize; PAGE_COUNT],
     top: [usize; PAGE_COUNT],
-    /// While a value is being chosen: its index in the option's picks
-    /// (0 the default on settings pages).
+    /// While a value is being chosen in the fallback panel: its index in the
+    /// option's picks (0 the default on settings pages).
     edit: Option<usize>,
-    /// While waiting for the user to press a key to rebind.
-    rebind: Option<Rebind>,
-    /// Ignore navigation keys until the bound key is released after a rebind finishes.
-    rebind_swallow: Option<Swallow>,
     /// After the import's file dialog closed: `(started, until)` — the menu and
     /// title get no input until every key has been up for `DIALOG_RELEASE`,
     /// bounded by `started + SWALLOW_MAX` so a stuck key cannot wedge input.
@@ -193,25 +182,20 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     super::set_file_value(s, key, to);
 }
 
-/// The menu renderer: `classic` (full-screen legacy look), `new` (centered card, GDI)
-/// or `modern` (same card painted by the pure-Rust renderer); all three share one row set. The shared `settings.ini`
-/// `[layer] menu_style` key chooses it; default `new`.
+/// The menu renderer: `new` (centered card, GDI) or `modern` (same card
+/// painted by the pure-Rust renderer). Legacy `classic` values normalize to
+/// `new`. The shared `settings.ini` `[layer] menu_style` key chooses it;
+/// default `new`.
 pub(super) fn style(s: &State) -> &'static str {
     let pick = |v: String| match v.trim().to_ascii_lowercase().as_str() {
-        "classic" => Some("classic"),
         "modern" | "rust" => Some("modern"),
-        "new" => Some("new"),
+        "new" | "classic" => Some("new"),
         _ => None,
     };
     super::file_value(s, "menu_style")
         .and_then(pick)
         .or_else(|| super::file_value(s, "style").and_then(pick))
         .unwrap_or("new")
-}
-
-/// Whether the legacy full-screen classic renderer is chosen.
-pub(super) fn classic(s: &State) -> bool {
-    style(s) == "classic"
 }
 
 /// Whether the pure-Rust renderer is chosen.
@@ -222,7 +206,6 @@ pub(super) fn modern(s: &State) -> bool {
 /// Sets the menu renderer in the shared `settings.ini` (`[layer] menu_style`).
 pub(super) fn set_style(s: &mut State, style: &'static str) {
     let style = match style {
-        "classic" => "classic",
         "modern" | "rust" => "modern",
         _ => "new",
     };
@@ -263,16 +246,6 @@ pub(super) fn switch_console(s: &mut State) {
     let to = !series_s(s);
     set_value(s, "console", Some(if to { "series-s" } else { "series-x" }));
     println!("settings       menu: console at the next start -> {}", if to { "Series S" } else { "Series X" });
-}
-
-/// The next menu renderer: classic -> new -> modern -> classic.
-pub(super) fn switch_style(s: &mut State) {
-    let to = match style(s) {
-        "classic" => "new",
-        "new" => "modern",
-        _ => "classic",
-    };
-    set_style(s, to);
 }
 
 /// The options of a settings page (`TAB_PICTURE` or `TAB_UNTESTED`), by index.
@@ -317,18 +290,6 @@ pub(super) fn pick(index: usize) -> Pick {
 /// of the way while it is).
 pub fn is_open() -> bool {
     super::menu_open()
-}
-
-fn nearest_sens_idx(sens: f32) -> usize {
-    SENS_STEPS
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            ((*a - sens).abs())
-                .partial_cmp(&((*b - sens).abs()))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map_or(4, |(i, _)| i)
 }
 
 /// How long every key must be up after the import's file dialog closed.
@@ -415,92 +376,6 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         s.menu.held = held;
         return true;
     }
-    // While listening for a keybind press, capture the next keyboard key.
-    if s.menu.open
-        && let Some(mut rb) = s.menu.rebind
-    {
-        if rb.wait_release {
-            let _ = mouse::take_rebind_mouse_vk();
-            if (held & CONFIRM) == 0 && raw_vks.is_empty() {
-                rb.wait_release = false;
-                s.menu.rebind = Some(rb);
-            }
-            s.menu.held = held;
-            return true;
-        }
-        // Prefer a side/middle mouse button click or non-modifier keyboard key
-        // if multiple keys are held at once, while still allowing standalone
-        // Shift / Ctrl / Alt bindings.
-        let is_modifier = |vk: u8| matches!(vk, 0x10..=0x12 | 0xA0..=0xA5);
-        let key_vk = mouse::take_rebind_mouse_vk()
-            .or_else(|| {
-                raw_vks
-                    .iter()
-                    .copied()
-                    .find(|&vk| vk != 0x79 && !is_modifier(vk))
-            })
-            .or_else(|| raw_vks.iter().copied().find(|&vk| vk != 0x79));
-        if let Some(vk) = key_vk {
-            s.menu.rebind = None;
-            mouse::set_capturing_rebind(false);
-            s.menu.rebind_swallow = Some(Swallow::start(held, pad_buttons, raw_vks, now));
-            s.menu.held = held;
-            let meta = mouse::CONTROLS[rb.control_idx];
-            if vk == 0x1B {
-                s.menu.note = Some("Rebind cancelled.".to_owned());
-            } else if vk == 0x2E {
-                match mouse::clear_control(meta.key) {
-                    Ok(path) => {
-                        s.menu.note = Some(format!(
-                            "Cleared {} (saved to {}).",
-                            meta.label,
-                            path.file_name().unwrap_or_default().to_string_lossy()
-                        ));
-                    }
-                    Err(e) => {
-                        s.menu.note = Some(format!("Cleared {} (save failed: {e}).", meta.label));
-                    }
-                }
-            } else {
-                match mouse::rebind_control(meta.key, vk) {
-                    Ok((name, path)) => {
-                        println!(
-                            "controls       rebound {} -> {} (written to {})",
-                            meta.key,
-                            name,
-                            path.display()
-                        );
-                        s.menu.note = Some(format!(
-                            "Bound {} -> {name} (saved to {}).",
-                            meta.label,
-                            path.file_name().unwrap_or_default().to_string_lossy()
-                        ));
-                    }
-                    Err(e) => {
-                        s.menu.note = Some(format!(
-                            "Bound {} live, but could not save controls.ini ({e}).",
-                            meta.label
-                        ));
-                    }
-                }
-            }
-            show(s);
-        }
-        return true;
-    }
-
-    if s.menu.open
-        && let Some(ref sw) = s.menu.rebind_swallow
-    {
-        if !sw.active(held, pad_buttons, raw_vks, now) {
-            s.menu.rebind_swallow = None;
-            s.menu.held = held;
-        } else {
-            s.menu.held = held;
-            return true;
-        }
-    }
-
     let pressed = held & !s.menu.held;
     s.menu.held = held;
     if pressed & FIRST_PERSON != 0
@@ -565,10 +440,7 @@ pub(super) fn close(s: &mut State) {
     s.menu.look.choosing = None;
     super::set_menu_open(false);
     s.menu.edit = None;
-    s.menu.rebind = None;
-    s.menu.rebind_swallow = None;
     s.menu.dialog_release = None;
-    mouse::set_capturing_rebind(false);
     s.menu.repeat = None;
     s.menu.note = None;
     s.menu.swallow = Some(Swallow::start(
@@ -580,87 +452,8 @@ pub(super) fn close(s: &mut State) {
     overlay::hide();
 }
 
-fn keep_cursor_in_view(s: &mut State) {
-    let page = s.menu.page;
-    let at = s.menu.cursor[page];
-    let top = &mut s.menu.top[page];
-    if at < *top {
-        *top = at;
-    } else if at >= *top + VISIBLE {
-        *top = at + 1 - VISIBLE;
-    }
-}
-
 fn act_on(s: &mut State, act: u32) {
     super::look::act_on(s, act);
-}
-
-fn control_choice_count(row: ControlRow) -> usize {
-    match row {
-        ControlRow::Enabled
-        | ControlRow::InvertY
-        | ControlRow::WheelInvert
-        | ControlRow::KeyboardDriving
-        | ControlRow::ResetDefaults => 2,
-        ControlRow::VehicleAutoCenter | ControlRow::Profile => 3,
-        ControlRow::Sensitivity => SENS_STEPS.len(),
-        ControlRow::Bind(_) => 0,
-    }
-}
-
-fn control_current_edit_idx(row: ControlRow) -> usize {
-    match row {
-        ControlRow::Profile => mouse::Profile::ALL
-            .iter()
-            .position(|&p| p == mouse::profile())
-            .unwrap_or(0),
-        ControlRow::Enabled => usize::from(mouse::live_enabled()),
-        ControlRow::Sensitivity => nearest_sens_idx(mouse::look_sensitivity()),
-        ControlRow::InvertY => usize::from(mouse::look_invert_y()),
-        ControlRow::WheelInvert => usize::from(mouse::wheel_invert()),
-        ControlRow::VehicleAutoCenter => match mouse::vehicle_auto_center_mode() {
-            mouse::AutoCenterMode::Off => 0,
-            mouse::AutoCenterMode::Auto => 1,
-            mouse::AutoCenterMode::On => 2,
-        },
-        ControlRow::KeyboardDriving => usize::from(mouse::keyboard_driving_wanted()),
-        ControlRow::ResetDefaults => 0,
-        ControlRow::Bind(_) => 0,
-    }
-}
-
-fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
-    match row {
-        ControlRow::Profile => mouse::Profile::ALL[idx.min(mouse::Profile::ALL.len() - 1)]
-            .label()
-            .to_owned(),
-        ControlRow::Enabled
-        | ControlRow::InvertY
-        | ControlRow::WheelInvert => {
-            if idx == 0 {
-                "off".to_owned()
-            } else {
-                "on".to_owned()
-            }
-        }
-        ControlRow::KeyboardDriving => mothercore_core::i18n::text(if idx == 0 {
-            "menu.choice.off"
-        } else {
-            "menu.choice.on"
-        })
-        .to_owned(),
-        ControlRow::VehicleAutoCenter => match idx {
-            0 => "off".to_owned(),
-            1 => "auto (1.5s)".to_owned(),
-            _ => "on".to_owned(),
-        },
-        ControlRow::Sensitivity => format!("{:.2}", SENS_STEPS[idx.min(SENS_STEPS.len() - 1)]),
-        ControlRow::ResetDefaults => match idx {
-            1 => "Classic PC".to_owned(),
-            _ => "cancel".to_owned(),
-        },
-        ControlRow::Bind(_) => String::new(),
-    }
 }
 
 fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
@@ -775,63 +568,6 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
 /// preference at title startup, so the row is marked as restart-required.
 pub(super) fn set_keyboard_driving(s: &mut State, on: bool) {
     apply_control_edit(s, ControlRow::KeyboardDriving, usize::from(on));
-}
-
-fn act_on_controls(s: &mut State, act: u32) {
-    let rows = control_rows();
-    let at = s.menu.cursor[TAB_CONTROLS].min(rows.len().saturating_sub(1));
-    let Some(&cur) = rows.get(at) else { return };
-    s.menu.note = None;
-
-    if let Some(e) = s.menu.edit {
-        let n = control_choice_count(cur);
-        if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some((e + n - 1) % n);
-        } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some((e + 1) % n);
-        } else if act & CONFIRM != 0 {
-            s.menu.edit = None;
-            apply_control_edit(s, cur, e);
-        } else if act & BACK != 0 {
-            s.menu.edit = None;
-        }
-        return;
-    }
-
-    if act & UP != 0 {
-        s.menu.cursor[TAB_CONTROLS] = (at + rows.len() - 1) % rows.len();
-    } else if act & DOWN != 0 {
-        s.menu.cursor[TAB_CONTROLS] = (at + 1) % rows.len();
-    } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = (TAB_CONTROLS + PAGE_COUNT - 1) % PAGE_COUNT;
-    } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = (TAB_CONTROLS + 1) % PAGE_COUNT;
-    } else if act & CONFIRM != 0 {
-        match cur {
-            ControlRow::Enabled if mouse::controls_mode() == mouse::ControlsMode::Pad => {
-                s.menu.note = Some(
-                    "Fixed by MOTHERCORE_CONTROLS=pad in the environment: not changed here.".to_owned(),
-                );
-            }
-            ControlRow::Bind(control_idx) => {
-                mouse::set_capturing_rebind(true);
-                s.menu.rebind = Some(Rebind {
-                    control_idx,
-                    wait_release: true,
-                });
-                s.menu.note = Some(
-                    "Press any keyboard key or Mouse3/4/5 (Esc cancels, Del clears).".to_owned(),
-                );
-            }
-            _ => {
-                s.menu.edit = Some(control_current_edit_idx(cur));
-            }
-        }
-    } else if act & BACK != 0 {
-        close(s);
-        return;
-    }
-    keep_cursor_in_view(s);
 }
 
 /// The file's value of option `o` becomes `to`: written to the file at
@@ -1104,20 +840,8 @@ fn show_controls(s: &State) {
             "restart" => Tone::Later,
             _ => Tone::Now,
         };
-        if selected && s.menu.rebind.is_some() {
-            spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
-            spans.push(span(WHEN_AT, "listening", Tone::Later));
-        } else if selected && let Some(e) = s.menu.edit {
-            spans.push(span(
-                VALUE_AT,
-                format!("< {} >", control_edit_choice_text(item, e)),
-                Tone::Value,
-            ));
-            spans.push(span(WHEN_AT, tag, tag_tone));
-        } else {
-            spans.push(span(VALUE_AT, value, Tone::Value));
-            spans.push(span(WHEN_AT, tag, tag_tone));
-        }
+        spans.push(span(VALUE_AT, value, Tone::Value));
+        spans.push(span(WHEN_AT, tag, tag_tone));
         rows.push(row(
             if selected {
                 Band::Selected
@@ -1139,9 +863,7 @@ fn show_controls(s: &State) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
 
-    let effect_text = if s.menu.rebind.is_some() {
-        "Press any keyboard key or Mouse3/4/5 to bind. Esc cancels; Delete clears the binding.".to_owned()
-    } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
+    let effect_text = if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         format!(
             "Default: {}. Applies immediately and updates controls.ini (keycap prompts update on restart).",
             mouse::default_hint_text(mouse::profile(), mouse::CONTROLS[i].key)
@@ -1154,18 +876,7 @@ fn show_controls(s: &State) {
     let mut effect = wrap(&effect_text, (COLUMNS - 2) as usize);
     effect.resize(EFFECT_ROWS, String::new());
     for line in effect.into_iter().take(EFFECT_ROWS) {
-        rows.push(row(
-            Band::Plain,
-            vec![span(
-                1,
-                line,
-                if s.menu.rebind.is_some() {
-                    Tone::Later
-                } else {
-                    Tone::Now
-                },
-            )],
-        ));
+        rows.push(row(Band::Plain, vec![span(1, line, Tone::Now)]));
     }
 
     let max_status = (COLUMNS - 2) as usize;
@@ -1188,13 +899,7 @@ fn show_controls(s: &State) {
     }
     rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
-    let hints = if s.menu.rebind.is_some() {
-        "Press new key/Mouse3-5   Esc cancel   Delete clear"
-    } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
-    } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
-    };
+    let hints = "Up/Down move  Left/Right tab  Enter edit  Esc close  F10 hide";
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     show_rows(rows, s);
 }
@@ -1213,18 +918,89 @@ fn show_rows(mut rows: Vec<Row>, s: &State) {
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
-/// The menu as it stands, shown from the next present: the selected renderer
-/// (`classic`, `new` or `modern`, all sharing the same row set), or the
-/// emergency text panel if painting cannot be done.
+/// Syncs the legacy text panel's page/cursor/edit state from the card UI's
+/// `Place`, so the fallback shows the row the user actually navigated to.
+fn sync_fallback(s: &mut State) {
+    use super::look::Item;
+    let tab_name = super::look::current_tab_name(s);
+    let item = super::look::selected_item(s);
+    let (page, idx) = if tab_name == "look.nav.controls" {
+        let row = match item {
+            Some(Item::KeyboardDriving) => Some(ControlRow::KeyboardDriving),
+            Some(Item::Start(i)) => match super::extra::STARTS[i].key {
+                "sensitivity" => Some(ControlRow::Sensitivity),
+                "invert_y" => Some(ControlRow::InvertY),
+                "wheel_invert" => Some(ControlRow::WheelInvert),
+                "vehicle_auto_center" => Some(ControlRow::VehicleAutoCenter),
+                "controls" => Some(ControlRow::Enabled),
+                _ => None,
+            },
+            _ => None,
+        };
+        let idx = row.and_then(|r| control_rows().iter().position(|&x| x == r)).unwrap_or(0);
+        (TAB_CONTROLS, idx)
+    } else {
+        match item {
+            Some(Item::Opt(o)) => match s.opts[o].def.page {
+                Page::Picture => {
+                    let idx = on_page(s, TAB_PICTURE).iter().position(|&x| x == o).unwrap_or(0);
+                    (TAB_PICTURE, idx)
+                }
+                Page::Untested => {
+                    let idx = on_page(s, TAB_UNTESTED).iter().position(|&x| x == o).unwrap_or(0);
+                    (TAB_UNTESTED, idx)
+                }
+            },
+            Some(Item::Style) => {
+                let idx = on_page(s, TAB_PICTURE).iter().position(|&x| x == STYLE_ROW).unwrap_or(0);
+                (TAB_PICTURE, idx)
+            }
+            Some(Item::Export) => {
+                let idx = on_page(s, TAB_PICTURE).iter().position(|&x| x == EXPORT_ROW).unwrap_or(0);
+                (TAB_PICTURE, idx)
+            }
+            Some(Item::Import) => {
+                let idx = on_page(s, TAB_PICTURE).iter().position(|&x| x == IMPORT_ROW).unwrap_or(0);
+                (TAB_PICTURE, idx)
+            }
+            _ => (TAB_PICTURE, 0),
+        }
+    };
+    sync_fallback_place(s, page, idx);
+}
+
+fn sync_fallback_place(s: &mut State, page: usize, idx: usize) {
+    let list_len = if page == TAB_CONTROLS { control_rows().len() } else { on_page(s, page).len() };
+    let idx = idx.min(list_len.saturating_sub(1));
+    s.menu.page = page;
+    s.menu.cursor[page] = idx;
+    let top = &mut s.menu.top[page];
+    if idx < *top {
+        *top = idx;
+    } else if idx >= *top + VISIBLE {
+        *top = idx + 1 - VISIBLE;
+    }
+    s.menu.edit = if page == TAB_CONTROLS { None } else { s.menu.look.choosing };
+}
+
+/// The localized label for the renderer's current value in the legacy panel.
+fn style_text(s: &State) -> &'static str {
+    if style(s) == "modern" { "look.menu_style.modern" } else { "look.menu_style.new" }
+}
+
+/// The menu as it stands, shown from the next present: the selected card
+/// renderer (`new` or `modern`), or the legacy text panel as fallback if
+/// painting cannot be done.
 fn show(s: &mut State) {
     s.menu.playtime = crate::playtime::minutes(Instant::now());
     if super::look::show(s, modern(s)) {
         return;
     }
+    sync_fallback(s);
     show_classic(s);
 }
 
-/// The classic panel for the menu as it stands.
+/// The legacy text panel fallback for the menu as it stands.
 fn show_classic(s: &State) {
     let page = s.menu.page;
     if page == TAB_CONTROLS {
@@ -1256,8 +1032,9 @@ fn show_classic(s: &State) {
         let selected = top + slot == at;
         if special(o) {
             let tone = if selected { Tone::Heading } else { Tone::Text };
+            let style_key = style_text(s);
             let (label, value, when) = match o {
-                STYLE_ROW => ("look.menu_style.label", "look.menu_style.classic", "menu.when.now"),
+                STYLE_ROW => ("look.menu_style.label", style_key, "menu.when.now"),
                 EXPORT_ROW => ("look.share.export.label", "look.share.export.value", "menu.when.now"),
                 _ => ("look.share.import.label", "look.share.import.value", "menu.when.now"),
             };
@@ -1524,5 +1301,148 @@ mod dialog_cap_tests {
             assert!(!s.menu.open, "a held key opened the menu: {action:#x}");
             assert!(s.menu.dialog_release.is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod fallback_sync_tests {
+    use super::*;
+    use super::super::Opt;
+    use mothercore_game::settings::SETTINGS;
+
+    fn state_with(file_text: &str) -> State {
+        let opts = SETTINGS
+            .iter()
+            .map(|def| Opt {
+                def,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: None,
+            })
+            .collect();
+        State {
+            path: std::path::PathBuf::new(),
+            file: super::super::file::File::parse(file_text),
+            opts,
+            menu: Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        }
+    }
+
+    fn move_to_tab(s: &mut State, name: &str) {
+        for _ in 0..8 {
+            if super::super::look::current_tab_name(s) == name {
+                return;
+            }
+            super::super::look::act_on(s, NEXT_PAGE);
+        }
+        panic!("tab {name} not reached");
+    }
+
+    #[test]
+    fn sync_fallback_maps_card_navigation_to_legacy_page_cursor_top_and_edit() {
+        use super::super::look::Item;
+
+        let mut s = state_with("menu_style = classic\n");
+        assert_eq!(style(&s), "new");
+        assert_eq!(style_text(&s), "look.menu_style.new");
+
+        // Walk the card tabs with act_on until a tested Picture option lies
+        // beyond the legacy panel's first screen; syncing must scroll `top`.
+        let mut scrolled = None;
+        'find_picture: for _ in 0..6 {
+            for _ in 0..80 {
+                if let Some(Item::Opt(o)) = super::super::look::selected_item(&s)
+                    && s.opts[o].def.page == Page::Picture
+                    && let Some(idx) = on_page(&s, TAB_PICTURE).iter().position(|&x| x == o)
+                    && idx >= VISIBLE
+                {
+                    scrolled = Some((o, idx));
+                    break 'find_picture;
+                }
+                super::super::look::act_on(&mut s, DOWN);
+            }
+            super::super::look::act_on(&mut s, NEXT_PAGE);
+        }
+        let (option, expected_picture) = scrolled.expect("a Picture option below the first legacy screen");
+        sync_fallback(&mut s);
+        assert_eq!(s.menu.page, TAB_PICTURE);
+        assert_eq!(s.menu.cursor[TAB_PICTURE], expected_picture);
+        assert_eq!(s.menu.top[TAB_PICTURE], expected_picture + 1 - VISIBLE);
+        assert_eq!(on_page(&s, TAB_PICTURE)[s.menu.cursor[TAB_PICTURE]], option);
+
+        // Controls card rows map to the legacy Controls list, and legacy
+        // edit mode is never left armed there.
+        move_to_tab(&mut s, "look.nav.controls");
+        let mut on_sensitivity = false;
+        for _ in 0..40 {
+            if let Some(Item::Start(i)) = super::super::look::selected_item(&s)
+                && super::super::extra::STARTS[i].key == "sensitivity"
+            {
+                on_sensitivity = true;
+                break;
+            }
+            super::super::look::act_on(&mut s, DOWN);
+        }
+        assert!(on_sensitivity, "sensitivity card row not reached");
+        s.menu.look.choosing = Some(1);
+        sync_fallback(&mut s);
+        let rows = control_rows();
+        assert_eq!(s.menu.page, TAB_CONTROLS);
+        assert_eq!(
+            s.menu.cursor[TAB_CONTROLS],
+            rows.iter().position(|&r| r == ControlRow::Sensitivity).unwrap()
+        );
+        assert_eq!(s.menu.edit, None, "fallback Controls rows stay read-only");
+        s.menu.look.choosing = None;
+
+        let mut on_keyboard_driving = false;
+        for _ in 0..40 {
+            if matches!(super::super::look::selected_item(&s), Some(Item::KeyboardDriving)) {
+                on_keyboard_driving = true;
+                break;
+            }
+            super::super::look::act_on(&mut s, DOWN);
+        }
+        assert!(on_keyboard_driving, "keyboard driving card row not reached");
+        s.menu.look.choosing = Some(2);
+        sync_fallback(&mut s);
+        assert_eq!(
+            s.menu.cursor[TAB_CONTROLS],
+            rows.iter().position(|&r| r == ControlRow::KeyboardDriving).unwrap()
+        );
+        assert_eq!(s.menu.edit, None);
+        s.menu.look.choosing = None;
+
+        // The Profiles style row maps to the legacy special row and keeps a
+        // pending chooser for the fallback renderer to edit.
+        move_to_tab(&mut s, "look.nav.profiles");
+        let mut on_style = false;
+        for _ in 0..40 {
+            if matches!(super::super::look::selected_item(&s), Some(Item::Style)) {
+                on_style = true;
+                break;
+            }
+            super::super::look::act_on(&mut s, DOWN);
+        }
+        assert!(on_style, "style card row not reached");
+        s.menu.look.choosing = Some(1);
+        sync_fallback(&mut s);
+        assert_eq!(s.menu.page, TAB_PICTURE);
+        assert_eq!(
+            s.menu.cursor[TAB_PICTURE],
+            on_page(&s, TAB_PICTURE).iter().position(|&x| x == STYLE_ROW).unwrap()
+        );
+        assert_eq!(s.menu.edit, Some(1));
+        assert_eq!(style_text(&s), "look.menu_style.new");
+
+        // The fallback style text tracks the normalized modern renderer too.
+        let modern = state_with("menu_style = modern\n");
+        assert_eq!(style(&modern), "modern");
+        assert_eq!(style_text(&modern), "look.menu_style.modern");
     }
 }

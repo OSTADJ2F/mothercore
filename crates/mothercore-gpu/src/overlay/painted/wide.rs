@@ -131,7 +131,7 @@ pub(crate) fn paint(s: &MediumSnapshot) -> Canvas {
     } else if up_name.contains("FSR") {
         "FSR: ON".to_owned()
     } else if up_name.contains("DITTO") {
-        "DittoSR: ON".to_owned()
+        "FidelityFX Direct: ON".to_owned()
     } else {
         "Upscaler: OFF".to_owned()
     };

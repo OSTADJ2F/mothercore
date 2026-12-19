@@ -607,7 +607,7 @@ fn ours_status(target: Target) -> String {
 
 pub use extra::{env_chooses, set_by_menu, shader_heap_is};
 
-/// The menu's own file beside the settings file (`menu::menu_file`).
+/// Legacy menu file beside the settings file: read once to migrate it into `settings.ini`.
 fn menu_path(settings: &Path) -> PathBuf {
     settings.with_file_name("menu_style.ini")
 }
@@ -706,8 +706,11 @@ fn migrate_menu_file(settings: &Path, text: String) -> String {
         return text;
     }
     let mut file = file::File::parse(&text);
-    for (k, v) in legacy {
+    for (k, mut v) in legacy {
         let key = if k == "style" { "menu_style" } else { k.as_str() };
+        if key == "menu_style" && v.trim().eq_ignore_ascii_case("classic") {
+            v = "new".to_owned();
+        }
         if !v.is_empty() && (is_menu_key(&k) || SHARED_KEYS.contains(&key)) {
             file.set_section(key, &v, "layer");
         }
@@ -779,7 +782,7 @@ fn layer_value_in(text: &str, key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod layer_tests {
-    use super::{LAYER_KEYS, SETTINGS, file, layer_value, layer_value_in, menu_value};
+    use super::{LAYER_KEYS, SETTINGS, file, layer_value, layer_value_in, menu_value, migrate_menu_file};
 
     #[test]
     fn a_layer_key_is_read_as_written_whatever_its_section() {
@@ -839,6 +842,29 @@ mod layer_tests {
             assert!(SETTINGS.iter().all(|s| s.key != *key), "{key} is also an option");
             assert_eq!(layer_value_in(&text, key).as_deref(), Some("default"), "{key}");
         }
+    }
+
+    #[test]
+    fn legacy_classic_menu_style_migrates_to_new() {
+        let dir = std::env::temp_dir().join(format!("mothercore-menu-migration-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let settings = dir.join("settings.ini");
+        let legacy = dir.join("menu_style.ini");
+        std::fs::write(&legacy, "style = classic\n").unwrap();
+
+        let migrated = migrate_menu_file(&settings, String::new());
+        let saved = std::fs::read_to_string(&settings).unwrap();
+        let legacy_removed = !legacy.exists();
+        let style = menu_value(&settings, "style");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(migrated, saved);
+        assert!(saved.contains("menu_style = new"), "{saved}");
+        assert!(!saved.to_ascii_lowercase().contains("classic"), "{saved}");
+        assert_eq!(layer_value_in(&saved, "menu_style").as_deref(), Some("new"));
+        assert_eq!(style.as_deref(), Some("new"));
+        assert!(legacy_removed, "legacy menu_style.ini should be removed");
     }
 }
 

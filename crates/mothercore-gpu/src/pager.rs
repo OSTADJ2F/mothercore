@@ -72,7 +72,7 @@
 //! back three times, and the requests it watches neither fell in number
 //! nor moved since its last look, it breaks into the debugger while the
 //! pause is held: `int3`, exception 0x80000003 at title+0x2279daa in build
-//! 1.0.2.1, with `al` = 2 (the pause byte) at the break (#1523). So in that
+//! supported build, with `al` = 2 (the pause byte) at the break (#1523). So in that
 //! pause a hand-out the lowered budget refuses raises the budget instead
 //! (a loan, [`Locked::lend`]): by what the hand-out needs and [`LOAN_STEP`]
 //! more, up to a ceiling of the pool's use and the card's room under its

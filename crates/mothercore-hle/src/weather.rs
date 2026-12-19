@@ -1,4 +1,4 @@
-//! The title's stuck weather, build 1.0.2.1 only: the settings'
+//! The title's stuck weather, supported build only: the settings'
 //! `weather_fix` row (`MOTHERCORE_WEATHER_FIX`).
 //!
 //! The title picks each in-game day's weather from the active cycle of the
@@ -69,7 +69,7 @@ use mothercore_loader::callhook::{self, Regs};
 /// yet (see `docs/weather.md`).
 pub const DEFAULT_ON: bool = false;
 
-/// The retail build these offsets are for (1.0.2.1, the BLAKE3 of the exe).
+/// The retail build these offsets are for (supported build, the BLAKE3 of the exe).
 const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
 /// How often the hook looks (the weather update runs far more often).
@@ -190,7 +190,7 @@ fn status_of(placed: u8, on: bool) -> &'static str {
     match (placed, on) {
         (PLACED_YES, true) => "active",
         (PLACED_YES, false) => "off",
-        (PLACED_OTHER_BUILD, _) => "not for this game build (1.0.2.1 only)",
+        (PLACED_OTHER_BUILD, _) => "not for this game build (supported build only)",
         (PLACED_DIFFERS, _) => "left out: the game's code is not as expected (see the log)",
         (_, true) => "on from the next start",
         _ => "",
@@ -230,7 +230,7 @@ unsafe fn place(wanted: bool, blake3_hex: &str, base: usize, size: usize) -> u8 
         return PLACED_NOT_ASKED;
     }
     if !blake3_hex.eq_ignore_ascii_case(RETAIL_BUILD) {
-        tracing::info!("weather fix: not for this game build (1.0.2.1 only), nothing placed");
+        tracing::info!("weather fix: not for this game build (supported build only), nothing placed");
         return PLACED_OTHER_BUILD;
     }
     // SAFETY: the caller's image.
@@ -245,7 +245,7 @@ unsafe fn place(wanted: bool, blake3_hex: &str, base: usize, size: usize) -> u8 
     match placed {
         Ok(()) => {
             tracing::info!(
-                "weather fix: on for build 1.0.2.1 (expired weather holds, weather locks left behind, the season of the story's chapter); weather_fix = off or MOTHERCORE_WEATHER_FIX=0 turns it off"
+                "weather fix: on for supported build (expired weather holds, weather locks left behind, the season of the story's chapter); weather_fix = off or MOTHERCORE_WEATHER_FIX=0 turns it off"
             );
             PLACED_YES
         }
@@ -1097,7 +1097,7 @@ mod tests {
             assert_eq!(place(true, RETAIL_BUILD, image.as_ptr() as usize, image.len()), PLACED_DIFFERS);
         }
         assert_eq!(BASE.load(Relaxed), 0);
-        assert_eq!(status_of(PLACED_OTHER_BUILD, true), "not for this game build (1.0.2.1 only)");
+        assert_eq!(status_of(PLACED_OTHER_BUILD, true), "not for this game build (supported build only)");
         assert_eq!(status_of(PLACED_NOT_ASKED, true), "on from the next start");
         assert_eq!(status_of(PLACED_NOT_ASKED, false), "");
         assert_eq!(status_of(PLACED_YES, true), "active");

@@ -1,5 +1,5 @@
 //! Direct 1:1 mouse camera (`MOTHERCORE_MOUSE_CAMERA=direct`, default on when MnK is
-//! active), for build 1.0.2.1 (RVAs from the preferred base `0x140000000`). Set
+//! active), for supported build (RVAs from the preferred base `0x140000000`). Set
 //! `MOTHERCORE_MOUSE_CAMERA=stick` (or `0`/`off`) to restore emulated right-stick
 //! camera control (`gameinput::mouse`).
 //!
@@ -556,7 +556,7 @@ pub fn is_radial_wheel_active() -> bool {
 }
 
 /// Places the look hook when `MOTHERCORE_MOUSE_CAMERA=direct` and the image is
-/// build 1.0.2.1 (its hook's prologue matches).
+/// supported build (its hook's prologue matches).
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.

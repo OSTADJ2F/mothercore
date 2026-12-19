@@ -147,7 +147,7 @@ mkdir -p "$REL/linux" "$REL/bin" "$WORK/proton" "$WORK/game"
 cp "$LINUX_SRC/run.sh" "$LINUX_SRC/common.sh" "$REL/linux/"
 printf 'binary\n' > "$REL/bin/mothercore.exe"
 printf 'proton\n' > "$WORK/proton/proton"
-printf 'exe\n' > "$WORK/game/game_scarlett_master.exe"
+printf 'exe\n' > "$WORK/game/Game.exe"
 # An initialized prefix, so that run.sh has nothing to warn about before the
 # game starts (the closed standard error case).
 mkdir -p "$WORK/home/mothercore/pfx/pfx"

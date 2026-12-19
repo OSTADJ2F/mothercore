@@ -1,7 +1,7 @@
 //! Native Hor+ ultrawide output (`3440x1440`, etc.), sub-4K UI root scaling,
 //! and pause-map cursor alignment patches (`resolution.rs`,
-//! GPL-3.0-or-later) for the retail Xbox Series title (`game_scarlett_master.exe`
-//! 1.0.2.1).
+//! GPL-3.0-or-later) for the detected Xbox Series title executable and its
+//! supported build.
 //!
 //! Every patch checks its exact stock bytes via [`mothercore_loader::patch`] before
 //! writing so another build is never corrupted.

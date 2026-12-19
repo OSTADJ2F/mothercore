@@ -1,4 +1,4 @@
-//! Names of the title's input source parameters (build 1.0.2.1): the
+//! Names of the title's input source parameters (supported build): the
 //! values its input mapper reads a source by (`KEY_*` = the Windows virtual
 //! key, `MOUSE_*`, `CURSOR_*`, `PAD_*`...), as its own parameter table names
 //! them (`.rdata 0x65efe60`). A key table written with these names

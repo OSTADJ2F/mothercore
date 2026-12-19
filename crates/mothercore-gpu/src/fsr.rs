@@ -8,7 +8,7 @@
 //! The runtime picks the newest upscaler the card has (FSR 4 on the AMD
 //! cards that have it, else FSR 3.1); [`version`] says which.
 //!
-//! The third answer of [`crate::dlss`], DittoSR, is the same path on its
+//! The third answer of [`crate::dlss`], FidelityFX Direct, is the same path on its
 //! own runtime ([`ffx::Library::Ditto`]): a context remembers the runtime
 //! that made it, and its queries and dispatches go to that one.
 //!
@@ -412,7 +412,7 @@ fn once_failed(what: &str, result: u32) {
 pub(crate) fn card_name(library: ffx::Library) -> &'static str {
     match library {
         ffx::Library::Amd => "layer: FSR upscaling",
-        ffx::Library::Ditto => "layer: DittoSR upscaling",
+        ffx::Library::Ditto => "layer: FidelityFX Direct upscaling",
     }
 }
 
@@ -539,7 +539,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
 pub(crate) fn report(frames: f64) -> String {
     let per = |v: &AtomicU64| v.swap(0, Relaxed) as f64 / frames;
     format!(
-        "FidelityFX (FSR, DittoSR) {:.2} dispatched, {:.2} failed, {:.2} with nothing recorded (no host list, resource or context); since \
+        "FidelityFX (FSR, FidelityFX Direct) {:.2} dispatched, {:.2} failed, {:.2} with nothing recorded (no host list, resource or context); since \
          the start {} contexts made, {} destroyed, {} refused",
         per(&EVALUATED),
         per(&FAILED),

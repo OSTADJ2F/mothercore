@@ -41,7 +41,7 @@ pub(crate) struct MediumSnapshot {
     pub series_s: bool,
     /// Active profile badge text, e.g. `SERIES X`, `SERIES S`, `PS5 PRO`, `PERFORMANCE`.
     pub profile_label: String,
-    /// Active upscaler as the performance panel names it (`DLSS`, `FSR 3.x`, `DittoSR`, or empty).
+    /// Active upscaler as the performance panel names it (`DLSS`, `FSR 3.x`, `FidelityFX Direct`, or empty).
     pub upscaler: String,
     /// Host pipelines being made right now, and queued to be made (the `being_made` count).
     pub pso_active: u64,

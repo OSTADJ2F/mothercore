@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::paths::{GAME_EXE, Layer};
+use crate::paths::{self, Layer};
 use crate::settings::Settings;
 use crate::system::{self, RES_SIZES};
 
@@ -179,7 +179,6 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     ));
     file.push(("perf_overlay", if s.on("perf_panel") { "1" } else { "0" }.into()));
     let menu_style = match s.get("menu_style") {
-        "classic" => "classic",
         "modern" | "rust" => "modern",
         _ => "new",
     };
@@ -346,7 +345,6 @@ pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dls
     }
     if let Some(v) = st("menu_style").or_else(|| mn("style")) {
         let style = match v.to_ascii_lowercase().as_str() {
-            "classic" => "classic",
             "modern" | "rust" => "modern",
             _ => "new",
         };
@@ -892,7 +890,7 @@ pub fn arguments(s: &Settings) -> Vec<String> {
     let console = if bench == "series-s" || bench == "series-x" { bench } else { profile };
     let mut a = vec![
         "run".to_owned(),
-        Path::new(s.get("game_dir").trim()).join(GAME_EXE).display().to_string(),
+        paths::game_exe_path(Path::new(s.get("game_dir").trim())).display().to_string(),
         "--execute".to_owned(),
         "--console".to_owned(),
         console.to_owned(),
@@ -1612,6 +1610,36 @@ mod tests {
         assert_eq!(get("MOTHERCORE_XESS_FG"), Some("3"));
         assert_eq!(get("MOTHERCORE_XESS_PATH"), Some(xess.display().to_string().as_str()));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn menu_style_never_emits_classic_and_f10_maps_it_to_new() {
+        for (stored, expected) in [
+            ("classic", "new"),
+            ("new", "new"),
+            ("modern", "modern"),
+            ("rust", "modern"),
+            ("unexpected", "new"),
+        ] {
+            let mut s = Settings::default();
+            s.set("menu_style", stored);
+            let (file, _) = menu_choices(&s, None);
+            let style = file
+                .iter()
+                .find(|(k, _)| *k == "menu_style")
+                .map(|(_, v)| v.as_str());
+            assert_eq!(style, Some(expected), "stored menu_style {stored:?}");
+        }
+
+        let before = "menu.style = modern\n";
+        assert_eq!(
+            f10_changes(before, "", "style = classic\n", "", true),
+            vec![("menu_style", "new".to_owned())]
+        );
+        assert_eq!(
+            f10_changes(before, "", "style = rust\n", "", true),
+            vec![("menu_style", "modern".to_owned())]
+        );
     }
 
     #[test]

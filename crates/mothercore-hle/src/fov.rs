@@ -1,4 +1,4 @@
-//! The gameplay camera's field of view, build 1.0.2.1 only: the settings'
+//! The gameplay camera's field of view, supported build only: the settings'
 //! four `fov_*` rows (third and first person, on foot and in a vehicle).
 //!
 //! The title keeps the frame of the camera it renders (matrix, then at
@@ -24,7 +24,7 @@ use mothercore_loader::callhook::{self, Regs};
 
 use crate::vehicle::{self, Seat};
 
-/// The first 16 hex digits of build 1.0.2.1's BLAKE3 hash.
+/// The first 16 hex digits of supported build's BLAKE3 hash.
 const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
 
 /// `0x144a24896: call 0x140874e80`, the viewport made from a camera frame
@@ -160,7 +160,7 @@ unsafe extern "C" fn making_viewport(regs: *mut Regs) {
 }
 
 /// Redirects the call that makes the main viewport, if the image is build
-/// 1.0.2.1 (`blake3_hex`).
+/// supported build (`blake3_hex`).
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.

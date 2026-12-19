@@ -1,4 +1,4 @@
-//! Names of the title's input actions (`INPUT_*`, build 1.0.2.1), for
+//! Names of the title's input actions (`INPUT_*`, supported build), for
 //! readable logs: [`action_by_hash`] gives the name of an action hash, else
 //! the log prints the hash. Only the names that were resolved are listed.
 //! The title uses two hashes per action, both of the name: case ignored in

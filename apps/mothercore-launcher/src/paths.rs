@@ -16,7 +16,8 @@ pub const DLSS_PAGE: &str = "https://github.com/NVIDIA/DLSS";
 pub const STREAMLINE_PAGE: &str = "https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16";
 pub const SDL_PAGE: &str = "https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22";
 pub const XESS_PAGE: &str = "https://github.com/intel/xess/releases/tag/v3.0.2";
-pub const GAME_EXE: &str = "game_scarlett_master.exe";
+/// Generic placeholder when a game folder has no recognizable executable.
+pub const GAME_EXE_FALLBACK: &str = "game.exe";
 /// The launcher's own file name in a packaged folder (not `mothercore.exe`: a process of that name
 /// is the game to [`game_running`]).
 pub const LAUNCHER_EXE: &str = "Mothercore Launcher.exe";
@@ -64,7 +65,7 @@ impl Root {
             // Single-EXE or build tree: mothercore.exe in this folder.
             let target = dir.parent().unwrap_or(dir);
             let replace = target.join("shader-replace");
-            let standalone = dir.join(GAME_EXE).is_file() || dir.join("launcher.ini").is_file() || !target.join("release").is_dir();
+            let standalone = game_exe_in(dir).is_some() || dir.join("launcher.ini").is_file() || !target.join("release").is_dir();
             let home = if standalone { dir.to_path_buf() } else { target.join("play") };
             (
                 Some(Layer {
@@ -106,13 +107,59 @@ pub enum GameExe {
     Missing,
 }
 
+/// Finds the title executable in `dir`: an explicit `MicrosoftGame.config`
+/// `<Executable Name="...">` entry when present, else the largest top-level `.exe`.
+pub fn game_exe_in(dir: &Path) -> Option<PathBuf> {
+    if dir.as_os_str().is_empty() {
+        return None;
+    }
+    if let Ok(text) = std::fs::read_to_string(dir.join("MicrosoftGame.config")) {
+        if let Some(rest) = text.split("<Executable").nth(1) {
+            if let Some(attr) = rest.split('>').next() {
+                if let Some(pos) = attr.find("Name=\"") {
+                    if let Some(end) = attr[pos + 6..].find('"') {
+                        let candidate = dir.join(&attr[pos + 6..pos + 6 + end]);
+                        if candidate.is_file() {
+                            return Some(candidate);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut best: Option<(u64, PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.to_ascii_lowercase().ends_with(".exe")
+            || name.eq_ignore_ascii_case("mothercore.exe")
+            || name.eq_ignore_ascii_case(LAUNCHER_EXE)
+        {
+            continue;
+        }
+        let len = entry.metadata().map_or(0, |m| m.len());
+        if best.as_ref().is_none_or(|(largest, _)| len > *largest) {
+            best = Some((len, path));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// The detected game executable, or a generic fallback path in an unrecognized folder.
+pub fn game_exe_path(dir: &Path) -> PathBuf {
+    game_exe_in(dir).unwrap_or_else(|| dir.join(GAME_EXE_FALLBACK))
+}
+
 pub fn game_exe(dir: &str) -> GameExe {
     use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
     let dir = dir.trim();
     if dir.is_empty() {
         return GameExe::Missing;
     }
-    let exe = Path::new(dir).join(GAME_EXE);
+    let Some(exe) = game_exe_in(Path::new(dir)) else { return GameExe::Missing };
     let Ok(meta) = std::fs::metadata(&exe) else { return GameExe::Missing };
     if !meta.is_file() {
         return GameExe::Missing;
@@ -388,7 +435,7 @@ pub fn cache_dir(home: &Path, chosen: &str) -> PathBuf {
 /// `Games` for a folder containing the game executable. Bounded to two levels, so it answers
 /// in well under a second.
 pub fn find_game() -> Option<PathBuf> {
-    let exe = |dir: &Path| dir.join(GAME_EXE).is_file();
+    let exe = |dir: &Path| game_exe_in(dir).is_some();
     for drive in b'A'..=b'Z' {
         let root = PathBuf::from(format!("{}:\\", drive as char));
         if !root.is_dir() {
@@ -578,7 +625,7 @@ mod tests {
         let d = dir.to_string_lossy().to_string();
         assert_eq!(game_exe(""), GameExe::Missing);
         assert_eq!(game_exe(&d), GameExe::Missing);
-        std::fs::write(dir.join(GAME_EXE), b"tiny").unwrap();
+        std::fs::write(dir.join(GAME_EXE_FALLBACK), b"tiny").unwrap();
         assert_eq!(game_exe(&d), GameExe::Empty(4));
         std::fs::write(dir.join("MicrosoftGame.config"), "<Game><TitleId> abcdef01 </TitleId></Game>").unwrap();
         assert_eq!(title_id(&d).as_deref(), Some("ABCDEF01"));

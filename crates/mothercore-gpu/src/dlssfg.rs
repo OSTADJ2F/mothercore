@@ -10,8 +10,8 @@
 //! with either of the layer's upscalers: both answer the title's upscaler
 //! dispatch, which gives frame generation its inputs.
 //!
-//! DittoSR's generator ([`Generator::Ditto`]) is the FSR path
-//! ([`crate::fsrfg`]) on DittoSR's runtime ([`crate::ffx::Library::Ditto`]),
+//! FidelityFX Direct's generator ([`Generator::Ditto`]) is the FSR path
+//! ([`crate::fsrfg`]) on FidelityFX Direct's runtime ([`crate::ffx::Library::Ditto`]),
 //! one frame to each of the title's. It is named, never the default.
 //!
 //! DLSS's feature is NGX's frame generation, made and evaluated through the
@@ -136,7 +136,7 @@ pub enum Generator {
     Fsr,
     /// The layer's own, from the title's motion vectors ([`crate::mvfg`]).
     Mvfg,
-    /// DittoSR's, through its runtime, on the same path as AMD's.
+    /// FidelityFX Direct's, through its runtime, on the same path as AMD's.
     Ditto,
 }
 
@@ -151,8 +151,8 @@ impl Generator {
         match self {
             Generator::Dlss => "DLSS",
             Generator::Fsr => "FSR",
-            Generator::Mvfg => "MVFG",
-            Generator::Ditto => "DittoSR",
+            Generator::Mvfg => "Built-in FG",
+            Generator::Ditto => "FidelityFX Direct",
         }
     }
 
@@ -162,8 +162,8 @@ impl Generator {
         match self {
             Generator::Dlss => "layer: DLSS frame generation",
             Generator::Fsr => "layer: FSR frame generation",
-            Generator::Mvfg => "layer: MVFG frame generation",
-            Generator::Ditto => "layer: DittoSR frame generation",
+            Generator::Mvfg => "layer: Built-in FG frame generation",
+            Generator::Ditto => "layer: FidelityFX Direct frame generation",
         }
     }
 
@@ -179,8 +179,8 @@ impl Generator {
 /// The count last given to [`ask`].
 static ASKED: AtomicU32 = AtomicU32::new(0);
 
-/// The generator last given to [`ask_generator`]: 1 DLSS, 2 FSR, 3 MVFG,
-/// 4 DittoSR, 0 the default.
+/// The generator last given to [`ask_generator`]: 1 DLSS, 2 FSR, 3 Built-in FG,
+/// 4 FidelityFX Direct, 0 the default.
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
 
 /// [`prepare`]'s findings by generator: the raw hardware/driver most frames
@@ -282,7 +282,7 @@ pub fn ask(count: u32) -> u32 {
     wanted().1
 }
 
-/// Asks for a generator (1 DLSS, 2 FSR, 3 MVFG, 4 DittoSR; `None`: the
+/// Asks for a generator (1 DLSS, 2 FSR, 3 Built-in FG, 4 FidelityFX Direct; `None`: the
 /// default, DLSS where it can generate, else FSR), from any thread at any
 /// time; taken at the title's next present.
 pub fn ask_generator(which: Option<u32>) {
@@ -794,11 +794,11 @@ fn available_fsr() -> Result<u32, String> {
     Ok(FSR_MOST)
 }
 
-/// The most frames DittoSR generates to one of the title's, or why it is
+/// The most frames FidelityFX Direct generates to one of the title's, or why it is
 /// not there: its runtime. It lists no frame generation versions; whether
 /// it makes a context (its ini's `frame_gen=1`) is found when one is made.
 fn available_ditto() -> Result<u32, String> {
-    crate::ffx::prepare(crate::ffx::Library::Ditto).map_err(|why| format!("DittoSR is not there: {why}"))?;
+    crate::ffx::prepare(crate::ffx::Library::Ditto).map_err(|why| format!("FidelityFX Direct is not there: {why}"))?;
     if CAMERA_SOURCE.get().is_none() {
         return Err(NO_CAMERA_HOOK.to_owned());
     }
@@ -1762,7 +1762,7 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
                 tracing::error!(
                     picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
                     render = format_args!("{}x{}", render[0], render[1]),
-                    "MVFG frame generation: {why}; the title's frames are presented as they are"
+                    "Built-in FG frame generation: {why}; the title's frames are presented as they are"
                 );
                 None
             }
@@ -1797,7 +1797,7 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
             render = format_args!("{}x{}", render[0], render[1]),
             card_memory_mb = context.memory / (1 << 20),
             generated_each = generated_each(),
-            "MVFG frame generation: context made"
+            "Built-in FG frame generation: context made"
         ),
     }
     Some(Feature { of, made_for: made })
@@ -2437,7 +2437,7 @@ pub(crate) fn present(
                         }
                     }
                     Of::Fsr(context) => {
-                        // DittoSR's generation ignores the picture without the
+                        // FidelityFX Direct's generation ignores the picture without the
                         // interface its configuration names, and moves all it is
                         // given: it is given that picture, and the interface is
                         // put back over its frame, unmoved ([`crate::mvfg::interface`]).
@@ -2475,7 +2475,7 @@ pub(crate) fn present(
                             if let Err(why) = crate::mvfg::interface(list, &pictures.kept, bare, generated, size, format) {
                                 static SAID: AtomicBool = AtomicBool::new(false);
                                 if !SAID.swap(true, Relaxed) {
-                                    tracing::warn!("DittoSR frame generation: the interface not put back ({why})");
+                                    tracing::warn!("FidelityFX Direct frame generation: the interface not put back ({why})");
                                 }
                             }
                         }
@@ -2872,7 +2872,7 @@ pub(crate) fn report(frames: f64) {
     let take = |v: &AtomicU64| v.swap(0, Relaxed) as f64;
     let per_second = |v: f64| if seconds > 0.0 { v / seconds } else { 0.0 };
     let [dlss, fsr, mvfg, ditto] = Generator::ALL.map(|g| g.index());
-    for (name, index) in [("MVFG", mvfg), ("DittoSR", ditto)] {
+    for (name, index) in [("Built-in FG", mvfg), ("FidelityFX Direct", ditto)] {
         tracing::debug!(
             "  frame generation by {name}: per second {:.1} frames generated; per frame of the title {:.2} failed; \
              since the start {} contexts made",
@@ -3146,8 +3146,8 @@ mod card_time_tests {
         let wanted = [
             "layer: DLSS frame generation",
             "layer: FSR frame generation",
-            "layer: MVFG frame generation",
-            "layer: DittoSR frame generation",
+            "layer: Built-in FG frame generation",
+            "layer: FidelityFX Direct frame generation",
             "layer: frame generation's copies of the title's picture",
             "layer: frame generation's pictures into the window",
         ];

@@ -187,8 +187,7 @@ pub(super) fn parse(text: &str) -> Result<Vec<Line>, String> {
 /// A value of the menu's own file to set.
 #[derive(Debug, PartialEq)]
 pub(super) enum MenuSet {
-    Style { classic: bool },
-    Modern,
+    Style(&'static str),
     See(u8),
     Text(&'static str),
     Console { series_s: bool },
@@ -266,9 +265,10 @@ pub(super) fn plan(lines: &[Line]) -> Plan {
             },
             MENU_SECTION => match l.key.as_str() {
                 "style" => match l.value.to_ascii_lowercase().as_str() {
-                    "classic" => plan.menu.push(MenuSet::Style { classic: true }),
-                    "new" => plan.menu.push(MenuSet::Style { classic: false }),
-                    "modern" | "rust" => plan.menu.push(MenuSet::Modern),
+                    // Legacy exports that chose the classic painted panel map to
+                    // the current card renderer.
+                    "classic" | "new" => plan.menu.push(MenuSet::Style("new")),
+                    "modern" | "rust" => plan.menu.push(MenuSet::Style("modern")),
                     _ => bad(&mut plan),
                 },
                 "see" => match l.value.parse::<u8>().ok().filter(|v| menu::SEES.contains(v)) {
@@ -402,15 +402,9 @@ pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
     }
     for set in std::mem::take(&mut plan.menu) {
         match set {
-            MenuSet::Style { classic } => {
-                let want = if classic { "classic" } else { "new" };
+            MenuSet::Style(want) => {
                 if menu::style(s) != want {
                     menu::set_style(s, want);
-                }
-            }
-            MenuSet::Modern => {
-                if menu::style(s) != "modern" {
-                    menu::set_style(s, "modern");
                 }
             }
             MenuSet::See(v) => menu::set_see(s, v),
@@ -775,7 +769,7 @@ mod tests {
         let keys: Vec<&str> = plan.settings.iter().map(|&(i, _)| SETTINGS[i].key).collect();
         assert_eq!(keys, ["gamma", "upscaler"]);
         assert!(plan.settings.iter().all(|&(_, pick)| pick.is_none()), "default stays default");
-        assert_eq!(plan.menu, [MenuSet::Style { classic: false }, MenuSet::See(30), MenuSet::Text("large")]);
+        assert_eq!(plan.menu, [MenuSet::Style("new"), MenuSet::See(30), MenuSet::Text("large")]);
         assert_eq!(plan.starts.len(), 1);
         let (i, v) = plan.starts[0];
         assert_eq!((STARTS[i].key, STARTS[i].values[v].0), ("advisor", "0"));
@@ -790,6 +784,15 @@ mod tests {
         );
         assert_eq!(c.keyboard_driving, Some(true));
         assert_eq!(plan.count(), 2 + 3 + 1 + 5 + 3);
+    }
+
+    #[test]
+    fn imported_classic_menu_style_is_read_as_new() {
+        let text = "[mothercore-settings]\nformat = mothercore-settings\nversion = 1\n\n[menu]\nstyle = classic\n";
+        let plan = plan(&parse(text).expect("import parses"));
+        assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+        assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
+        assert_eq!(plan.menu, [MenuSet::Style("new")]);
     }
 
     #[test]

@@ -30,7 +30,7 @@ use super::{
 /// The size of the buffer a string's text is read into: text of 511 bytes
 /// and its NUL at most.
 const TEXT_BUFFER_BYTES: usize = 512;
-/// The largest movie copied: the icon movie is 28 KB (Series 1.0.2.1), and
+/// The largest movie copied: the icon movie is 28 KB (Series supported build), and
 /// a larger one costs a copy and a parse on the loading thread for nothing.
 const LARGEST_MOVIE_BYTES: usize = 256 << 10;
 /// The most distinct icon movies redrawn in one run; the title has one.
@@ -38,7 +38,7 @@ const MOST_DRAWN: usize = 8;
 /// The most places in the store remembered at once; the oldest go first.
 const MOST_STORED: usize = 64;
 /// A UI runtime string is a pointer to a block, with flags in these bits
-/// (seen in the strings the title passes, Series 1.0.2.1).
+/// (seen in the strings the title passes, Series supported build).
 const STRING_FLAG_MASK: usize = 3;
 /// Where the text starts in a string's block, after a size and a count
 /// (seen there too).
@@ -61,7 +61,7 @@ struct Location {
 const _: () = assert!(offset_of!(Location, kind) == 0 && offset_of!(Location, name) == 8);
 
 /// The requests the hook acts on, by the kind the record names (seen in the
-/// title's requests while its first screen loads, Series 1.0.2.1).
+/// title's requests while its first screen loads, Series supported build).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Request {
     /// Kind 0: the streaming store has just read the movie into memory.
@@ -325,7 +325,7 @@ impl<'a> InMemory<'a> {
 
 /// The address text for one of our movies, tagged with the name the movie
 /// was asked for by. With the store's own tag in the text instead, the
-/// title's screen stayed black (Series 1.0.2.1, measured).
+/// title's screen stayed black (Series supported build, measured).
 fn address_text(movie: &[u8], name: &str) -> Option<CString> {
     CString::new(format!(
         "memory:${:016X},{},0:darner:{name}",

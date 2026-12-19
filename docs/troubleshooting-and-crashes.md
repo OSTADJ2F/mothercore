@@ -35,8 +35,8 @@ Match the **`+0x...`** offset after `dll` to the table below:
 - **Fix:** In the launcher pick an upscaler mode other than native (*Quality* or *Performance*), or play as Series X.
 
 ### `+0x2237178` or `+0x2237320` — Crashes Within 1 Second (`System Init, Frame 0`)
-- **Exact Cause:** Package mount failure — `appdata0.rpf` is missing, corrupted, renamed (e.g. `appdata0 (1).rpf`), or `game_scarlett_master.exe` is in a parent folder above the `.rpf` files.
-- **Fix:** Keep `game_scarlett_master.exe` in the exact same directory as `appdata0.rpf` and the other `.rpf` archives, and choose that folder in the launcher.
+- **Exact Cause:** Package mount failure — `the main package archive` is missing, corrupted, renamed, or `Game.exe` is in a parent folder above the package files.
+- **Fix:** Keep `Game.exe` in the exact same directory as `the main package archive` and the other `.rpf` archives, and choose that folder in the launcher.
 
 ### `+0x1ce6e13` or `+0x29defb1` — Crashes During Boot or 1–4 Minutes Into Loading Screen
 - **Exact Cause:** Truncated or zero-filled `.rpf` files (often `pack\story000_restofworld\story000_restofworld.rpf` or `levels.rpf` from an interrupted copy/extraction that still shows the expected file size).

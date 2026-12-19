@@ -14,7 +14,7 @@
 //! only on a Series S; `apps/mothercore` detours its pick, after [`prepare`]
 //! or [`crate::fsr::prepare`] said one of the two is ready.
 //!
-//! DittoSR ([`DITTO`]) is a third answer, on the FSR path with its own
+//! FidelityFX Direct ([`DITTO`]) is a third answer, on the FSR path with its own
 //! FidelityFX runtime ([`crate::ffx::Library::Ditto`]).
 //!
 //! Which upscaler answers (the title's own, DLSS or FSR), and at what part
@@ -150,7 +150,7 @@ fn name(upscaler: u32) -> &'static str {
     match upscaler {
         DLSS => "DLSS",
         FSR => "FSR",
-        DITTO => "DittoSR",
+        DITTO => "FidelityFX Direct",
         _ => "the title's own",
     }
 }
@@ -462,7 +462,7 @@ pub(crate) fn upscaler() -> u32 {
 }
 
 /// The upscaler that answers, for the performance panel: its name and, for
-/// FSR and DittoSR, the version running; `None` for the title's own.
+/// FSR and FidelityFX Direct, the version running; `None` for the title's own.
 pub(crate) fn panel_name() -> Option<String> {
     let with = |name: &str, library| match crate::fsr::running_version(library) {
         Some(v) => format!("{name} {v}"),
@@ -471,7 +471,7 @@ pub(crate) fn panel_name() -> Option<String> {
     match upscaler() {
         DLSS => Some("DLSS".to_owned()),
         FSR => Some(with("FSR", crate::ffx::Library::Amd)),
-        DITTO => Some(with("DittoSR", crate::ffx::Library::Ditto)),
+        DITTO => Some(with("FidelityFX Direct", crate::ffx::Library::Ditto)),
         _ => None,
     }
 }

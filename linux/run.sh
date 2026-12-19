@@ -119,17 +119,14 @@ fi
 GAME_INPUT="${GAME_ARG:-${MOTHERCORE_GAME_EXE:-}}"
 if [[ -z "$GAME_INPUT" ]]; then
   printf 'error: no game executable specified.\n' >&2
-  printf 'Pass /path/to/game_scarlett_master.exe or set MOTHERCORE_GAME_EXE in ~/.config/mothercore/linux.env.\n' >&2
+  printf 'Pass /path/to/game/Game.exe or set MOTHERCORE_GAME_EXE in ~/.config/mothercore/linux.env.\n' >&2
   exit 1
 fi
 
 if [[ -d "$GAME_INPUT" ]]; then
-  if [[ -f "$GAME_INPUT/game_scarlett_master.exe" ]]; then
-    GAME_EXE="$GAME_INPUT/game_scarlett_master.exe"
-  elif [[ -f "$GAME_INPUT/game/game_scarlett_master.exe" ]]; then
-    GAME_EXE="$GAME_INPUT/game/game_scarlett_master.exe"
-  else
-    printf 'error: could not find game_scarlett_master.exe inside directory "%s".\n' "$GAME_INPUT" >&2
+  GAME_EXE="$(find "$GAME_INPUT" -maxdepth 2 -type f -iname '*.exe' ! -iname 'mothercore.exe' 2>/dev/null | head -n 1)"
+  if [[ -z "$GAME_EXE" ]]; then
+    printf 'error: could not find a game executable inside directory "%s".\n' "$GAME_INPUT" >&2
     exit 1
   fi
 else
