@@ -11,11 +11,15 @@ pub mod i18n;
 pub mod logging;
 pub mod pad;
 pub mod policy;
+pub mod release_manifest;
 pub mod runinfo;
 pub mod switch;
+pub mod title_profile;
 
 pub use config::Config;
 pub use policy::{PolicyError, ensure_outside_repo};
+pub use release_manifest::{CpuFeature, CpuFeatureSet, ManifestError, ReleaseManifest, RuntimeVariant};
+pub use title_profile::{HookDescriptor, TitleProfile};
 
 /// Native ultrawide output selected and verified by the runner before GPU startup.
 pub static NATIVE_OUTPUT: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();

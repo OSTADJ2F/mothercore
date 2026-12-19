@@ -1,6 +1,9 @@
 # Shared helpers for mothercore Linux build, setup, and launch scripts.
 # Sourced by linux/build.sh, linux/setup.sh, and linux/run.sh.
 
+# Path discovery helpers for host storefront and Proton layouts.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/storefront_paths.sh"
+
 mothercore_repo_root() {
   local script_dir
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -288,7 +291,7 @@ mothercore_ge_proton_fixed() {
 # (GE-Proton11-16 before GE-Proton11-3), whichever root it is under.
 mothercore_find_fsr4_proton() {
   local root cand
-  local system="${MOTHERCORE_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}"
+  local system="$(mothercore_storefront_system_compat_tools)"
   local tier name
   local use_radv=0
   if mothercore_using_radv amd; then
@@ -313,7 +316,7 @@ mothercore_find_fsr4_proton() {
   done < <(
     {
       for root in "$@"; do
-        [[ -d "$root/compatibilitytools.d" ]] && compgen -G "$root/compatibilitytools.d/*" 2>/dev/null
+        [[ -d "$(mothercore_storefront_compat_dir "$root")" ]] && compgen -G "$(mothercore_storefront_compat_dir "$root")/*" 2>/dev/null
       done
       [[ -d "$system" ]] && compgen -G "$system/*" 2>/dev/null
     } | while IFS= read -r cand; do
@@ -343,13 +346,9 @@ mothercore_find_proton() {
     return 1
   fi
 
-  local steam_roots=(
-    "$HOME/.local/share/Steam"
-    "$HOME/.steam/root"
-    "$HOME/.steam/steam"
-    "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"
-  )
-  local system="${MOTHERCORE_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}"
+  local -a steam_roots=()
+  mapfile -t steam_roots < <(mothercore_storefront_steam_roots)
+  local system="$(mothercore_storefront_system_compat_tools)"
   # Also discover secondary Steam library folders from libraryfolders.vdf (#720).
   local -a library_roots=()
   local -A seen_roots=()
@@ -378,7 +377,9 @@ mothercore_find_proton() {
       seen_roots["$root"]=1
       library_roots+=("$root")
     fi
-    for vdf in "$root/steamapps/libraryfolders.vdf" "$root/config/libraryfolders.vdf"; do
+    local -a vdfs=()
+    mapfile -t vdfs < <(mothercore_storefront_library_vdfs "$root")
+    for vdf in "${vdfs[@]}"; do
       [[ -r "$vdf" ]] || continue
       while IFS= read -r lib; do
         [[ -n "$lib" && -d "$lib" ]] || continue
@@ -391,7 +392,7 @@ mothercore_find_proton() {
   done
 
   for root in "${library_roots[@]}"; do
-    cand="$root/steamapps/common/Proton - Experimental"
+    cand="$(mothercore_storefront_proton_common "$root")/Proton - Experimental"
     if [[ -f "$cand/proton" ]]; then
       printf '%s\n' "$cand"
       return 0
@@ -407,7 +408,7 @@ mothercore_find_proton() {
         printf '%s\n' "$cand"
         return 0
       fi
-    done < <((compgen -G "$root/compatibilitytools.d/GE-Proton*" 2>/dev/null || true) | sort -Vr)
+    done < <((compgen -G "$(mothercore_storefront_compat_dir "$root")/GE-Proton*" 2>/dev/null || true) | sort -Vr)
   done
 
   for root in "${library_roots[@]}"; do
@@ -416,7 +417,7 @@ mothercore_find_proton() {
         printf '%s\n' "$cand"
         return 0
       fi
-    done < <(compgen -G "$root/steamapps/common/Proton *" 2>/dev/null | sort -Vr)
+    done < <(compgen -G "$(mothercore_storefront_proton_common "$root")/Proton *" 2>/dev/null | sort -Vr)
 
     while IFS= read -r cand; do
       if [[ -f "$cand/proton" ]]; then
@@ -432,8 +433,8 @@ mothercore_find_proton() {
         return 0
       fi
     done < <(
-      (compgen -G "$root/compatibilitytools.d/GE-Proton*" 2>/dev/null || true) | sort -Vr
-      (compgen -G "$root/compatibilitytools.d/proton-cachyos*" 2>/dev/null || true) | sort -Vr
+      (compgen -G "$(mothercore_storefront_compat_dir "$root")/GE-Proton*" 2>/dev/null || true) | sort -Vr
+      (compgen -G "$(mothercore_storefront_compat_dir "$root")/proton-cachyos*" 2>/dev/null || true) | sort -Vr
     )
   done
 
@@ -487,14 +488,9 @@ mothercore_log_no_first_frame() {
 # folder's name whichever root it is under; nothing (status 1) when none.
 mothercore_find_fixed_ge_proton() {
   local root name cand
-  local system="${MOTHERCORE_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}"
-  local -a roots=(
-    "$HOME/.local/share/Steam/compatibilitytools.d"
-    "$HOME/.steam/root/compatibilitytools.d"
-    "$HOME/.steam/steam/compatibilitytools.d"
-    "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d"
-    "$system"
-  )
+  local system="$(mothercore_storefront_system_compat_tools)"
+  local -a roots=()
+  mapfile -t roots < <(mothercore_storefront_compat_tools_dirs)
   while IFS=$'\t' read -r name cand; do
     if [[ -f "$cand/proton" ]] && mothercore_ge_proton_fixed "$name"; then
       printf '%s\n' "$cand"

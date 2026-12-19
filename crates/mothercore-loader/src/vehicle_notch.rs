@@ -24,22 +24,20 @@
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 
-/// The producer's call in its caller `0x140d1ab40`, and the producer.
-const CALL_SITE: usize = 0xd1_ab6a;
-const PRODUCER: usize = 0xd1_b510;
-/// The title functions the console path calls, as the desktop build has them.
-const PLAYER_VEHICLE: usize = 0x4dd_7540;
-const CONTROL_MODE: usize = 0x74_f3b0;
-const PROFILE_CHOOSER: usize = 0xd1_bc90;
-const PRODUCER_GATE: usize = 0xd1_bab0;
-const SOURCE_FIND: usize = 0xd1_b0b0;
-const SOURCE_GET: usize = 0xd1_b010;
-const COMPONENT_12: usize = 0x4ec_2d10;
-const COMPONENT_17: usize = 0x4e2_4670;
+use crate::title_profiles::vehicle_notch as profile;
 
-/// The notch source's name, and the type its object answers to.
-const NOTCH_SOURCE: u32 = 1_937_662_562;
-const SOURCE_TYPE: u32 = 3_185_043_843;
+const CALL_SITE: usize = profile::CALL_SITE;
+const PRODUCER: usize = profile::PRODUCER;
+const PLAYER_VEHICLE: usize = profile::PLAYER_VEHICLE;
+const CONTROL_MODE: usize = profile::CONTROL_MODE;
+const PROFILE_CHOOSER: usize = profile::PROFILE_CHOOSER;
+const PRODUCER_GATE: usize = profile::PRODUCER_GATE;
+const SOURCE_FIND: usize = profile::SOURCE_FIND;
+const SOURCE_GET: usize = profile::SOURCE_GET;
+const COMPONENT_12: usize = profile::COMPONENT_12;
+const COMPONENT_17: usize = profile::COMPONENT_17;
+const NOTCH_SOURCE: u32 = profile::NOTCH_SOURCE;
+const SOURCE_TYPE: u32 = profile::SOURCE_TYPE;
 
 type Producer = extern "system" fn(usize, usize) -> u8;
 type Lookup = extern "system" fn(u32) -> usize;

@@ -15,27 +15,13 @@ use super::xgameruntime::{
 use super::xpackage;
 use crate::runtime;
 
-pub const PROVIDER: Guid = Guid::new(
-    0x0dd1_12ac,
-    0x7c24,
-    0x448c,
-    [0xb9, 0x2b, 0x39, 0x60, 0xfb, 0x5b, 0xd3, 0x0c],
-);
-/// As the title (2026) asks for it; every slot it calls takes
-/// the public API's arguments in the 2020 order.
-pub const IID_2026: Guid = Guid::new(
-    0xb09d_803c,
-    0x2414,
-    0x4a05,
-    [0x82, 0xc6, 0x66, 0xdf, 0xdc, 0x9e, 0x9a, 0x44],
-);
-/// The same table extended by durables licensing (0x238, 0x240).
-pub const DURABLES_IID: Guid = Guid::new(
-    0x2d42_fea5,
-    0xe71d,
-    0x4b76,
-    [0x97, 0xcd, 0xc5, 0x0a, 0xfb, 0xb3, 0xae, 0x5d],
-);
+use crate::adapters::store::{STORE, owned_durables};
+#[cfg(test)]
+pub(crate) use crate::adapters::store::parse_owned;
+
+pub const PROVIDER: Guid = STORE.identifiers.provider;
+pub const IID_2026: Guid = STORE.identifiers.interface;
+pub const DURABLES_IID: Guid = STORE.identifiers.durables_interface;
 
 pub static OBJECT: Object = Object::new("store", &VTABLE);
 pub const INTERFACES: &[Interface] = &[
@@ -43,8 +29,7 @@ pub const INTERFACES: &[Interface] = &[
     (PROVIDER, DURABLES_IID, &OBJECT),
 ];
 
-/// The documented "failed to communicate with the store network".
-pub const NETWORK_ERROR: HRESULT = 0x8924_5301_u32 as i32;
+pub const NETWORK_ERROR: HRESULT = STORE.identifiers.network_error;
 
 type This = *const Object;
 type Handle = *const c_void;
@@ -142,16 +127,7 @@ extern "system" fn license_for_package_async(
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
     license_for(ours, block)
 }
-/// The store IDs in a `MOTHERCORE_OWNED` value (comma separated, trimmed, empties dropped).
-fn parse_owned(value: &str) -> Vec<String> {
-    value.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect()
-}
 
-/// The durables the user declared owned (`MOTHERCORE_OWNED`), read once.
-fn owned_durables() -> &'static [String] {
-    static OWNED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    OWNED.get_or_init(|| std::env::var("MOTHERCORE_OWNED").map_or_else(|_| Vec::new(), |v| parse_owned(&v)))
-}
 
 /// A durable's licence is valid only when its store ID was declared owned.
 extern "system" fn license_for_durables_async(

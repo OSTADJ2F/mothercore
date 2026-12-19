@@ -41,7 +41,6 @@ pub(super) struct Place {
 pub(super) enum Item {
     Opt(usize),
     Style,
-    Console,
     See,
     /// The size of the new look's text.
     Text,
@@ -71,6 +70,7 @@ struct Tab {
 
 /// The tested options' places: tab, then its sections and their keys. A
 /// key that is not an option is passed over; `*style` is the menu's style.
+#[cfg(test)]
 pub(super) const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.display",
@@ -331,7 +331,6 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
         }
         Item::Start(i) if !super::extra::fixed(i) => Some((super::extra::STARTS[i].values.len(), super::extra::current(s, i))),
         Item::See => Some((menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0))),
-        Item::Console if !menu::console_fixed() => Some((2, usize::from(menu::series_s(s)))),
         Item::KeyboardDriving => Some((2, usize::from(mouse::keyboard_driving_wanted()))),
         _ => None,
     }
@@ -364,11 +363,6 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::See => menu::set_see(s, menu::SEES[to]),
-        Item::Console => {
-            if (to == 1) != menu::series_s(s) {
-                menu::switch_console(s);
-            }
-        }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
         Item::Restart | Item::Export | Item::Import => {}
     }
@@ -524,14 +518,6 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 };
                 menu::set_see(s, to);
             }
-            Some(Item::Console) if menu::console_fixed() => {
-                s.menu.note = Some(t("look.console.cli").to_owned());
-            }
-            Some(Item::Console) => {
-                if act & RESET == 0 || menu::series_s(s) {
-                    menu::switch_console(s);
-                }
-            }
             Some(Item::KeyboardDriving) => {
                 let now = usize::from(mouse::keyboard_driving_wanted());
                 let to = if act & RESET != 0 { 0 } else { 1 - now };
@@ -623,7 +609,6 @@ const STYLE_NAMES: [&str; 2] = ["new", "modern"];
 #[derive(Clone)]
 struct View {
     chinese: bool,
-    title: String,
     playtime: Option<String>,
     badge_profile: String,
     badge_gate: String,
@@ -644,7 +629,6 @@ struct View {
     pub(super) choosing: Option<usize>,
     notes: Vec<String>,
     foot_note: Option<String>,
-    pad: bool,
     ask_reset: bool,
     see: u8,
     /// The text's own scale (letters and button prompts, not the layout).
@@ -659,8 +643,6 @@ struct Words {
     buttons: [(String, char); 5],
     reset_title: String,
     reset_text: String,
-    yes: String,
-    no: String,
 }
 
 fn upper(text: &str, chinese: bool) -> String {
@@ -691,10 +673,6 @@ fn heap_name(mb: Option<u32>) -> String {
         Some(mb) => format!("{mb} MiB"),
         None => format!("512 MiB ({})", t("look.heap.driver_default")),
     }
-}
-
-fn console_name(series_s: bool) -> &'static str {
-    if series_s { "Xbox Series S" } else { "Xbox Series X" }
 }
 
 fn profile_badge_name(id: &str) -> &'static str {
@@ -744,7 +722,6 @@ fn view(s: &mut State) -> View {
         t("look.menu_style.new").to_owned(),
         t("look.menu_style.modern").to_owned(),
     ];
-    let console_words = [console_name(false).to_owned(), console_name(true).to_owned()];
     let selected_profile = super::extra::selected_profile(s);
     let selected_allow_gate = super::extra::start("allow_gate_violations").is_some_and(|i| {
         super::extra::STARTS[i].values[super::extra::current(s, i)].0 == "1"
@@ -883,20 +860,6 @@ fn view(s: &mut State) -> View {
                     dim: false,
                     pending: false,
                 },
-                Item::Console => {
-                    let chosen = menu::series_s(s);
-                    let running = crate::console::current() == crate::console::Console::SeriesS;
-                    let pending = !menu::console_fixed() && chosen != running;
-                    pending_any |= pending;
-                    Line::Row {
-                        label: t("look.console.label").to_owned(),
-                        value: console_words[usize::from(chosen)].clone(),
-                        values: console_words.to_vec(),
-                        control: Control::Choice,
-                        dim: menu::console_fixed(),
-                        pending,
-                    }
-                }
                 Item::Opt(o) => {
                     let opt = &s.opts[o];
                     let label = menu::setting_label(opt.def).to_owned();
@@ -1020,21 +983,6 @@ fn view(s: &mut State) -> View {
             menu::SEES.iter().map(|&v| (format!("{v} %"), v == menu::see(s))).collect(),
             Vec::new(),
         ),
-        Some(Item::Console) => {
-            let chosen = menu::series_s(s);
-            let running = crate::console::current() == crate::console::Console::SeriesS;
-            let mut notes = vec![t("look.console.next").to_owned()];
-            if menu::console_fixed() {
-                notes.push(t("look.console.cli").to_owned());
-            }
-            notes.push(format!("\t{}", mothercore_core::i18n::format("menu.status.this_run", &[&console_name(running)])));
-            (
-                t("look.console.label").to_owned(),
-                t("look.console.about").to_owned(),
-                vec![(console_words[0].clone(), !chosen), (console_words[1].clone(), chosen)],
-                notes,
-            )
-        }
         Some(&Item::Opt(o)) => {
             let opt = &s.opts[o];
             // The default named for whose it is: the game's or the layer's.
@@ -1097,7 +1045,6 @@ fn view(s: &mut State) -> View {
     s.menu.look.scroll[tab] = layout.scroll;
     View {
         chinese,
-        title: t("look.title").to_owned(),
         playtime: menu::playtime_line(s),
         badge_profile,
         badge_gate,
@@ -1116,7 +1063,6 @@ fn view(s: &mut State) -> View {
         choosing: s.menu.look.choosing,
         notes,
         foot_note,
-        pad: s.menu.look.pad,
         ask_reset: s.menu.look.ask_reset,
         see: menu::see(s),
         text: text_size(s).2,
@@ -1131,8 +1077,6 @@ fn view(s: &mut State) -> View {
             ],
             reset_title: upper(t("look.reset.title"), chinese),
             reset_text: t("look.reset.text").to_owned(),
-            yes: upper(t("look.reset.yes"), chinese),
-            no: upper(t("look.reset.no"), chinese),
         },
     }
 }
@@ -2235,10 +2179,9 @@ pub(super) mod tests {
                 set_to(s, Item::Start(i), choice);
                 assert!(selection(s, i).selected(choice), "{key}");
             }
-            mouse::rebind_control("jump", b'Q').unwrap();
             let after = std::fs::read_to_string(path).unwrap();
             assert!(after.starts_with(untouched));
-            for line in ["jump = Q", "sensitivity = 2.00", "invert_y = 1", "wheel_invert = 1", "vehicle_auto_center = auto"] {
+            for line in ["sensitivity = 2.00", "invert_y = 1", "wheel_invert = 1", "vehicle_auto_center = auto"] {
                 assert!(after.lines().any(|l| l == line), "{line} missing from {after}");
             }
         });
@@ -2343,7 +2286,6 @@ pub(super) mod tests {
         View {
             layout: ListLayout::new(&lines, 1, 0.0),
             chinese: false,
-            title: "MOTHERCORE SETTINGS".into(),
             playtime: Some("Session 0:15   Total 2:30".into()),
             badge_profile: "SERIES X".into(),
             badge_gate: "PARITY".into(),
@@ -2361,7 +2303,6 @@ pub(super) mod tests {
             choosing: None,
             notes: vec!["note\tplain".into()],
             foot_note: Some("pending".into()),
-            pad: false,
             ask_reset,
             see: 20,
             text: 1.0,
@@ -2370,8 +2311,6 @@ pub(super) mod tests {
                 buttons: [('Y', "RESET ALL"), ('X', "RESET"), ('T', "TAB"), ('A', "SELECT"), ('B', "BACK")].map(|(k, w)| (w.to_owned(), k)),
                 reset_title: "RESET?".into(),
                 reset_text: "text".into(),
-                yes: "YES".into(),
-                no: "NO".into(),
             },
         }
     }

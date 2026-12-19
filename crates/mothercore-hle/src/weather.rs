@@ -69,9 +69,6 @@ use mothercore_loader::callhook::{self, Regs};
 /// yet (see `docs/weather.md`).
 pub const DEFAULT_ON: bool = false;
 
-/// The retail build these offsets are for (supported build, the BLAKE3 of the exe).
-const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
-
 /// How often the hook looks (the weather update runs far more often).
 const POLL: Duration = Duration::from_secs(3);
 /// More in-game minutes than this between two looks: a save loaded or the
@@ -85,77 +82,38 @@ const SAVE_GRACE_MINUTES: i64 = 10;
 /// Asks for a season the title did not take, before that chapter is left.
 const MOST_ASKS: u32 = 8;
 
-/// `CWeather::UpdateDynamic`: push rsi ; sub rsp, 0x50.
-const WEATHER_UPDATE: usize = 0x237_0f50;
-const WEATHER_UPDATE_PROLOGUE: [u8; 5] = [0x56, 0x48, 0x83, 0xec, 0x50];
-/// `hold_expired(clock: *const Clock) -> bool`: push rsi ; sub rsp, 0x40 ;
-/// vmovups ymm0, [rcx]. True when a hold is set and its end is before the
-/// clock with the weather's day and time offsets.
-const HOLD_EXPIRED: usize = 0x237_10a0;
-const HOLD_EXPIRED_ENTRY: [u8; 9] = [0x56, 0x48, 0x83, 0xec, 0x40, 0xc5, 0xfc, 0x10, 0x01];
-/// `clear_forced_weather()`: sub rsp, 0x28 ; vxorps xmm1, xmm1, xmm1 ;
-/// mov ecx, -1 ; mov r8b, 1 ; mov [forced type], -1 ; ... ; mov byte
-/// [frozen], 0.
-const CLEAR_FORCED: usize = 0x237_0e70;
-const CLEAR_FORCED_ENTRY: [u8; 18] =
-    [0x48, 0x83, 0xec, 0x28, 0xc5, 0xf0, 0x57, 0xc9, 0xb9, 0xff, 0xff, 0xff, 0xff, 0x41, 0xb0, 0x01, 0xc7, 0x05];
-/// `set_cycle_by_hash(set: u32, cycle: u32)`: push rsi ; movzx r9d, word
-/// [set count].
-const SET_CYCLE_BY_HASH: usize = 0x237_0890;
-const SET_CYCLE_BY_HASH_ENTRY: [u8; 5] = [0x56, 0x44, 0x0f, 0xb7, 0x0d];
-/// The weather lock (recursive), its take and its release.
-const WEATHER_LOCK: usize = 0xab4_5e60;
-const LOCK: usize = 0x4b40;
-const UNLOCK: usize = 0x4d9_dab0;
+use crate::title_profiles::weather::{self as profile, Use};
 
-/// The weather type a timed transition heads for, -1 none.
-const OVER_TYPE: usize = 0xab4_61b0;
-/// The end of a timed hold, seconds since 1970 in game time, 0 none.
-const HOLD_UNTIL: usize = 0xab4_61c8;
-/// The weather type a script forced, -1 none.
-const FORCED_TYPE: usize = 0xab4_61cc;
-/// A byte: the weather frozen by a script.
-const FROZEN: usize = 0xab4_61d0;
-/// The type a scripted transition comes from, -1 none.
-const TRANSITION_FROM: usize = 0xab4_61e8;
-/// The season sets (24 bytes each: the hash, the cycles at +8, their count
-/// at +0x10; a cycle is 40 bytes, the hash first), their count, and the
-/// active set and cycle.
-const SETS: usize = 0xab4_6538;
-const SET_COUNT: usize = 0xab4_6540;
-const ACTIVE_SET: usize = 0xab4_6548;
-const ACTIVE_CYCLE: usize = 0xab4_654c;
-/// The in-game clock: eight `i32` (weekday, day, month 0-11, year, hour,
-/// minute, second, millisecond).
-const CLOCK: usize = 0xab5_cdc0;
-/// The story flags: the table's capacity (a power of two), the count used,
-/// and its entries (12 bytes each, keyed by the flag's hash at `hash &
-/// (capacity - 1)` and probed on, 0 empty; the title's lookup is +0x1ac6620).
-const FLAGS_CAPACITY: usize = 0x9df_7a28;
-const FLAGS_USED: usize = 0x9df_7a2c;
-const FLAGS_ENTRIES: usize = 0x9df_7a30;
-
-const SET_BYTES: usize = 0x18;
-const CYCLE_BYTES: usize = 0x28;
-const FLAG_BYTES: usize = 12;
-const SEASONS: usize = 4;
-const MAX_CYCLES: usize = 8;
-/// The most slots a flag table is taken to have (512 were seen in game).
-const MAX_FLAG_SLOTS: u32 = 65_536;
-
-/// The season sets by their names' hashes, in the year's order.
-const SEASON_HASHES: [u32; SEASONS] = [0x3eac_282a, 0x6a4f_dbc9, 0x91f6_d955, 0x6c51_f409];
-
-/// The chapters, latest first: the story flag, the season set and its
-/// cycle (by hash), and a name for the log (VI-Patch's mapping).
-const STORY: [(u32, u32, u32, &str); 5] = [
-    (0x9817_5b29, 0x6c51_f409, 0xb0f3_4e0c, "autumn, cycle 0"),
-    (0x47b0_3a5c, 0x91f6_d955, 0xe402_eeea, "summer, cycle 0"),
-    (0x35c1_167e, 0x6a4f_dbc9, 0x6f9d_6d8a, "spring, cycle 1"),
-    (0x63f7_f2eb, 0x6a4f_dbc9, 0x011c_fbc6, "spring, cycle 0"),
-    (0x0161_2dbb, 0x3eac_282a, 0xd74c_17e3, "winter, cycle 1"),
-];
-
+const RETAIL_BUILD: &str = profile::RETAIL_BUILD;
+const WEATHER_UPDATE: usize = profile::WEATHER_UPDATE;
+const WEATHER_UPDATE_PROLOGUE: [u8; 5] = profile::WEATHER_UPDATE_PROLOGUE;
+const HOLD_EXPIRED: usize = profile::HOLD_EXPIRED;
+const CLEAR_FORCED: usize = profile::CLEAR_FORCED;
+const SET_CYCLE_BY_HASH: usize = profile::SET_CYCLE_BY_HASH;
+const WEATHER_LOCK: usize = profile::WEATHER_LOCK;
+const LOCK: usize = profile::LOCK;
+const UNLOCK: usize = profile::UNLOCK;
+const OVER_TYPE: usize = profile::OVER_TYPE;
+const HOLD_UNTIL: usize = profile::HOLD_UNTIL;
+const FORCED_TYPE: usize = profile::FORCED_TYPE;
+const FROZEN: usize = profile::FROZEN;
+const TRANSITION_FROM: usize = profile::TRANSITION_FROM;
+const SETS: usize = profile::SETS;
+const SET_COUNT: usize = profile::SET_COUNT;
+const ACTIVE_SET: usize = profile::ACTIVE_SET;
+const ACTIVE_CYCLE: usize = profile::ACTIVE_CYCLE;
+const CLOCK: usize = profile::CLOCK;
+const FLAGS_CAPACITY: usize = profile::FLAGS_CAPACITY;
+const FLAGS_USED: usize = profile::FLAGS_USED;
+const FLAGS_ENTRIES: usize = profile::FLAGS_ENTRIES;
+const SET_BYTES: usize = profile::SET_BYTES;
+const CYCLE_BYTES: usize = profile::CYCLE_BYTES;
+const FLAG_BYTES: usize = profile::FLAG_BYTES;
+const SEASONS: usize = profile::SEASONS;
+const MAX_CYCLES: usize = profile::MAX_CYCLES;
+const MAX_FLAG_SLOTS: u32 = profile::MAX_FLAG_SLOTS;
+const SEASON_HASHES: [u32; SEASONS] = profile::SEASON_HASHES;
+const STORY: [(u32, u32, u32, &str); 5] = profile::STORY;
 /// The option's value (`crate::settings`).
 static ON: AtomicBool = AtomicBool::new(DEFAULT_ON);
 static BASE: AtomicUsize = AtomicUsize::new(0);
@@ -256,45 +214,9 @@ unsafe fn place(wanted: bool, blake3_hex: &str, base: usize, size: usize) -> u8 
     }
 }
 
-/// An instruction of the title that uses one of the addresses above: where
-/// it is, its length, where its 32-bit displacement starts, its first
-/// bytes, what the displacement must reach, and what it is.
-type Use = (usize, usize, usize, &'static [u8], usize, &'static str);
-
-const USES: [Use; 22] = [
-    (0x237_0f62, 7, 2, &[0x80, 0x3d], FROZEN, "the update's frozen test"),
-    (0x237_0f9b, 7, 2, &[0x83, 0x3d], FORCED_TYPE, "the update's forced type test"),
-    (0x237_0976, 6, 2, &[0x8b, 0x05], TRANSITION_FROM, "the scripted transition read"),
-    (0x237_0fa8, 6, 2, &[0x8b, 0x05], ACTIVE_SET, "the update's active set read"),
-    (0x237_0fae, 7, 3, &[0x48, 0x8b, 0x0d], SETS, "the update's season sets read"),
-    (0x237_0fb5, 6, 2, &[0x8b, 0x15], ACTIVE_CYCLE, "the update's active cycle read"),
-    (0x236_fb3c, 7, 3, &[0x0f, 0xb7, 0x15], SET_COUNT, "the season set count read"),
-    (0x237_0891, 8, 4, &[0x44, 0x0f, 0xb7, 0x0d], SET_COUNT, "set-cycle-by-hash's set count read"),
-    (0x237_089e, 7, 3, &[0x4c, 0x8b, 0x15], SETS, "set-cycle-by-hash's season sets read"),
-    (0x237_1038, 8, 4, &[0xc5, 0xfc, 0x10, 0x05], CLOCK, "the update's clock read"),
-    (0x237_104c, 5, 1, &[0xe8], HOLD_EXPIRED, "the update's expired hold test"),
-    (0x237_1055, 10, 2, &[0xc7, 0x05], HOLD_UNTIL, "the update's expired hold clear"),
-    (0x237_10df, 6, 2, &[0x8b, 0x35], HOLD_UNTIL, "the expired hold test's read"),
-    (0x237_0e80, 10, 2, &[0xc7, 0x05], FORCED_TYPE, "the release's forced type write"),
-    (0x237_0e8f, 7, 2, &[0xc6, 0x05], FROZEN, "the release's frozen write"),
-    (0x237_1b69, 6, 2, &[0x8b, 0x0d], OVER_TYPE, "the timed transition's type read"),
-    (0x1ac_662f, 7, 3, &[0x44, 0x8b, 0x05], FLAGS_CAPACITY, "the flag lookup's capacity read"),
-    (0x1ac_6642, 7, 3, &[0x48, 0x8b, 0x05], FLAGS_ENTRIES, "the flag lookup's entries read"),
-    (0x3b2_6d10, 6, 2, &[0xff, 0x05], FLAGS_USED, "the flag insert's count"),
-    (0x4c3_9b00, 7, 3, &[0x48, 0x8d, 0x0d], WEATHER_LOCK, "the weather lock"),
-    (0x4c3_9b07, 5, 1, &[0xe8], LOCK, "the lock call"),
-    (0x4c3_9b46, 5, 1, &[0xe8], SET_CYCLE_BY_HASH, "the set-cycle-by-hash call"),
-];
-
-/// The first bytes of the functions hooked or called, and the unlock the
-/// title's caller leaves through (`jmp`).
-const ENTRIES: [(usize, &[u8], &str); 4] = [
-    (WEATHER_UPDATE, &WEATHER_UPDATE_PROLOGUE, "the weather update"),
-    (HOLD_EXPIRED, &HOLD_EXPIRED_ENTRY, "the expired hold test"),
-    (CLEAR_FORCED, &CLEAR_FORCED_ENTRY, "the forced weather's release"),
-    (SET_CYCLE_BY_HASH, &SET_CYCLE_BY_HASH_ENTRY, "set-cycle-by-hash"),
-];
-const UNLOCK_JUMP: Use = (0x4c3_9b59, 5, 1, &[0xe9], UNLOCK, "the unlock jump");
+const USES: [Use; 22] = profile::USES;
+const ENTRIES: [(usize, &[u8], &str); 4] = profile::ENTRIES;
+const UNLOCK_JUMP: Use = profile::UNLOCK_JUMP;
 
 /// Every address above, checked against the instructions of the title that
 /// use it, and the functions against their first bytes.

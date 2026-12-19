@@ -2,12 +2,32 @@
 //! identities, and the hooks we place in its code (located by per-build
 //! offsets or byte-pattern signatures).
 
-pub mod hooks;
-pub mod mips;
+//! Title-specific hook tables and render tables are quarantined in the
+//! private `title_data` module; public consumers use the neutral
+//! `title_profile` boundary or the compatibility re-exports below.
+
+pub(crate) mod title_data;
+pub mod title_profile;
+
+/// Compatibility facade for build-specific hook descriptors.
+pub mod hooks {
+    pub use super::title_data::hooks::*;
+}
+
+/// Compatibility facade for build-specific mip descriptors.
+pub mod mips {
+    pub use super::title_data::mips::*;
+}
+
 pub mod prompts;
 pub mod settings;
 pub mod sgd5;
-pub mod subrender;
+
+/// Compatibility facade for build-specific subrender tables.
+pub mod subrender {
+    pub use super::title_data::subrender::*;
+    pub(crate) use super::title_data::subrender::SUBRENDER;
+}
 
 /// An in-place checked byte patch inside the title's mapped image.
 #[derive(Debug, Clone, Copy)]

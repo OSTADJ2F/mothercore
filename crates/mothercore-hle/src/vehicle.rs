@@ -32,63 +32,44 @@ use mothercore_loader::callhook::{self, Regs};
 
 use crate::modules::gameinput::mouse::{self, AutoCenterMode};
 
-/// The first 16 hex digits of supported build's BLAKE3 hash.
-const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
+use crate::title_profiles::vehicle as profile;
 
-const UI_FRONTEND_ACTIVE: usize = 0x0984_8c01;
-const USER_PAUSE: usize = 0x0abb_e2e0;
-const MENU_PAUSE: usize = 0x0abb_e2e1;
-const SYS_PAUSE: usize = 0x0744_6278;
-const LOCAL_PLAYER: usize = 0x0ab5_6e38;
-
-/// The follow camera's call to its auto-center update
-/// (`0x1407c5ee1: call 0x140b69900`).
-const AUTO_CENTER_CALL_SITE: usize = 0x007c_5ee1;
-const AUTO_CENTER_UPDATE: usize = 0x00b6_9900;
-/// `camInterface` camera director globals (`0x145715680`, `0x144e747b0`, `0x1450ea1c0`):
-/// - `CAM_GAMEPLAY_DIRECTOR` (`0x099f_ece8`): `camGameplayDirector` (`0x3e9ed27f`)
-/// - `CAM_CINEMATIC_DIRECTOR` (`0x098c_1470`): `camCinematicDirector` (`0xd9b9a56e`)
-/// - `CAM_CINEMATIC_ALT_DIRECTOR` (`0x098c_1478`): secondary cinematic director (`0xfe7349f3`)
-/// - `CAM_DOMINANT_DIRECTOR` (`0x098c_14e8`): `camInterface::ms_DominantRenderedDirector`
-const CAM_GAMEPLAY_DIRECTOR: usize = 0x099f_ece8;
-const CAM_CINEMATIC_DIRECTOR: usize = 0x098c_1470;
-const CAM_CINEMATIC_ALT_DIRECTOR: usize = 0x098c_1478;
-const CAM_DOMINANT_DIRECTOR: usize = 0x098c_14e8;
-/// `camBaseDirector::m_RenderState` (`0=rendering, 1=in, 2=out, 3=not rendering`; `0x1401a1f1c`, `0x1420096c3`).
-const CAM_DIR_RENDER_STATE_OFF: u64 = 0x258;
-const CAM_DIR_PAUSED_OFF: u64 = 0x25e;
-/// In `auto` mode, hold the vehicle camera free for 1.5 s after mouse motion,
-/// then let the title smoothly auto-center behind the vehicle.
-const AUTO_CENTER_IDLE_DELAY_US: u64 = 1_500_000;
-
-const ENTITY_TYPE_VEHICLE: u8 = 2;
-const ENTITY_TYPE_PED: u8 = 3;
-const INVALID_HANDLE_IDX: u32 = 0x0001_ffff;
-/// The vehicle's model info (`[veh + 0x20]`): `(u8 [+0x99] & 7) == 5` is a
-/// vehicle's; `u32 [+0x1dc]` its type (1 plane, 5 helicopter, 6 blimp).
-const MODEL_TYPE_MASK: u8 = 0x07;
-const MODEL_TYPE_VEHICLE: u8 = 5;
-const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
-const VEH_TYPE_AIRCRAFT_MASK: u32 = 0x62;
-/// The peds' component table: stride (u32), map (*u16), pools.
-const PED_COMP_STRIDE: usize = 0x0abb_eecc;
-const PED_COMP_MAP: usize = 0x0abb_eed8;
-const PED_COMP_POOLS: usize = 0x0abb_eee8;
-const PED_COMP_VEH_ALT: usize = 0x46;
-const PED_COMP_VEHICLE: usize = 0x47;
-const PED_COMP_WEAPON: usize = 0x4b;
-const PED_WEAPON_HASH_OFF: u64 = 0x1714;
-const WEAPON_UNARMED_HASH: u32 = 0xa271_9263;
-const PED_IN_VEHICLE_BIT: u32 = 0x20;
-/// The ped pool, and the entity pools' ped entry.
-const PED_POOL: usize = 0x0abb_6918;
-const ENTITY_POOL_PED: usize = 0x0abb_e7d8;
-/// The per-entity-type component registry; `+0x77` the seat component's slot.
-const GLOBAL_COMP_REGISTRY: usize = 0x0abb_f3b0;
-const GLOBAL_COMP_REG_STRIDE: usize = 0x238;
-const VEH_SEAT_COMP_SLOT_OFF: usize = 0x77;
-
-/// The image, once it is known to be supported build and a feature is on (0: off).
+const BUILD_1_0_2_1: &str = profile::BUILD_1_0_2_1;
+const UI_FRONTEND_ACTIVE: usize = profile::UI_FRONTEND_ACTIVE;
+const USER_PAUSE: usize = profile::USER_PAUSE;
+const MENU_PAUSE: usize = profile::MENU_PAUSE;
+const SYS_PAUSE: usize = profile::SYS_PAUSE;
+const LOCAL_PLAYER: usize = profile::LOCAL_PLAYER;
+const AUTO_CENTER_CALL_SITE: usize = profile::AUTO_CENTER_CALL_SITE;
+const AUTO_CENTER_UPDATE: usize = profile::AUTO_CENTER_UPDATE;
+const CAM_GAMEPLAY_DIRECTOR: usize = profile::CAM_GAMEPLAY_DIRECTOR;
+const CAM_CINEMATIC_DIRECTOR: usize = profile::CAM_CINEMATIC_DIRECTOR;
+const CAM_CINEMATIC_ALT_DIRECTOR: usize = profile::CAM_CINEMATIC_ALT_DIRECTOR;
+const CAM_DOMINANT_DIRECTOR: usize = profile::CAM_DOMINANT_DIRECTOR;
+const CAM_DIR_RENDER_STATE_OFF: u64 = profile::CAM_DIR_RENDER_STATE_OFF;
+const CAM_DIR_PAUSED_OFF: u64 = profile::CAM_DIR_PAUSED_OFF;
+const AUTO_CENTER_IDLE_DELAY_US: u64 = profile::AUTO_CENTER_IDLE_DELAY_US;
+const ENTITY_TYPE_VEHICLE: u8 = profile::ENTITY_TYPE_VEHICLE;
+const ENTITY_TYPE_PED: u8 = profile::ENTITY_TYPE_PED;
+const INVALID_HANDLE_IDX: u32 = profile::INVALID_HANDLE_IDX;
+const MODEL_TYPE_MASK: u8 = profile::MODEL_TYPE_MASK;
+const MODEL_TYPE_VEHICLE: u8 = profile::MODEL_TYPE_VEHICLE;
+const VEH_MODEL_TYPE_OFF: u64 = profile::VEH_MODEL_TYPE_OFF;
+const VEH_TYPE_AIRCRAFT_MASK: u32 = profile::VEH_TYPE_AIRCRAFT_MASK;
+const PED_COMP_STRIDE: usize = profile::PED_COMP_STRIDE;
+const PED_COMP_MAP: usize = profile::PED_COMP_MAP;
+const PED_COMP_POOLS: usize = profile::PED_COMP_POOLS;
+const PED_COMP_VEH_ALT: usize = profile::PED_COMP_VEH_ALT;
+const PED_COMP_VEHICLE: usize = profile::PED_COMP_VEHICLE;
+const PED_COMP_WEAPON: usize = profile::PED_COMP_WEAPON;
+const PED_WEAPON_HASH_OFF: u64 = profile::PED_WEAPON_HASH_OFF;
+const WEAPON_UNARMED_HASH: u32 = profile::WEAPON_UNARMED_HASH;
+const PED_IN_VEHICLE_BIT: u32 = profile::PED_IN_VEHICLE_BIT;
+const PED_POOL: usize = profile::PED_POOL;
+const ENTITY_POOL_PED: usize = profile::ENTITY_POOL_PED;
+const GLOBAL_COMP_REGISTRY: usize = profile::GLOBAL_COMP_REGISTRY;
+const GLOBAL_COMP_REG_STRIDE: usize = profile::GLOBAL_COMP_REG_STRIDE;
+const VEH_SEAT_COMP_SLOT_OFF: usize = profile::VEH_SEAT_COMP_SLOT_OFF;/// The image, once it is known to be supported build and a feature is on (0: off).
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static AC_AFTER: AtomicUsize = AtomicUsize::new(0);
 static AC_HOOKED: AtomicBool = AtomicBool::new(false);

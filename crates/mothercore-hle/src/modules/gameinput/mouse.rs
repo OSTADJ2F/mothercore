@@ -89,8 +89,6 @@ static CAPTURE_HWND: AtomicUsize = AtomicUsize::new(0);
 static CAPTURE_STATE_LOCK: Mutex<()> = Mutex::new(());
 static STORE_INIT: AtomicBool = AtomicBool::new(false);
 static MNK_LIVE_ENABLED: AtomicBool = AtomicBool::new(true);
-static REBIND_CAPTURING: AtomicBool = AtomicBool::new(false);
-static REBIND_MOUSE_VK: AtomicU8 = AtomicU8::new(0);
 static CONFIG_REV: AtomicU64 = AtomicU64::new(0);
 static SENS_BITS: AtomicU32 = AtomicU32::new(0);
 static INVERT_Y: AtomicBool = AtomicBool::new(false);
@@ -757,15 +755,6 @@ fn vk_name(vk: u8) -> String {
     }
 }
 
-fn normalize_rebind_vk(vk: u8) -> u8 {
-    match vk {
-        0xA0 | 0xA1 => 0x10, // LShift / RShift -> Shift
-        0xA2 | 0xA3 => 0x11, // LCtrl / RCtrl -> Ctrl
-        0xA4 | 0xA5 => 0x12, // LAlt / RAlt -> Alt
-        other => other,
-    }
-}
-
 pub(crate) fn parse_ini_text(text: &str) -> HashMap<String, String> {
     let mut custom = HashMap::new();
     for line in text.trim_start_matches('\u{FEFF}').lines() {
@@ -1398,18 +1387,6 @@ pub(crate) fn controls_path() -> PathBuf {
     store().lock().unwrap_or_else(|e| e.into_inner()).path.clone()
 }
 
-pub(crate) fn set_capturing_rebind(capturing: bool) {
-    REBIND_CAPTURING.store(capturing, Ordering::Relaxed);
-    REBIND_MOUSE_VK.store(0, Ordering::Relaxed);
-}
-
-pub(crate) fn take_rebind_mouse_vk() -> Option<u8> {
-    match REBIND_MOUSE_VK.swap(0, Ordering::Relaxed) {
-        0 => None,
-        vk => Some(vk),
-    }
-}
-
 pub(crate) fn live_enabled() -> bool {
     mnk_enabled()
 }
@@ -1504,39 +1481,6 @@ pub(crate) fn format_binding(control_key: &str) -> String {
         None if meta.default_text == "none" => "(unbound)".to_owned(),
         None => meta.default_text.to_owned(),
     }
-}
-
-pub(crate) fn rebind_control(control_key: &str, raw_vk: u8) -> Result<(String, PathBuf), String> {
-    let meta = CONTROLS
-        .iter()
-        .find(|m| m.key == control_key)
-        .ok_or_else(|| format!("unknown control: {control_key}"))?;
-    let vk = normalize_rebind_vk(raw_vk);
-    let name = vk_name(vk);
-    let path = mutate_and_save(|s| {
-        for &alias in meta.aliases {
-            s.entries.remove(alias);
-        }
-        s.entries.insert(meta.key.to_owned(), name.clone());
-        s.raw_text = upsert_ini_key(&s.raw_text, meta.key, meta.aliases, &name);
-        mark_custom(s);
-    })?;
-    Ok((name, path))
-}
-
-pub(crate) fn clear_control(control_key: &str) -> Result<PathBuf, String> {
-    let meta = CONTROLS
-        .iter()
-        .find(|m| m.key == control_key)
-        .ok_or_else(|| format!("unknown control: {control_key}"))?;
-    mutate_and_save(|s| {
-        for &alias in meta.aliases {
-            s.entries.remove(alias);
-        }
-        s.entries.insert(meta.key.to_owned(), "none".to_owned());
-        s.raw_text = upsert_ini_key(&s.raw_text, meta.key, meta.aliases, "none");
-        mark_custom(s);
-    })
 }
 
 /// Bindings that `controls.ini` supports without a row in F10.
@@ -3018,7 +2962,7 @@ pub fn handle_window_message(
             false
         }
         wm::WM_LBUTTONDOWN => {
-            if menu_open || REBIND_CAPTURING.load(Ordering::Relaxed) {
+            if menu_open {
                 return false;
             }
             if !owns_capture(target) {
@@ -3050,10 +2994,6 @@ pub fn handle_window_message(
             false
         }
         wm::WM_MBUTTONDOWN => {
-            if REBIND_CAPTURING.load(Ordering::Relaxed) {
-                REBIND_MOUSE_VK.store(0x04, Ordering::Relaxed);
-                return true;
-            }
             if owns_capture(target) {
                 MOUSE_BUTTONS.fetch_or(MB_MIDDLE, Ordering::Relaxed);
             }
@@ -3067,15 +3007,6 @@ pub fn handle_window_message(
         }
         wm::WM_XBUTTONDOWN => {
             let hi = (wparam >> 16) as u16;
-            if REBIND_CAPTURING.load(Ordering::Relaxed) {
-                if hi == 1 {
-                    REBIND_MOUSE_VK.store(0x05, Ordering::Relaxed);
-                    return true;
-                } else if hi == 2 {
-                    REBIND_MOUSE_VK.store(0x06, Ordering::Relaxed);
-                    return true;
-                }
-            }
             if owns_capture(target) {
                 if hi == 1 {
                     MOUSE_BUTTONS.fetch_or(MB_X1, Ordering::Relaxed);
@@ -3127,10 +3058,7 @@ pub fn handle_window_message(
                     set_capture(hwnd, false);
                     MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);
                 }
-            } else if !is_repeat
-                && !menu_open
-                && !REBIND_CAPTURING.load(Ordering::Relaxed)
-            {
+            } else if !is_repeat && !menu_open {
                 if wparam == 0x74 /* VK_F5 */ {
                     let next = !FORCE_ON_FOOT_MODE.fetch_xor(true, Ordering::SeqCst);
                     tracing::info!(active = next, "mouse: force on-foot mode toggled (F5)");
@@ -5225,7 +5153,6 @@ mod tests {
         capture_hwnd: usize,
         thread_hidden_by_hwnd: usize,
         mnk_live_enabled: bool,
-        rebind_capturing: bool,
         map_released: bool,
         menu_open: bool,
         menu_capture: u8,
@@ -5253,7 +5180,6 @@ mod tests {
                 capture_hwnd: CAPTURE_HWND.load(Ordering::Relaxed),
                 thread_hidden_by_hwnd: thread_hidden_by_hwnd(),
                 mnk_live_enabled: MNK_LIVE_ENABLED.load(Ordering::Relaxed),
-                rebind_capturing: REBIND_CAPTURING.load(Ordering::Relaxed),
                 map_released: MAP_RELEASED.load(Ordering::Relaxed),
                 menu_open: crate::settings::is_open(),
                 menu_capture: MENU_CAPTURE.load(Ordering::Relaxed),
@@ -5264,7 +5190,6 @@ mod tests {
                 wheel_accum: WHEEL_ACCUM.load(Ordering::Relaxed),
             };
             MNK_LIVE_ENABLED.store(true, Ordering::Relaxed);
-            REBIND_CAPTURING.store(false, Ordering::Relaxed);
             MAP_RELEASED.store(false, Ordering::Relaxed);
             crate::settings::set_menu_open_for_test(false);
             MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
@@ -5292,7 +5217,6 @@ mod tests {
             CAPTURE_HWND.store(self.capture_hwnd, Ordering::Relaxed);
             set_thread_hidden_by_hwnd_for_test(self.thread_hidden_by_hwnd);
             MNK_LIVE_ENABLED.store(self.mnk_live_enabled, Ordering::Relaxed);
-            REBIND_CAPTURING.store(self.rebind_capturing, Ordering::Relaxed);
             MAP_RELEASED.store(self.map_released, Ordering::Relaxed);
             crate::settings::set_menu_open_for_test(self.menu_open);
             MENU_CAPTURE.store(self.menu_capture, Ordering::Relaxed);

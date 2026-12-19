@@ -28,6 +28,8 @@ macro_rules! assert_layout {
     }};
 }
 
+pub mod adapters;
+pub mod title_profiles;
 pub mod firstperson;
 pub mod fov;
 mod host;

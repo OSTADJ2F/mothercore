@@ -39,6 +39,7 @@ mod thunks;
 mod tls;
 #[cfg(feature = "diagnostics")]
 mod tls_watch;
+pub mod title_profiles;
 pub mod vehicle_notch;
 mod windows;
 pub mod zeroloops;
