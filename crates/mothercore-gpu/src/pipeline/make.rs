@@ -59,6 +59,9 @@ pub(crate) struct Pending {
     /// priority a thread that waits for it raises ([`boost_maker`]).
     maker: AtomicU32,
     made: OnceLock<Option<HostPipeline>>,
+    /// One maker of this pending at a time: a second caller waits here and finds `made` set
+    /// (or the first panic's empty result) instead of entering `Create*PipelineState` again.
+    make_lock: Mutex<()>,
     /// What identifies it across runs (shader containers and state).
     key: String,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
@@ -114,6 +117,7 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             maker: AtomicU32::new(0),
             made: OnceLock::new(),
+            make_lock: Mutex::new(()),
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -136,6 +140,7 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             maker: AtomicU32::new(0),
             made: OnceLock::new(),
+            make_lock: Mutex::new(()),
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -161,6 +166,14 @@ impl Pending {
     /// ([`start`]): an ask before the choice is seen by it, and one after
     /// finds the pipeline not queued.
     fn make(&self) {
+        let _guard = self.make_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.made.get().is_some() {
+            return;
+        }
+        self.make_inner();
+    }
+
+    fn make_inner(&self) {
         if self.made.get().is_some() {
             return;
         }
@@ -711,9 +724,19 @@ fn parse_hold_drawn(value: Option<&str>) -> bool {
 /// rest makers run at idle thread priority once the hold lifts, so they do not
 /// contend with gameplay recording threads, and every drawn pipeline is still
 /// compiled synchronously with zero dropped draws.
+/// Under Wine / vkd3d-proton the driver compiler serializes calls anyway; keep the background
+/// set small and let foreground title work go first.
+const WINE_WORKERS: usize = 2;
+const WINE_BACKGROUND_WORKERS: usize = 1;
+
+fn background_workers_for(count: usize, wine: bool) -> usize {
+    if wine { count.min(WINE_BACKGROUND_WORKERS) } else { count }
+}
+
 fn background_workers() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();
-    *COUNT.get_or_init(|| parse_background_workers(std::env::var("MOTHERCORE_PIPELINE_BACKGROUND_THREADS").ok().as_deref()))
+    let count = *COUNT.get_or_init(|| parse_background_workers(std::env::var("MOTHERCORE_PIPELINE_BACKGROUND_THREADS").ok().as_deref()));
+    background_workers_for(count, crate::host::on_wine())
 }
 
 fn parse_background_workers(value: Option<&str>) -> usize {
@@ -1331,9 +1354,52 @@ fn claim(p: &Pending) -> bool {
 ///
 /// Its creation is counted towards the in-play split
 /// ([`super::blobs::in_play`]).
+/// Title threads making pipelines in `Create*PipelineState`, and a gate that keeps their
+/// host calls serial under Wine where vkd3d-proton serializes the driver compiler anyway.
+static FOREGROUND_MAKING: AtomicUsize = AtomicUsize::new(0);
+static FOREGROUND_GATE: Mutex<()> = Mutex::new(());
+
+struct ForegroundMaking;
+
+impl ForegroundMaking {
+    fn enter() -> Self {
+        FOREGROUND_MAKING.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for ForegroundMaking {
+    fn drop(&mut self) {
+        FOREGROUND_MAKING.fetch_sub(1, Ordering::SeqCst);
+        if crate::host::on_wine() {
+            let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            AVAILABLE.notify_all();
+        }
+    }
+}
+
+/// Background workers pause while a foreground title thread is in a host pipeline create under
+/// Wine/vkd3d-proton: it is already on the title's critical path, and concurrent creates only
+/// queue behind the same driver compiler lock.
+fn wait_workers_paused() {
+    if !crate::host::on_wine() {
+        return;
+    }
+    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    while FOREGROUND_MAKING.load(Ordering::SeqCst) > 0 {
+        queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
 fn make_here(p: &Pending) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
-    super::blobs::in_play(|| make_guarded(p));
+    if crate::host::on_wine() {
+        let _foreground = ForegroundMaking::enter();
+        let _gate = FOREGROUND_GATE.lock().unwrap_or_else(|e| e.into_inner());
+        super::blobs::in_play(|| make_guarded(p));
+    } else {
+        super::blobs::in_play(|| make_guarded(p));
+    }
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
     finished(p);
@@ -2452,6 +2518,10 @@ fn start(p: &Arc<Pending>, priority: u8) {
 fn next(index: usize, workers: usize, slot: usize) -> Option<(Arc<Pending>, bool)> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
+        if crate::host::on_wine() && FOREGROUND_MAKING.load(Ordering::SeqCst) > 0 {
+            queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
+            continue;
+        }
         let role = role(index, workers, background_workers(), DRAWN_RELEASED.load(Ordering::Relaxed));
         if role == Role::Leave {
             return None;
@@ -2512,6 +2582,10 @@ fn worker_count() -> (usize, usize) {
             logical,
             "host pipeline workers: AMD default capped at 8 (amdxc64 compiler crashes, mothercore #208; MOTHERCORE_PRELOAD_THREADS wins)"
         );
+    }
+    if crate::host::on_wine() {
+        workers = workers.min(WINE_WORKERS);
+        while_held = while_held.min(WINE_WORKERS);
     }
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
     (workers, while_held)
@@ -2925,6 +2999,10 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
             raised = set_own_priority(lock, mark, raised, want, |level| {
                 set_own_thread_level(level);
             });
+            if crate::host::on_wine() {
+                wait_workers_paused();
+            }
+            let wine_gate = crate::host::on_wine().then(|| FOREGROUND_GATE.lock().unwrap_or_else(|e| e.into_inner()));
             let began = Instant::now();
             BUSY.fetch_add(1, Ordering::Relaxed);
             {
@@ -2935,6 +3013,7 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
                 let _compile = Compile::begin(slot, &p);
                 make_guarded(&p);
             }
+            drop(wine_gate);
             BUSY.fetch_sub(1, Ordering::Relaxed);
             // Raised by a waiter: only the worker sets itself back, at its
             // next pipeline ([`after_made`]).

@@ -1,7 +1,7 @@
 //! GAME OPTIONS: the options of the menu over the game (F10) on a page of the launcher. Their
 //! list comes from `mothercore.exe settings-catalog` (tabs, sections, names and values in the
 //! launcher's language), their values from the files F10 keeps (`settings.ini` and
-//! `menu_style.ini` in the title's data folder, `controls.ini`), and a change is written to its
+//! `settings.ini` in the title's data folder, `controls.ini`), and a change is written to its
 //! file at once, as F10 writes it: both show and change the same thing.
 //!
 //! What the launcher's own pages choose (the upscaler, the frame rate, the mouse...) is written
@@ -18,7 +18,7 @@ use crate::settings::Settings;
 pub enum Store {
     /// `settings.ini`, under its section.
     Settings,
-    /// `menu_style.ini`.
+    /// `settings.ini`.
     Menu,
     /// `controls.ini`.
     Controls,
@@ -214,7 +214,7 @@ pub fn managed(s: &Settings) -> Vec<&'static str> {
         "texture_upgrades_a_frame",
         "first_person",
         "vsync",
-        // menu_style.ini / shared settings.ini, at each Play.
+        // shared settings.ini [layer], at each Play.
         "display_mode",
         "output",
         "prompts",
@@ -251,13 +251,12 @@ pub struct Files {
 impl Files {
     pub fn of(layer: &Layer, game_dir: &str) -> Option<Files> {
         let data = layer.home.join("data").join(crate::paths::title_id(game_dir)?);
-        Some(Files { settings: data.join("settings.ini"), menu: data.join("menu_style.ini"), controls: controls_path(layer) })
+        Some(Files { settings: data.join("settings.ini"), menu: data.join("settings.ini"), controls: controls_path(layer) })
     }
 
     fn path(&self, store: Store) -> &Path {
         match store {
-            Store::Settings => &self.settings,
-            Store::Menu => &self.menu,
+            Store::Settings | Store::Menu => &self.settings,
             Store::Controls => &self.controls,
         }
     }
@@ -364,7 +363,8 @@ impl Values {
         let mut values = Vec::new();
         for opt in cat.tabs.iter().flat_map(|t| &t.sections).flat_map(|s| &s.opts) {
             let text = &texts.iter().find(|(st, _)| *st == opt.store).expect("every store").1;
-            let kept = value_in(text, &opt.key)
+            let key = if opt.key == "style" { "menu_style" } else { opt.key.as_str() };
+            let kept = value_in(text, key)
                 .and_then(|v| opt.values.iter().find(|(k, _)| k.eq_ignore_ascii_case(&v)).map(|(k, _)| k.clone()))
                 .unwrap_or_else(|| opt.default.clone());
             values.push((opt.store, opt.key.clone(), kept));
@@ -394,7 +394,8 @@ pub fn write(files: &Files, values: &mut Values, opt: &Opt, value: &str) -> std:
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, with_value(&text, &opt.key, value))?;
+    let key = if opt.key == "style" { "menu_style" } else { opt.key.as_str() };
+    std::fs::write(path, with_value(&text, key, value))?;
     values.set(opt, value);
     Ok(())
 }
@@ -538,7 +539,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mothercore-options-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let files = Files { settings: dir.join("settings.ini"), menu: dir.join("menu_style.ini"), controls: dir.join("controls.ini") };
+        let files = Files { settings: dir.join("settings.ini"), menu: dir.join("settings.ini"), controls: dir.join("controls.ini") };
         std::fs::write(&files.settings, "[picture]\r\ngamma = 1.2\r\n[untested]\r\nwater_quality = bogus\r\n").unwrap();
         let cat = parse(SAMPLE).unwrap();
         let mut values = Values::read(&cat, &files);
@@ -563,7 +564,7 @@ mod tests {
         // (it used to fail with os error 3, "Not saved" on the page).
         let dir = std::env::temp_dir().join(format!("mothercore-options-folders-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let files = Files { settings: dir.join("data").join("ABCDEF01").join("settings.ini"), menu: dir.join("menu_style.ini"), controls: dir.join("controls.ini") };
+        let files = Files { settings: dir.join("data").join("ABCDEF01").join("settings.ini"), menu: dir.join("settings.ini"), controls: dir.join("controls.ini") };
         let cat = parse(SAMPLE).unwrap();
         let mut values = Values::read(&cat, &files);
         let gamma = &cat.tabs[0].sections[0].opts[0];

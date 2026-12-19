@@ -1,4 +1,4 @@
-//! PLAY: the choices as the game's own files take them (`settings.ini`, `menu_style.ini` in the
+//! PLAY: the choices as the game's own files take them (`settings.ini`, `settings.ini` in the
 //! title's data folder), the environment `mothercore.exe` is started with, and the start.
 
 use std::path::{Path, PathBuf};
@@ -120,10 +120,10 @@ fn exposure(value: &str) -> String {
     format!("{}{shown}", if near < 0.0 { '-' } else { '+' })
 }
 
-/// What `settings.ini` (`file`) and `menu_style.ini` (`menu`) of the title's data take.
+/// What `settings.ini` (`file`) and `settings.ini` (`menu`) of the title's data take.
 pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     let mut file: Values = Vec::new();
-    let mut menu: Values = Vec::new();
+    let menu: Values = Vec::new();
     file.push(("language", if s.get("language") == "auto" { "default".into() } else { s.get("language").into() }));
     // A size the game's list has goes to its file; another (the monitor's own) goes by variable
     // only ([`resolution_variable`]), the file left at the game's own.
@@ -185,20 +185,18 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
     };
     file.push(("menu_style", menu_style.into()));
     if s.get("window_mode") != "fullscreen" {
-        menu.push(("display_mode", s.get("window_mode").into()));
+        file.push(("display_mode", s.get("window_mode").into()));
     }
-    menu.push(("output", if s.on("hdr") { "1" } else { "0" }.into()));
-    menu.push(("prompts", s.get("prompts").into()));
-    menu.push(("controls", s.get("input").into()));
-    menu.push(("ds_triggers", if s.on("ds_triggers") { "1" } else { "0" }.into()));
-    menu.push(("perf_overlay", if s.on("perf_panel") { "1" } else { "0" }.into()));
+    file.push(("output", if s.on("hdr") { "1" } else { "0" }.into()));
+    file.push(("prompts", s.get("prompts").into()));
+    file.push(("controls", s.get("input").into()));
+    file.push(("ds_triggers", if s.on("ds_triggers") { "1" } else { "0" }.into()));
     // Streamline only where it can run: its files here and DLSS's frame generation asked for.
-    menu.push(("fg_backend", if streamline_usable(s, layer) && s.get("fg_backend") == "streamline" { "streamline" } else { "ngx" }.into()));
-    menu.push(("style", menu_style.into()));
+    file.push(("fg_backend", if streamline_usable(s, layer) && s.get("fg_backend") == "streamline" { "streamline" } else { "ngx" }.into()));
     (file, menu)
 }
 
-/// What a Play writes to `settings.ini` and to `menu_style.ini`: [`menu_choices`], and with the
+/// What a Play writes to `settings.ini` and to `settings.ini`: [`menu_choices`], and with the
 /// Ultra quality switch on its levels. Ultra only while the switch is on: turned off, [`ultra_off`]
 /// put the options back once, so that a level chosen on the Game options page (or in F10) stays.
 pub fn file_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
@@ -241,7 +239,7 @@ fn ultra_values(on: bool, current: &str) -> Values {
 }
 
 /// The launcher's record, in the title's data folder, of the values it last wrote to
-/// `settings.ini` and `menu_style.ini` at a Play ([`to_write`]).
+/// `settings.ini` and `settings.ini` at a Play ([`to_write`]).
 const WRITTEN: &str = "launcher_written.ini";
 
 /// Of `values` (for the file `name`, `settings` or `menu`), those to write at a Play: each that
@@ -272,7 +270,7 @@ pub fn controls_choices(s: &Settings) -> Values {
 
 /// [`WRITTEN`]'s text for the values of a Play.
 fn written_text(file: &Values, menu: &Values, controls: &Values) -> String {
-    let mut out = String::from("; What the Mothercore launcher last wrote to settings.ini, menu_style.ini and controls.ini (it writes a\r\n; value again only when its pages change it, so that a change made in F10 stays).\r\n");
+    let mut out = String::from("; What the Mothercore launcher last wrote to settings.ini and controls.ini (it writes a\r\n; value again only when its pages change it, so that a change made in F10 stays).\r\n");
     for (name, values) in [("settings", file), ("menu", menu), ("controls", controls)] {
         for (k, v) in values {
             out.push_str(&format!("{name}.{k} = {v}\r\n"));
@@ -290,7 +288,7 @@ fn changed_in_f10(name: &str, key: &str, before: &str, now: &str) -> Option<Stri
 }
 
 /// The launcher's choices F10 changed since the last Play, as the launcher keeps them: from
-/// [`WRITTEN`]'s text (`before`), `settings.ini`'s and `menu_style.ini`'s (`settings`, `menu`);
+/// [`WRITTEN`]'s text (`before`), `settings.ini`'s and `settings.ini`'s (`settings`, `menu`);
 /// `dlss`, whether a DLSS choice can be kept. Nothing before a Play of a launcher that keeps the
 /// record (who changed what is not known then).
 pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dlss: bool) -> Vec<(&'static str, String)> {
@@ -422,10 +420,11 @@ pub fn f10_changes_of(layer: &Layer, game_dir: &str, dlss: bool) -> Vec<(&'stati
     // text too, not a file with nothing in it that F10 changed nothing in.
     let read = |name: &str| crate::options::read_text(&data.join(name));
     let controls = crate::options::read_text(&crate::options::controls_path(layer));
-    f10_changes(&read(WRITTEN), &read("settings.ini"), &read("menu_style.ini"), &controls, dlss)
+    let settings = read("settings.ini");
+    f10_changes(&read(WRITTEN), &settings, &settings, &controls, dlss)
 }
 
-/// Whether any file F10 writes (`settings.ini`, `menu_style.ini`, `controls.ini`) was touched
+/// Whether any file F10 writes (`settings.ini`, `settings.ini`, `controls.ini`) was touched
 /// after the launcher last saved `launcher_ini`: an F10 change ([`f10_changes`]) is taken only
 /// then, so a choice made in the launcher more recently is not overwritten by the older in-game
 /// state (that choice reaches `settings.ini` at the next Play instead, as [`to_write`] writes
@@ -436,7 +435,7 @@ pub fn f10_newer_than(layer: &Layer, game_dir: &str, launcher_ini: &std::path::P
     let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let Some(saved) = modified(launcher_ini) else { return true };
     let data = layer.home.join("data").join(id);
-    [data.join("settings.ini"), data.join("menu_style.ini"), crate::options::controls_path(layer)]
+    [data.join("settings.ini"), crate::options::controls_path(layer)]
         .iter()
         .filter_map(|p| modified(p))
         .any(|t| t > saved)
@@ -918,7 +917,7 @@ fn stream_budget(value: &str) -> Option<u32> {
     value.trim().parse::<u32>().ok().filter(|mb| (2000..=16000).contains(mb))
 }
 
-/// Writes the launcher's current choices to the title's shared `settings.ini`, `menu_style.ini`
+/// Writes the launcher's current choices to the title's shared `settings.ini`, `settings.ini`
 /// and `controls.ini` at once (same path and schema the in-game runtime/F10 read), preserving
 /// F10 changes through [`WRITTEN`]. Called when the launcher saves a setting and again before Play.
 pub fn sync_files(s: &Settings, layer: &Layer) -> std::io::Result<()> {
@@ -929,7 +928,6 @@ pub fn sync_files(s: &Settings, layer: &Layer) -> std::io::Result<()> {
     let data = layer.home.join("data").join(&id);
     std::fs::create_dir_all(&data)?;
     let ini = data.join("settings.ini");
-    let menu_ini = data.join("menu_style.ini");
     let kept = data.join(WRITTEN);
     let read = |p: &Path| crate::options::read_text(p);
     let before = read(&kept);
@@ -939,7 +937,6 @@ pub fn sync_files(s: &Settings, layer: &Layer) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     set_ini_values(&ini, &to_write("settings", &file, &before, &read(&ini)))?;
-    set_ini_values(&menu_ini, &to_write("menu", &menu, &before, &read(&menu_ini)))?;
     crate::options::set_values(&controls_ini, &to_write("controls", &controls, &before, &crate::options::read_text(&controls_ini)))?;
     std::fs::write(&kept, written_text(&file, &menu, &controls))?;
     Ok(())
@@ -1058,7 +1055,6 @@ fn launch(s: &Settings, layer: &Layer, args: Vec<String>, piped_stdout: bool) ->
         let ini = data.join("settings.ini");
         // Only what the launcher's pages changed since the last Play (or what the file lacks):
         // a change made in F10 since then stays.
-        let menu_ini = data.join("menu_style.ini");
         let kept = data.join(WRITTEN);
         // Read as the game reads them (UTF-16 too): a file that only looks empty here would have
         // every value written again over what F10 changed.
@@ -1071,7 +1067,6 @@ fn launch(s: &Settings, layer: &Layer, args: Vec<String>, piped_stdout: bool) ->
         // game takes it as it is, and the record is left as it was, so the next Play tries again.
         let wrote = [
             ("settings.ini", set_ini_values(&ini, &to_write("settings", &file, &before, &read(&ini)))),
-            ("menu_style.ini", set_ini_values(&menu_ini, &to_write("menu", &menu, &before, &read(&menu_ini)))),
             (
                 "controls.ini",
                 crate::options::set_values(&controls_ini, &to_write("controls", &controls, &before, &crate::options::read_text(&controls_ini))),
@@ -1464,10 +1459,10 @@ mod tests {
         assert_eq!(get("frame_generator"), Some("mvfg"));
         assert_eq!(get("frame_generation"), Some("3x"));
         let d2 = scratch("nofsr");
-        let (file, menu) = menu_choices(&s, Some(&layer_in(&d2, false, false)));
+        let (file, _) = menu_choices(&s, Some(&layer_in(&d2, false, false)));
         assert!(file.contains(&("upscaler", "off".into())));
         assert!(file.contains(&("frame_generation", "off".into())));
-        assert!(menu.contains(&("display_mode", "borderless".into())));
+        assert!(file.contains(&("display_mode", "borderless".into())));
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&d2);
     }
@@ -1535,7 +1530,8 @@ mod tests {
         set_ini_values(&p, &vec![("vsync", "0".into())]).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "vsync = 0\r\npipeline_cache_dir = D:\\cache\r\n");
         // Where it is there and cannot be read (a folder in its place), nothing is written.
-        let q = d.join("menu_style.ini");
+        let q = d.join("settings.ini");
+        std::fs::remove_file(&p).unwrap();
         std::fs::create_dir(&q).unwrap();
         assert!(set_ini_values(&q, &vec![("prompts", "auto".into())]).is_err());
         assert!(q.is_dir());

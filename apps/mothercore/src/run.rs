@@ -113,7 +113,7 @@ pub fn run(
     mothercore_hle::runtime::set_title(mothercore_hle::runtime::Title { storage, ..title });
     // The command line's profile (bench/CLI override), else the shared `settings.ini`
     // `[layer] profile` key (also edited by F10 and the launcher), else the legacy
-    // `menu_style.ini` console, else Series X.
+    // `settings.ini` console, else Series X.
     mothercore_hle::settings::console_from_command_line(console.is_some());
     let profile = match console {
         Some(Console::SeriesX) => mothercore_gpu::profile::Profile::SeriesX,

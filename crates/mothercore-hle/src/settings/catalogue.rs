@@ -18,7 +18,7 @@
 //! ```
 //!
 //! `<file>` is `settings` (`settings.ini`, under `[<section of the file>]`),
-//! `menu` (`menu_style.ini`) or `controls` (`controls.ini`); `<section of the
+//! `menu` (`settings.ini`) or `controls` (`controls.ini`); `<section of the
 //! file>` is `-` for the last two. `<when>` is `now`, `reset` (at once, by the
 //! title's frame reset) or `start`. `<default>` is the value as kept that a
 //! key missing from its file means. The menu's own actions (its style, the

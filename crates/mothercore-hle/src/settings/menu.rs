@@ -176,44 +176,26 @@ pub(super) struct Menu {
     swallow: Option<Swallow>,
     /// A line for the next panel (a confirmation or refused change).
     pub(super) note: Option<String>,
-    /// The menu's own file (style, console, see-through and the start
-    /// options), as key and value; `None` until read.
-    values: Option<std::collections::BTreeMap<String, String>>,
+
     /// Where the cursor is in the new look.
     pub(super) look: super::look::Place,
 }
 
-/// The menu's own file as it stands: read once, then as changed.
-fn values(s: &State) -> std::collections::BTreeMap<String, String> {
-    s.menu.values.clone().unwrap_or_else(|| super::menu_values(&s.path))
-}
-
-/// A value of the menu's own file.
+/// A value of the shared `[layer]` settings in `settings.ini`.
 pub(super) fn value(s: &State, key: &str) -> Option<String> {
-    match &s.menu.values {
-        Some(v) => v.get(key).cloned(),
-        None => super::menu_values(&s.path).remove(key),
-    }
+    let key = if key == "style" { "menu_style" } else { key };
+    super::file_value(s, key)
 }
 
-/// A value of the menu's own file set (`None`: taken out) and the file written.
+/// A shared `[layer]` value set (`None`: taken out) and `settings.ini` written.
 pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
-    let mut v = values(s);
-    match to {
-        Some(to) => v.insert(key.to_owned(), to.to_owned()),
-        None => v.remove(key),
-    };
-    let text: String = v.iter().map(|(k, x)| format!("{k} = {x}\n")).collect();
-    s.menu.values = Some(v);
-    if let Err(e) = save(&super::menu_path(&s.path), &text) {
-        println!("settings       menu: menu file not written ({e})");
-    }
+    let key = if key == "style" { "menu_style" } else { key };
+    super::set_file_value(s, key, to);
 }
 
 /// The menu renderer: `classic` (full-screen legacy look), `new` (centered card, GDI)
 /// or `modern` (same card painted by the pure-Rust renderer); all three share one row set. The shared `settings.ini`
-/// `[layer] menu_style` key wins, then `settings.ini` `style`, then legacy
-/// `menu_style.ini` `style`; default `new`.
+/// `[layer] menu_style` key chooses it; default `new`.
 pub(super) fn style(s: &State) -> &'static str {
     let pick = |v: String| match v.trim().to_ascii_lowercase().as_str() {
         "classic" => Some("classic"),
@@ -224,7 +206,6 @@ pub(super) fn style(s: &State) -> &'static str {
     super::file_value(s, "menu_style")
         .and_then(pick)
         .or_else(|| super::file_value(s, "style").and_then(pick))
-        .or_else(|| value(s, "style").and_then(pick))
         .unwrap_or("new")
 }
 
@@ -238,7 +219,7 @@ pub(super) fn modern(s: &State) -> bool {
     style(s) == "modern"
 }
 
-/// Sets the menu renderer in both shared `settings.ini` and `menu_style.ini`.
+/// Sets the menu renderer in the shared `settings.ini` (`[layer] menu_style`).
 pub(super) fn set_style(s: &mut State, style: &'static str) {
     let style = match style {
         "classic" => "classic",
@@ -246,7 +227,6 @@ pub(super) fn set_style(s: &mut State, style: &'static str) {
         _ => "new",
     };
     super::set_file_value(s, "menu_style", Some(style));
-    set_value(s, "style", Some(style));
 }
 
 /// The console chosen for the next start (true: Series S).
@@ -612,65 +592,7 @@ fn keep_cursor_in_view(s: &mut State) {
 }
 
 fn act_on(s: &mut State, act: u32) {
-    if !classic(s) {
-        super::look::act_on(s, act);
-        return;
-    }
-    let page = s.menu.page;
-    if page == TAB_CONTROLS {
-        act_on_controls(s, act);
-        return;
-    }
-    let list = on_page(s, page);
-    let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
-    let Some(&o) = list.get(at) else { return };
-    s.menu.note = None;
-    if o == STYLE_ROW && act & CONFIRM != 0 {
-        switch_style(s);
-        return;
-    }
-    if o == EXPORT_ROW && act & CONFIRM != 0 {
-        s.menu.note = Some(share::export(s));
-        return;
-    }
-    if o == IMPORT_ROW && act & CONFIRM != 0 {
-        s.menu.note = Some(share::start_import(s));
-        return;
-    }
-    if let Some(e) = s.menu.edit.filter(|_| !special(o)) {
-        let n = s.opts[o].def.choices.len() + 1;
-        if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some((e + n - 1) % n);
-        } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some((e + 1) % n);
-        } else if act & CONFIRM != 0 {
-            s.menu.edit = None;
-            change(s, o, pick(e));
-        } else if act & BACK != 0 {
-            s.menu.edit = None;
-        }
-        return;
-    }
-    if act & UP != 0 {
-        s.menu.cursor[page] = (at + list.len() - 1) % list.len();
-    } else if act & DOWN != 0 {
-        s.menu.cursor[page] = (at + 1) % list.len();
-    } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
-    } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = (page + 1) % PAGE_COUNT;
-    } else if act & CONFIRM != 0 && !special(o) {
-        match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
-            Some(var) => {
-                s.menu.note = Some(mothercore_core::i18n::format("menu.note.fixed_by_env", &[&var]));
-            }
-            None => s.menu.edit = Some(index(s.opts[o].wanted)),
-        }
-    } else if act & BACK != 0 {
-        close(s);
-        return;
-    }
-    keep_cursor_in_view(s);
+    super::look::act_on(s, act);
 }
 
 fn control_choice_count(row: ControlRow) -> usize {

@@ -600,7 +600,7 @@ pub(super) fn performance_backup_available(s: &State) -> bool {
 }
 
 /// Apply only the two graphics options with a documented, direct performance
-/// trade-off. Save their previous values in menu_style.ini for later restore.
+/// trade-off. Save their previous values in settings.ini for later restore.
 pub(super) fn apply_performance_preset(s: &mut State) {
     let had_backup = performance_backup_available(s);
     let targets: Vec<(usize, &str, super::Pick)> = PERFORMANCE_SETTINGS
@@ -868,12 +868,12 @@ mod tests {
         let kept = |s: &State| menu::value(s, "display_mode");
         alt_enter_switched(&mut s, true);
         let after_on = kept(&s);
-        let file_on = std::fs::read_to_string(dir.join("menu_style.ini")).unwrap_or_default();
+        let file_on = std::fs::read_to_string(dir.join("settings.ini")).unwrap_or_default();
         alt_enter_switched(&mut s, true);
         let after_again = kept(&s);
         alt_enter_switched(&mut s, false);
         let after_off = kept(&s);
-        let file_off = std::fs::read_to_string(dir.join("menu_style.ini")).unwrap_or_default();
+        let file_off = std::fs::read_to_string(dir.join("settings.ini")).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(after_on.as_deref(), Some("borderless"));
         assert!(file_on.contains("display_mode = borderless"), "{file_on:?}");

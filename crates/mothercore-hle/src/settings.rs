@@ -647,7 +647,8 @@ pub(super) fn set_file_value(s: &mut State, key: &str, value: Option<&str>) {
     }
 }
 
-/// The menu's own file as key and value.
+/// The legacy menu file (`menu_style.ini`) as key and value; read only so
+/// existing files are migrated into `settings.ini`.
 fn menu_values(settings: &Path) -> std::collections::BTreeMap<String, String> {
     let text = read_text(&menu_path(settings)).unwrap_or_default();
     text.lines()
@@ -659,9 +660,84 @@ fn menu_values(settings: &Path) -> std::collections::BTreeMap<String, String> {
         .collect()
 }
 
-/// A value of the menu's own file beside `settings`.
+/// Keys that used to live in `menu_style.ini` (now shared `[layer]` keys in
+/// `settings.ini`), so `load` skips them when it looks for title options.
+fn is_menu_key(key: &str) -> bool {
+    matches!(
+        key,
+        "style"
+            | "console"
+            | "see"
+            | "text"
+            | "controls"
+            | "prompts"
+            | "ds_triggers"
+            | "output"
+            | "ds_trigger_strength"
+            | "ds_lightbar"
+            | "ds_haptics"
+            | "haptics_gain"
+            | "mfg_unlocker"
+            | "fg_backend"
+            | "advisor"
+            | "panel_shown"
+            | "panel_scale"
+            | "panel_corner"
+            | "panel_opacity"
+            | "panel_color"
+            | "panel_small_detail"
+            | "display_mode"
+            | "stretch"
+            | "stream_budget"
+            | "card_budget"
+            | "graphics_preset"
+            | "performance_preset_backup"
+    ) || key.starts_with("performance_preset_backup_")
+}
+
+/// Moves values from a legacy `menu_style.ini` beside `settings` into the
+/// `[layer]` section of `settings.ini`, then removes the old file after the
+/// new one is saved successfully.
+fn migrate_menu_file(settings: &Path, text: String) -> String {
+    let legacy_path = menu_path(settings);
+    let legacy = menu_values(settings);
+    if legacy.is_empty() {
+        let _ = std::fs::remove_file(&legacy_path);
+        return text;
+    }
+    let mut file = file::File::parse(&text);
+    for (k, v) in legacy {
+        let key = if k == "style" { "menu_style" } else { k.as_str() };
+        if !v.is_empty() && (is_menu_key(&k) || SHARED_KEYS.contains(&key)) {
+            file.set_section(key, &v, "layer");
+        }
+    }
+    let migrated = file.text();
+    match save(settings, &migrated) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&legacy_path);
+        }
+        Err(e) => tracing::warn!("settings: legacy menu file not migrated ({e})"),
+    }
+    migrated
+}
+
+/// A value of the shared menu/layer keys in `settings.ini`, falling back to the
+/// legacy `menu_style.ini` only until it is migrated.
 pub fn menu_value(settings: &Path, key: &str) -> Option<String> {
-    menu_values(settings).remove(key)
+    let canonical = if key == "style" { "menu_style" } else { key };
+    if let Ok(text) = read_text(settings) {
+        if let Some(v) = file::File::parse(&text)
+            .entries()
+            .filter(|e| e.key == canonical)
+            .last()
+            .map(|e| e.value.to_owned())
+        {
+            return Some(v);
+        }
+    }
+    let mut legacy = menu_values(settings);
+    legacy.remove(canonical).or_else(|| legacy.remove("style"))
 }
 
 /// The settings file's keys that are the layer's own and no option of the
@@ -872,6 +948,7 @@ pub fn load(path: PathBuf) {
             String::new()
         }
     };
+    let text = migrate_menu_file(&path, text);
     // Read lossily: a menu change saves the file as UTF-8, and such a byte
     // stays U+FFFD from then on, so say where it is while it can be fixed.
     for (i, line) in text.lines().enumerate() {
@@ -903,7 +980,7 @@ pub fn load(path: PathBuf) {
     }
     for e in file.entries() {
         // Read by `mothercore run` before the title starts.
-        if LAYER_KEYS.contains(&e.key) || SHARED_KEYS.contains(&e.key) {
+        if LAYER_KEYS.contains(&e.key) || SHARED_KEYS.contains(&e.key) || is_menu_key(&e.key) {
             continue;
         }
         let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
