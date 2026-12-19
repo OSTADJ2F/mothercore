@@ -163,6 +163,18 @@ mod writers;
 #[cfg(test)]
 mod list_boundary_bench;
 
+/// Set once process teardown starts: pipeline workers and card-clock threads
+/// observe it, and every teardown wait is bounded.
+pub(crate) static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Stops background pipeline workers and card-clock threads and waits a short,
+/// bounded time for submitted GPU work to drain before the process exits.
+pub fn shutdown() {
+    SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+    pipeline::shutdown();
+    host::shutdown();
+}
+
 pub use host::{dred_after_crash, 
     WindowMessageHandler, alt_enter, ask_borderless, borderless_status, dispatch_presenter_message, erase_background, host_adapter, is_title_window,
     on_alt_enter, on_every_report, on_failure, on_frame_thread, on_presenter_message, on_report, on_wine, presentation_hwnd, set_borderless, set_vsync, window_destroyed,

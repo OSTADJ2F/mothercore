@@ -1737,16 +1737,20 @@ fn card_clock_held(clock: &'static CardClock, queue: usize) {
     let Ok(event) = (unsafe { CreateEventW(None, false, false, None) }) else {
         return;
     };
-    let reached = |fence: &ID3D12Fence, value: u64| {
+    let reached = |fence: &ID3D12Fence, value: u64| -> bool {
         // SAFETY: a plain query; the fence and this thread's event.
         unsafe {
             if fence.GetCompletedValue() < value && fence.SetEventOnCompletion(value, event).is_ok() {
-                WaitForSingleObject(event, INFINITE);
+                return wait_clock_event(event);
             }
         }
+        true
     };
     let other = crate::queues::other(queue);
     loop {
+        if crate::SHUTTING_DOWN.load(Ordering::Relaxed) {
+            return;
+        }
         let (before, value) = {
             let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
             let _noted = crate::stall::doing(crate::stall::Doing::Idle, 0);
@@ -1754,10 +1758,18 @@ fn card_clock_held(clock: &'static CardClock, queue: usize) {
                 if let Some(wait) = state.waits[queue].pop_front() {
                     break wait;
                 }
-                state = clock.waits[queue].wait(state).unwrap_or_else(|e| e.into_inner());
+                if crate::SHUTTING_DOWN.load(Ordering::Relaxed) {
+                    return;
+                }
+                state = match clock.waits[queue].wait_timeout(state, std::time::Duration::from_millis(100)) {
+                    Ok((state, _)) => state,
+                    Err(e) => e.into_inner().0,
+                };
             }
         };
-        reached(&clock.fences[queue], before);
+        if !reached(&clock.fences[queue], before) {
+            return;
+        }
         // SAFETY: a plain query.
         if unsafe { clock.host[other].GetCompletedValue() } >= value {
             continue;
@@ -1767,7 +1779,9 @@ fn card_clock_held(clock: &'static CardClock, queue: usize) {
             state.held[queue] = Some(std::time::Instant::now());
             clock_both(&mut state);
         }
-        reached(&clock.host[other], value);
+        if !reached(&clock.host[other], value) {
+            return;
+        }
         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(since) = state.held[queue].take() {
             CARD_CLOCK_US[4 + queue].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -1780,6 +1794,28 @@ fn card_clock_held(clock: &'static CardClock, queue: usize) {
 unsafe impl Send for CardClock {}
 // SAFETY: as above.
 unsafe impl Sync for CardClock {}
+
+static CARD_CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
+static CARD_CLOCK_WATCH: std::sync::Once = std::sync::Once::new();
+static CARD_CLOCK_THREADS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Waits for a card-clock fence event in short slices, returning `false` when
+/// teardown has begun or the wait fails.
+fn wait_clock_event(event: HANDLE) -> bool {
+    use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    loop {
+        if crate::SHUTTING_DOWN.load(Ordering::Relaxed) {
+            return false;
+        }
+        let status = unsafe { WaitForSingleObject(event, 500) };
+        if status == WAIT_OBJECT_0 {
+            return true;
+        }
+        if status != WAIT_TIMEOUT {
+            return false;
+        }
+    }
+}
 
 /// The clock's thread for host queue `queue`: waits for the newest signal
 /// sent to it and notes when the card got there with nothing newer behind
@@ -1794,18 +1830,27 @@ fn card_clock_watch(clock: &'static CardClock, queue: usize) {
     let other = crate::queues::other(queue);
     let mut seen = 0;
     loop {
+        if crate::SHUTTING_DOWN.load(Ordering::Relaxed) {
+            return;
+        }
         let target = {
             let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
             let _noted = crate::stall::doing(crate::stall::Doing::Idle, 0);
             while state.sent[queue] == seen {
-                state = clock.sent[queue].wait(state).unwrap_or_else(|e| e.into_inner());
+                if crate::SHUTTING_DOWN.load(Ordering::Relaxed) {
+                    return;
+                }
+                state = match clock.sent[queue].wait_timeout(state, std::time::Duration::from_millis(100)) {
+                    Ok((state, _)) => state,
+                    Err(e) => e.into_inner().0,
+                };
             }
             state.sent[queue]
         };
         // SAFETY: the clock's fence and this thread's event.
         unsafe {
-            if clock.fences[queue].SetEventOnCompletion(target, event).is_ok() {
-                WaitForSingleObject(event, INFINITE);
+            if clock.fences[queue].SetEventOnCompletion(target, event).is_ok() && !wait_clock_event(event) {
+                return;
             }
         }
         seen = target;
@@ -1818,6 +1863,86 @@ fn card_clock_watch(clock: &'static CardClock, queue: usize) {
                 state.none = Some((now, worked()));
             }
         }
+    }
+}
+
+/// Wakes the card-clock threads and waits a short, bounded time for their exit.
+/// Also waits up to one second for submitted GPU work on the host queues to
+/// reach its fences before D3D12/DXGI objects are released.
+pub(crate) fn shutdown() {
+    crate::SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    if let Some(Some(clock)) = CARD_CLOCK.get() {
+        let _state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
+        for queue in 0..2 {
+            clock.sent[queue].notify_all();
+            clock.waits[queue].notify_all();
+        }
+    }
+    if let Some(host) = host_if_initialized() {
+        drain_queues(host, std::time::Duration::from_secs(1));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        let mut finished = Vec::new();
+        {
+            let mut joins = CARD_CLOCK_THREADS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut keep = Vec::new();
+            for handle in joins.drain(..) {
+                if handle.is_finished() {
+                    finished.push(handle);
+                } else {
+                    keep.push(handle);
+                }
+            }
+            *joins = keep;
+        }
+        for handle in finished {
+            let _ = handle.join();
+        }
+        let remaining = CARD_CLOCK_THREADS.lock().unwrap_or_else(|e| e.into_inner()).len();
+        if remaining == 0 {
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            CARD_CLOCK_THREADS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            tracing::warn!(threads = remaining, "card's clock: teardown timeout, leaving stragglers");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn drain_queues(host: &Host, timeout: std::time::Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        // SAFETY: plain fence queries and a device status query.
+        let graphics_done = unsafe { host.fences[0].GetCompletedValue() };
+        let compute_done = unsafe { host.fences[1].GetCompletedValue() };
+        let copy_done = unsafe { host.copy_fence.GetCompletedValue() };
+        let tiles_done = unsafe { host.tiles_fence.GetCompletedValue() };
+        let graphics_sent = host.signalled[0].load(Ordering::Acquire);
+        let compute_sent = host.signalled[1].load(Ordering::Acquire);
+        let copy_sent = host.copy_sent.load(Ordering::Acquire);
+        let tiles_sent = host.tiles_sent.load(Ordering::Acquire);
+        let drained = graphics_done >= graphics_sent
+            && compute_done >= compute_sent
+            && copy_done >= copy_sent
+            && tiles_done >= tiles_sent;
+        let removed = unsafe { host.device.GetDeviceRemovedReason() }.is_err();
+        if drained || removed {
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            tracing::warn!(
+                graphics = ?(graphics_done, graphics_sent),
+                compute = ?(compute_done, compute_sent),
+                copy = ?(copy_done, copy_sent),
+                tiles = ?(tiles_done, tiles_sent),
+                "gpu teardown: queues not drained within timeout"
+            );
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -8389,9 +8514,7 @@ impl Host {
 
     /// The card's clock ([`CARD_CLOCK_US`]), made at the first send.
     fn card_clock(&self) -> Option<&'static CardClock> {
-        static CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
-        static WATCH: std::sync::Once = std::sync::Once::new();
-        let clock = CLOCK
+        let clock = CARD_CLOCK
             .get_or_init(|| {
                 // SAFETY: plain fences on our device.
                 let fence = || unsafe { self.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok();
@@ -8412,15 +8535,17 @@ impl Host {
                 })
             })
             .as_ref()?;
-        WATCH.call_once(|| {
+        CARD_CLOCK_WATCH.call_once(|| {
             for queue in [crate::queues::GRAPHICS, crate::queues::COMPUTE] {
                 let name = format!("mothercore-card-clock-{}", crate::queues::name(queue));
-                if let Err(e) = std::thread::Builder::new().name(name).spawn(move || card_clock_watch(clock, queue)) {
-                    tracing::warn!(error = %e, "card's clock: no thread; its idle times stay 0");
+                match std::thread::Builder::new().name(name).spawn(move || card_clock_watch(clock, queue)) {
+                    Ok(handle) => CARD_CLOCK_THREADS.lock().unwrap_or_else(|e| e.into_inner()).push(handle),
+                    Err(e) => tracing::warn!(error = %e, "card's clock: no thread; its idle times stay 0"),
                 }
                 let name = format!("mothercore-card-clock-{}-held", crate::queues::name(queue));
-                if let Err(e) = std::thread::Builder::new().name(name).spawn(move || card_clock_held(clock, queue)) {
-                    tracing::warn!(error = %e, "card's clock: no thread; its held times stay 0");
+                match std::thread::Builder::new().name(name).spawn(move || card_clock_held(clock, queue)) {
+                    Ok(handle) => CARD_CLOCK_THREADS.lock().unwrap_or_else(|e| e.into_inner()).push(handle),
+                    Err(e) => tracing::warn!(error = %e, "card's clock: no thread; its held times stay 0"),
                 }
             }
         });

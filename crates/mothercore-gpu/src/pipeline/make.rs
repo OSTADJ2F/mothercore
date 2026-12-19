@@ -1386,7 +1386,7 @@ fn wait_workers_paused() {
         return;
     }
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-    while FOREGROUND_MAKING.load(Ordering::SeqCst) > 0 {
+    while FOREGROUND_MAKING.load(Ordering::SeqCst) > 0 && !crate::SHUTTING_DOWN.load(Ordering::Acquire) {
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
     }
 }
@@ -2518,6 +2518,9 @@ fn start(p: &Arc<Pending>, priority: u8) {
 fn next(index: usize, workers: usize, slot: usize) -> Option<(Arc<Pending>, bool)> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
+        if crate::SHUTTING_DOWN.load(Ordering::Acquire) {
+            return None;
+        }
         if crate::host::on_wine() && FOREGROUND_MAKING.load(Ordering::SeqCst) > 0 {
             queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
             continue;
@@ -2662,6 +2665,8 @@ fn worker_stack() -> Option<usize> {
         None => crate::host::on_wine().then_some(64 << 20),
     }
 }
+
+static WORKER_JOINS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
 
 /// Starts the workers ([`worker_count`]) on first use.
 fn workers() -> bool {
@@ -2947,6 +2952,9 @@ fn spawn_worker() -> bool {
 }
 
 fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
+    if crate::SHUTTING_DOWN.load(Ordering::Acquire) {
+        return false;
+    }
     let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
     let mut builder = std::thread::Builder::new().name(format!("mothercore-pipelines-{slot}"));
     if let Some(stack) = worker_stack() {
@@ -2967,6 +2975,12 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
         // A replacement takes any pipeline, as a single worker would ([`role`]).
         let (index, steady) = hold_role.unwrap_or((0, 1));
         loop {
+            if crate::SHUTTING_DOWN.load(Ordering::Acquire) {
+                QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(slot);
+                WORKERS.fetch_sub(1, Ordering::Relaxed);
+                tracing::debug!(worker = slot, "host pipeline workers: one ends for shutdown");
+                return;
+            }
             if hold_role.is_some() && leaves(index, steady, holding_input()) {
                 QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(slot);
                 WORKERS.fetch_sub(1, Ordering::Relaxed);
@@ -3002,6 +3016,12 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
             if crate::host::on_wine() {
                 wait_workers_paused();
             }
+            if crate::SHUTTING_DOWN.load(Ordering::Acquire) {
+                p.maker.store(0, Ordering::Release);
+                QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(slot);
+                WORKERS.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
             let wine_gate = crate::host::on_wine().then(|| FOREGROUND_GATE.lock().unwrap_or_else(|e| e.into_inner()));
             let began = Instant::now();
             BUSY.fetch_add(1, Ordering::Relaxed);
@@ -3024,12 +3044,57 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
             finished(&p);
         }
     });
-    if let Err(e) = spawned {
-        tracing::warn!(error = %e, "host pipeline workers: one not started");
-        false
-    } else {
-        WORKERS.fetch_add(1, Ordering::Relaxed);
-        true
+    match spawned {
+        Ok(handle) => {
+            WORKER_JOINS.lock().unwrap_or_else(|e| e.into_inner()).push(handle);
+            WORKERS.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "host pipeline workers: one not started");
+            false
+        }
+    }
+}
+
+/// Bounded teardown for the pipeline workers: stop them from taking new work,
+/// wake every worker waiting on the queue or the Wine foreground gate, and join
+/// the ones that leave promptly. A thread stuck in a driver call past the short
+/// deadline is left detached so a hung driver cannot freeze process exit.
+pub(crate) fn shutdown() {
+    crate::SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    {
+        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        AVAILABLE.notify_all();
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let mut finished = Vec::new();
+        {
+            let mut joins = WORKER_JOINS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut keep = Vec::new();
+            for handle in joins.drain(..) {
+                if handle.is_finished() {
+                    finished.push(handle);
+                } else {
+                    keep.push(handle);
+                }
+            }
+            *joins = keep;
+        }
+        for handle in finished {
+            let _ = handle.join();
+        }
+        let remaining = WORKER_JOINS.lock().unwrap_or_else(|e| e.into_inner()).len();
+        if remaining == 0 {
+            return;
+        }
+        if Instant::now() >= deadline {
+            WORKER_JOINS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            tracing::warn!(workers = remaining, "host pipeline workers: teardown timeout, leaving stragglers");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 /// The workers' time since the start, in ns: waiting for a pipeline to

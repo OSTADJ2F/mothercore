@@ -1082,6 +1082,11 @@ pub fn render_phases_hooked() {
     make::render_phases_hooked();
 }
 
+/// Stops background pipeline workers at process teardown (`make::shutdown`).
+pub fn shutdown() {
+    make::shutdown();
+}
+
 /// Before the host device is made (`blobs::prepare_host`).
 pub(crate) fn prepare_host() {
     blobs::prepare_host();

@@ -443,10 +443,24 @@ pub fn run(
     let main =
         unsafe { image.clone().spawn_main(dlls, mothercore_hle::modules::placement::title_thread)? };
     mothercore_hle::playtime::track(&main, settings.with_file_name("playtime.txt"));
-    let code = main
-        .join()
-        .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !main.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let joined = if main.is_finished() {
+        Some(main.join().map_err(|_| anyhow::anyhow!("title main thread panicked"))?)
+    } else {
+        None
+    };
+    mothercore_gpu::shutdown();
     drop(_title_watchdog);
+    let code = match joined {
+        Some(result) => result?,
+        None => {
+            tracing::warn!("title main thread did not exit within 2 s; continuing teardown");
+            0
+        }
+    };
     println!("title exited with {code}");
     Ok(())
 }
