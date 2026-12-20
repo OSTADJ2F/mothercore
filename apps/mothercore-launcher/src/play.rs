@@ -168,15 +168,7 @@ pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
         "allow_gate_violations",
         if s.get("console") == "performance" && s.on("allow_gate_violations") { "on" } else { "off" }.into(),
     ));
-    file.push((
-        "overlay_style",
-        match s.get("overlay_style") {
-            "wide" => "wide",
-            "mini" => "mini",
-            _ => "classic",
-        }
-        .into(),
-    ));
+    file.push(("overlay_style", overlay_style_of(s.get("overlay_style")).into()));
     file.push(("perf_overlay", if s.on("perf_panel") { "1" } else { "0" }.into()));
     let menu_style = match s.get("menu_style") {
         "modern" | "rust" => "modern",
@@ -336,12 +328,7 @@ pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dls
         out.push(("allow_gate_violations", if matches!(v.as_str(), "on" | "1" | "true" | "yes") { "on".into() } else { "off".into() }));
     }
     if let Some(v) = st("overlay_style").or_else(|| mn("overlay_style")) {
-        let mode = match v.to_ascii_lowercase().as_str() {
-            "wide" | "medium" => "wide",
-            "mini" | "small" => "mini",
-            _ => "classic",
-        };
-        out.push(("overlay_style", mode.into()));
+        out.push(("overlay_style", overlay_style_of(&v).into()));
     }
     if let Some(v) = st("menu_style").or_else(|| mn("style")) {
         let style = match v.to_ascii_lowercase().as_str() {
@@ -397,6 +384,18 @@ pub fn f10_changes(before: &str, settings: &str, menu: &str, controls: &str, dls
         }
     }
     out
+}
+
+/// The overlay's style as the game's files and `MOTHERCORE_OVERLAY_STYLE` keep it (`classic`,
+/// `wide`, `mini`) from a value of the launcher's or of F10's: `medium` and `small` as F10 named
+/// them, and `steam`, Medium's value until 0.3.6-beta, which a `launcher.ini` of that time still
+/// holds. Anything else is `classic`.
+pub fn overlay_style_of(value: &str) -> &'static str {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "wide" | "medium" | "steam" => "wide",
+        "mini" | "small" => "mini",
+        _ => "classic",
+    }
 }
 
 /// The canonical launcher profile id from a shared/F10 value.
@@ -753,12 +752,7 @@ pub fn environment(s: &Settings, layer: &Layer, files_written: bool, stamp: &str
     };
     let bin = &layer.bin;
     set(&mut e, "MOTHERCORE_GAME_DIR", s.get("game_dir").trim().to_owned());
-    let overlay_style = match s.get("overlay_style") {
-        "wide" => "wide",
-        "mini" => "mini",
-        _ => "classic",
-    };
-    set(&mut e, "MOTHERCORE_OVERLAY_STYLE", overlay_style.to_owned());
+    set(&mut e, "MOTHERCORE_OVERLAY_STYLE", overlay_style_of(s.get("overlay_style")).to_owned());
     let profile = s.get("console").trim().to_ascii_lowercase();
     set(&mut e, "MOTHERCORE_PROFILE", profile.clone());
     let gate_override = profile == "performance" && s.on("allow_gate_violations");
@@ -1366,6 +1360,36 @@ mod tests {
         sync_files(&s, &layer).unwrap();
         assert!(!f10_changes_of(&layer, s.get("game_dir"), false).iter().any(|(k, _)| *k == "overlay_style"));
         assert_eq!(crate::options::value_in(&crate::options::read_text(&ini), "overlay_style").as_deref(), Some("mini"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `steam`, Medium's value until 0.3.6-beta, which a `launcher.ini` (or an F10 file) of that
+    /// time still holds, is Medium (`wide`) in the game's files and at the game's start, not Full.
+    #[test]
+    fn the_overlay_style_of_0_3_6_beta_medium_stays_medium() {
+        for (value, style) in [("steam", "wide"), (" Steam ", "wide"), ("wide", "wide"), ("medium", "wide"), ("mini", "mini"), ("small", "mini"), ("classic", "classic"), ("full", "classic"), ("", "classic")] {
+            assert_eq!(overlay_style_of(value), style, "{value:?}");
+        }
+        let dir = scratch("overlay-legacy");
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("MicrosoftGame.config"), "<TitleId>ABCDEF01</TitleId>").unwrap();
+        let layer = layer_in(&dir, false, false);
+        let mut s = Settings::default();
+        s.set("game_dir", game.to_str().unwrap());
+        s.set("overlay_style", "steam");
+        let e = environment(&s, &layer, true, "20260101-000000");
+        assert!(e.contains(&("MOTHERCORE_OVERLAY_STYLE".to_owned(), "wide".to_owned())), "{e:?}");
+        sync_files(&s, &layer).unwrap();
+        let ini = dir.join("data").join("ABCDEF01").join("settings.ini");
+        assert_eq!(crate::options::value_in(&crate::options::read_text(&ini), "overlay_style").as_deref(), Some("wide"));
+        assert!(launcher_in_sync(&s, &layer));
+        // An F10 of that time wrote `steam` to the file: it comes back as Medium.
+        s.set("overlay_style", "classic");
+        sync_files(&s, &layer).unwrap();
+        set_ini_values(&ini, &vec![("overlay_style", "steam".to_owned())]).unwrap();
+        let got = f10_changes_of(&layer, s.get("game_dir"), false);
+        assert!(got.contains(&("overlay_style", "wide".to_owned())), "{got:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

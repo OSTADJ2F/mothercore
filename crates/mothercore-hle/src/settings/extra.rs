@@ -414,7 +414,7 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
         "profile" => super::normalize_profile(&lower).and_then(|p| find(p)),
         "overlay_style" => match lower.as_str() {
             "full" => find("classic"),
-            "wide" | "medium" => find("wide"),
+            "wide" | "medium" | "steam" => find("wide"),
             "small" => find("mini"),
             _ => None,
         },

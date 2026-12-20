@@ -1361,6 +1361,10 @@ impl App {
                 .map(|v| ((*v).to_owned(), if *v == "1.0" { format!("{} ({})", self.num(v), t("v_sens_default")) } else { self.num(v) }))
                 .collect(),
             "audio_lock" => vec![("auto".into(), t("v_auto")), ("on".into(), t("v_on")), ("off".into(), t("v_off"))],
+            // The Display & Overlay chips' values, which no picker shows: listed so that a value F10
+            // picked is one the launcher offers ([`Self::take_f10_changes`]) and comes back to them.
+            "overlay_style" => vec![("classic".into(), "Full".into()), ("wide".into(), "Medium".into()), ("mini".into(), "Small".into())],
+            "menu_style" => vec![("new".into(), "New".into()), ("modern".into(), "Modern".into())],
             _ => Vec::new(),
         };
         pairs.into_iter().unzip()
@@ -2546,7 +2550,8 @@ impl App {
     fn settings_display_overlay(&mut self, ui: &mut egui::Ui) {
         head(ui, "Display & Overlay", true);
         {
-            let style_now = self.s.get("overlay_style").to_owned();
+            // As the game takes it: `steam`, Medium's value until 0.3.6-beta, is Medium here too.
+            let style_now = play::overlay_style_of(self.s.get("overlay_style"));
             let set_style = &mut self.s;
             card_why(
                 ui,
@@ -2565,7 +2570,7 @@ impl App {
                         if chip(ui, "Medium", style_now == "wide", 110.0, 32.0).clicked() {
                             set_style.set("overlay_style", "wide");
                         }
-                        if chip(ui, "Full", style_now != "wide" && style_now != "mini", 110.0, 32.0).clicked() {
+                        if chip(ui, "Full", style_now == "classic", 110.0, 32.0).clicked() {
                             set_style.set("overlay_style", "classic");
                         }
                     });
@@ -4634,6 +4639,37 @@ mod tests {
             // Nothing paints these frames: the textures they made are let go on purpose.
             output.textures_delta.clear();
         }
+    }
+
+    /// The overlay's and the menu's styles picked in F10 while the game ran come back to the
+    /// Display & Overlay chips: each is a value the launcher offers for its key ([`App::choices`]),
+    /// which [`App::take_f10_changes`] takes instead of passing over it as one it does not know;
+    /// `steam`, Medium's value in the F10 of 0.3.6-beta, comes back as Medium. Saved, the game's
+    /// files hold them as the launcher's own, and nothing is left to take.
+    #[test]
+    fn f10_overlay_and_menu_styles_come_back_to_the_launcher() {
+        let dir = folder("f10-styles", false, true);
+        std::fs::write(dir.join("game").join("MicrosoftGame.config"), "<TitleId>ABCDEF01</TitleId>").unwrap();
+        let (mut app, _ctx) = app_in(&dir);
+        assert!(app.save_settings());
+        let ini = dir.join("data").join("ABCDEF01").join("settings.ini");
+        let file = |key: &str| crate::options::value_in(&crate::options::read_text(&ini), key);
+        assert_eq!((file("overlay_style").as_deref(), file("menu_style").as_deref()), (Some("classic"), Some("new")));
+        assert!(!app.take_f10_changes());
+        for (f10_style, f10_menu, style, menu) in [
+            ("wide", "modern", "wide", "modern"),
+            ("mini", "new", "mini", "new"),
+            ("classic", "modern", "classic", "modern"),
+            ("steam", "new", "wide", "new"),
+        ] {
+            play::set_ini_values(&ini, &vec![("overlay_style", f10_style.to_owned()), ("menu_style", f10_menu.to_owned())]).unwrap();
+            assert!(app.take_f10_changes(), "F10's {f10_style} / {f10_menu} was not taken");
+            assert_eq!((app.s.get("overlay_style"), app.s.get("menu_style")), (style, menu));
+            assert!(app.save_settings());
+            assert_eq!((file("overlay_style").as_deref(), file("menu_style").as_deref()), (Some(style), Some(menu)));
+            assert!(!app.take_f10_changes(), "taken again after {f10_style} / {f10_menu}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

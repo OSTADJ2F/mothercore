@@ -39,10 +39,11 @@ pub enum Style {
 
 impl Style {
     /// Shared `overlay_style` / `MOTHERCORE_OVERLAY_STYLE`: `classic` (Full), `wide` (Medium),
-    /// `mini` (Small); aliases `full`, `medium`, `small` are accepted.
+    /// `mini` (Small); aliases `full`, `medium`, `small` are accepted, and `steam`, Medium's
+    /// value until 0.3.6-beta, which settings and launcher files of that time still hold.
     pub fn of(value: &str) -> Style {
         match value.trim().to_ascii_lowercase().as_str() {
-            "wide" | "medium" => Style::Wide,
+            "wide" | "medium" | "steam" => Style::Wide,
             "mini" | "small" => Style::Mini,
             _ => Style::Classic,
         }
@@ -364,6 +365,9 @@ fn overlay_style_parses_wide_and_defaults_classic() {
     assert_eq!(Style::of(""), Style::Classic);
     assert_eq!(Style::of("classic"), Style::Classic);
     assert_eq!(Style::of("other"), Style::Classic);
+    // Medium's value until 0.3.6-beta: still Medium, not the Full HUD.
+    assert_eq!(Style::of("steam"), Style::Wide);
+    assert_eq!(Style::of(" Steam "), Style::Wide);
 }
 
 #[test]
