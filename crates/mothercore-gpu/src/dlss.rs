@@ -521,21 +521,65 @@ pub fn answers() -> bool {
 }
 
 /// The render size on the path DLSS or FSR answers for an output of `width` x
-/// `height`: each side the scale taken of the output's, to the nearest
-/// line of the title's grid ([`GRID`]) that is not past the output's.
+/// `height` ([`scaled_size`]).
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
     let taken = taken();
     let scale = f64::from(f32::from_bits(taken as u32));
-    let side = |output: i32| {
-        let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
-        lines.min(output / GRID).max(1) * GRID
-    };
-    let (width, height) = (side(width), side(height));
+    let (width, height) = scaled_size(width, height, scale, upscaler_of(taken));
     // (Asked while the title's own upscaler runs, it is no size the title renders at.)
     if upscaler_of(taken) != OWN {
         crate::indirect::renders_at(width as u32, height as u32);
     }
     (width, height)
+}
+
+/// Each side of an output of `width` x `height` at `scale` for `upscaler`:
+/// the nearest line of the title's grid ([`GRID`]) that is not past the
+/// output's. Native DLSS (DLAA, scale 1) renders the output's own lines
+/// instead: 1080 is no multiple of the grid, and the grid cut it to 1072,
+/// a render size the output then stretched by 8 lines. Every scaled size
+/// and every other upscaler keeps the grid.
+/// (DLAA at the output's own size: ported from Tequila, GPL-3.0-or-later,
+/// see NOTICE.)
+fn scaled_size(width: i32, height: i32, scale: f64, upscaler: u32) -> (i32, i32) {
+    let unit = if upscaler == DLSS && scale == 1.0 { 1 } else { GRID };
+    let side = |output: i32| {
+        let lines = (f64::from(output) * scale / f64::from(unit) + 0.5).floor() as i32;
+        lines.min(output / unit).max(1) * unit
+    };
+    (side(width), side(height))
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::{DLSS, FSR, GRID, OWN, scaled_size};
+
+    #[test]
+    fn native_dlss_renders_the_output_size_even_off_the_grid() {
+        assert_eq!(scaled_size(1920, 1080, 1.0, DLSS), (1920, 1080));
+        assert_eq!(scaled_size(2560, 1080, 1.0, DLSS), (2560, 1080));
+        assert_eq!(scaled_size(3440, 1440, 1.0, DLSS), (3440, 1440));
+        assert_eq!(scaled_size(1366, 768, 1.0, DLSS), (1366, 768));
+    }
+
+    #[test]
+    fn scaled_sizes_and_other_upscalers_stay_on_the_grid() {
+        // The grid as before: whole tiles, never past the output.
+        assert_eq!(scaled_size(1920, 1080, 1.0, FSR), (1920, 1072));
+        assert_eq!(scaled_size(1920, 1080, 1.0, OWN), (1920, 1072));
+        for (w, h) in [(1920, 1080), (2560, 1440), (3440, 1440), (3840, 2160)] {
+            for scale in [f64::from(2.0f32 / 3.0), 0.58, 0.5, f64::from(1.0f32 / 3.0)] {
+                for upscaler in [DLSS, FSR] {
+                    let (rw, rh) = scaled_size(w, h, scale, upscaler);
+                    assert_eq!((rw % GRID, rh % GRID), (0, 0), "{w}x{h} at {scale} for {upscaler}");
+                    assert!(rw <= w && rh <= h && rw >= GRID && rh >= GRID, "{w}x{h} at {scale}");
+                }
+            }
+        }
+        // 1080 lines at Quality: 720 is on the grid; 1440 at Quality: 960.
+        assert_eq!(scaled_size(1920, 1080, f64::from(2.0f32 / 3.0), DLSS), (1280, 720));
+        assert_eq!(scaled_size(2560, 1440, f64::from(2.0f32 / 3.0), DLSS), (1712, 960));
+    }
 }
 
 // FidelityFX API constants (`ffx_api.h`, `ffx_upscale.h`).

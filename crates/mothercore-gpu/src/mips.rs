@@ -1747,11 +1747,11 @@ impl Store {
                 "the system reports no budget for the card's memory: nothing is kept, or up to MOTHERCORE_KEPT_MIPS_MB if set"
                     .into()
             });
-            self.limit = kept_limit(None, kept_cap());
+            self.limit = kept_cap().limit(None, self.kept_bytes, self.limit);
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit(Some(f.target()), kept_cap());
+        self.limit = kept_cap().limit(Some(&f), self.kept_bytes, self.limit);
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
@@ -1789,24 +1789,128 @@ impl Store {
     }
 }
 
-/// An explicit launch limit takes precedence over the target-based ceiling,
-/// with a budget for the card's memory (`target`) or without one (then
-/// nothing is kept unless the limit asks for it).
-fn kept_limit(target: Option<u64>, cap: Option<u64>) -> u64 {
-    match (cap, target) {
-        (Some(cap), _) => cap,
-        (None, Some(target)) => (target / 24).clamp(128 << 20, 512 << 20),
-        (None, None) => 0,
+/// The kept levels' ceiling with no launch limit and no policy, for the
+/// card's figures: a twenty-fourth of the target, between 128 and 512 MiB;
+/// on a tight budget ([`tight_budget`]) a forty-eighth, between 128 and
+/// 256 MiB, which leaves the streamed textures' heaps more of what little
+/// the card has.
+/// (The tight-budget ceiling: ported from Tequila, GPL-3.0-or-later; see NOTICE.)
+fn kept_limit(f: &crate::cardmem::Figures) -> u64 {
+    if tight_budget(f.budget) {
+        (f.target() / 48).clamp(128 << 20, 256 << 20)
+    } else {
+        (f.target() / 24).clamp(128 << 20, 512 << 20)
     }
 }
 
-/// `MOTHERCORE_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
-fn kept_cap() -> Option<u64> {
-    static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+/// A budget of at most 10 GiB: an 8 GB card's, or a 12 GB card's while other
+/// programs hold some of it. No budget reported is none.
+fn tight_budget(budget: u64) -> bool {
+    budget != 0 && budget <= 10 << 30
+}
+
+/// What sets the kept levels' ceiling ([`kept_cap`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeptCap {
+    /// [`kept_limit`].
+    Default,
+    /// `MOTHERCORE_KEPT_MIPS_MB`: this many bytes, with or without a budget.
+    Manual(u64),
+    /// `MOTHERCORE_KEPT_MIPS_AUTO_GB=2|4`: up to this many bytes, as the
+    /// card has spare.
+    Auto(u64),
+    /// `MOTHERCORE_TEXTURE_POLICY=vram` ([`crate::texture_policy`]).
+    Vram,
+}
+
+impl KeptCap {
+    /// A launch limit in MiB wins, then an automatic ceiling in GiB (2 or 4),
+    /// then the policy (`vram`).
+    fn parse(manual_mb: Option<&str>, auto_gb: Option<&str>, vram: bool) -> Self {
+        if let Some(bytes) = parse_kept_cap(manual_mb) {
+            return Self::Manual(bytes);
+        }
+        match auto_gb.map(str::trim) {
+            Some("2") => Self::Auto(2 << 30),
+            Some("4") => Self::Auto(4 << 30),
+            _ if vram => Self::Vram,
+            _ => Self::Default,
+        }
+    }
+
+    /// The ceiling for the card's `figures` (`None`: no budget reported), with
+    /// `kept` bytes kept now and `previous` the ceiling until now. A launch
+    /// limit stands with or without a budget (#2470 item 7); otherwise no
+    /// budget keeps nothing.
+    ///
+    /// The automatic ceilings grow into spare memory: `Auto` into half of
+    /// the spare under the target, up to half of what the budget has past
+    /// 8 GiB; `Vram` into all that the budget leaves past the policy's
+    /// headroom and the layer's reserve, counting the kept levels as theirs
+    /// (the card's use holds them). Neither chases every frame's figures:
+    /// while there is spare, a ceiling within 256 MiB of the last one keeps
+    /// the last one (or the new one, if lower).
+    /// (Ported from Tequila, GPL-3.0-or-later; see NOTICE.)
+    fn limit(self, figures: Option<&crate::cardmem::Figures>, kept: u64, previous: u64) -> u64 {
+        if let Self::Manual(bytes) = self {
+            return bytes;
+        }
+        let Some(f) = figures else { return 0 };
+        let base = kept_limit(f);
+        let max = match self {
+            Self::Default | Self::Manual(_) => return base,
+            _ if f.budget == 0 => return 0,
+            Self::Auto(max) => max,
+            Self::Vram => crate::texture_policy::kept_ceiling(f.budget, base),
+        };
+        let vram = self == Self::Vram;
+        let spare = f.target().saturating_sub(f.used).saturating_sub(f.reserve());
+        let (ceiling, next) = if vram {
+            let headroom = crate::texture_policy::headroom(f.budget);
+            let ceiling = max.min(f.budget.saturating_sub(headroom));
+            let available = f
+                .budget
+                .saturating_sub(f.used)
+                .saturating_add(kept)
+                .saturating_sub(headroom)
+                .saturating_sub(f.reserve());
+            (ceiling, ceiling.min(available))
+        } else {
+            let ceiling = max.min(f.budget.saturating_sub(8 << 30) / 2);
+            (ceiling, ceiling.min(kept.saturating_add(spare / 2)).max(base))
+        };
+        if spare > 0 && next > base && previous > base && previous.abs_diff(next) < 256 << 20 {
+            if vram { previous.min(next) } else { previous.min(ceiling) }
+        } else {
+            next
+        }
+    }
+}
+
+/// The kept levels' ceiling's setting, read once: `MOTHERCORE_KEPT_MIPS_MB=<n>`
+/// (MiB), else `MOTHERCORE_KEPT_MIPS_AUTO_GB=2|4`, else
+/// `MOTHERCORE_TEXTURE_POLICY`, else [`kept_limit`].
+fn kept_cap() -> KeptCap {
+    static CAP: std::sync::OnceLock<KeptCap> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        let cap = parse_kept_cap(std::env::var("MOTHERCORE_KEPT_MIPS_MB").ok().as_deref());
-        if let Some(bytes) = cap {
-            tracing::info!(mb = bytes >> 20, "kept mip levels: no more than this kept (MOTHERCORE_KEPT_MIPS_MB)");
+        let auto = std::env::var("MOTHERCORE_KEPT_MIPS_AUTO_GB").ok();
+        let cap = KeptCap::parse(
+            std::env::var("MOTHERCORE_KEPT_MIPS_MB").ok().as_deref(),
+            auto.as_deref(),
+            crate::texture_policy::vram(),
+        );
+        match cap {
+            KeptCap::Manual(bytes) => {
+                tracing::info!(mb = bytes >> 20, "kept mip levels: no more than this kept (MOTHERCORE_KEPT_MIPS_MB)")
+            }
+            KeptCap::Auto(bytes) => {
+                tracing::info!(gb = bytes >> 30, "kept mip levels: up to this as the card has room (MOTHERCORE_KEPT_MIPS_AUTO_GB)")
+            }
+            KeptCap::Default | KeptCap::Vram => {
+                if let Some(asked) = auto.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                    tracing::warn!("MOTHERCORE_KEPT_MIPS_AUTO_GB: {asked:?} is neither 2 nor 4; not used");
+                }
+            }
         }
         cap
     })
@@ -1819,23 +1923,81 @@ fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
 
 #[cfg(test)]
 mod kept_cap_tests {
-    use super::{kept_limit, parse_kept_cap};
+    use super::{KeptCap, parse_kept_cap};
+    use crate::cardmem::Figures;
+
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+
+    fn card(budget: u64, used: u64) -> Figures {
+        Figures { budget, system: budget, used }
+    }
+
+    fn default_at(budget: u64) -> u64 {
+        KeptCap::Default.limit(Some(&card(budget, 0)), 0, 0)
+    }
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
-        assert_eq!(kept_limit(Some(0), None), 128 << 20);
-        assert_eq!(kept_limit(Some(7680 << 20), None), 320 << 20);
-        assert_eq!(kept_limit(Some(u64::MAX), None), 512 << 20);
-        assert_eq!(kept_limit(Some(7680 << 20), Some(0)), 0);
-        assert_eq!(kept_limit(Some(7680 << 20), Some(1024 << 20)), 1024 << 20);
+        assert_eq!(default_at(0), 128 * MIB);
+        // Tight budgets: a forty-eighth of the target, 128..=256 MiB
+        // (8 GiB: target 7680 MiB; 10 GiB: 9600 MiB).
+        assert_eq!(default_at(2 * GIB), 128 * MIB);
+        assert_eq!(default_at(8 * GIB), 160 * MIB);
+        assert_eq!(default_at(10 * GIB), 200 * MIB);
+        // Past 10 GiB: a twenty-fourth, 128..=512 MiB, as before
+        // (12 GiB: target 11520 MiB).
+        assert_eq!(default_at(10 * GIB + 1), 400 * MIB);
+        assert_eq!(default_at(12 * GIB), 480 * MIB);
+        assert_eq!(default_at(24 * GIB), 512 * MIB);
+        assert_eq!(default_at(u64::MAX), 512 * MIB);
+        let card = card(8 * GIB, 0);
+        assert_eq!(KeptCap::parse(Some("0"), Some("4"), true).limit(Some(&card), 0, 0), 0);
+        assert_eq!(KeptCap::parse(Some("1024"), None, false).limit(Some(&card), 0, 0), GIB);
+        assert_eq!(KeptCap::parse(None, Some("8"), false), KeptCap::Default);
+        assert_eq!(KeptCap::parse(None, Some(" 2 "), true), KeptCap::Auto(2 * GIB));
+        assert_eq!(KeptCap::parse(None, None, true), KeptCap::Vram);
     }
 
     #[test]
     fn with_no_card_budget_only_an_explicit_limit_keeps_anything() {
-        assert_eq!(kept_limit(None, None), 0);
+        for cap in [KeptCap::Default, KeptCap::Auto(4 * GIB), KeptCap::Vram] {
+            assert_eq!(cap.limit(None, GIB, GIB), 0, "{cap:?}");
+        }
         // MOTHERCORE_KEPT_MIPS_MB still takes precedence (#2470 item 7).
-        assert_eq!(kept_limit(None, Some(256 << 20)), 256 << 20);
-        assert_eq!(kept_limit(None, Some(0)), 0);
+        assert_eq!(KeptCap::Manual(256 * MIB).limit(None, 0, 0), 256 * MIB);
+        assert_eq!(KeptCap::Manual(0).limit(None, 0, 0), 0);
+    }
+
+    #[test]
+    fn auto_grows_into_spare_memory_and_holds_still() {
+        let high = card(24 * GIB, 8 * GIB);
+        assert_eq!(KeptCap::Auto(2 * GIB).limit(Some(&high), 0, 0), 2 * GIB);
+        assert_eq!(KeptCap::Auto(4 * GIB).limit(Some(&high), 0, 0), 4 * GIB);
+        assert_eq!(KeptCap::Auto(4 * GIB).limit(Some(&card(16 * GIB, 4 * GIB)), 0, 0), 4 * GIB);
+        // A budget 256 MiB lower: the ceiling 128 MiB lower, held there.
+        let reduced = card(16 * GIB - 256 * MIB, 4 * GIB);
+        assert_eq!(KeptCap::Auto(4 * GIB).limit(Some(&reduced), 0, 4 * GIB), 4 * GIB - 128 * MIB);
+        // A budget of 8 GiB or less leaves the default.
+        let small = card(6 * GIB, 0);
+        assert_eq!(KeptCap::Auto(4 * GIB).limit(Some(&small), 0, 2 * GIB), KeptCap::Default.limit(Some(&small), 0, 0));
+        // No spare: back to the default.
+        assert_eq!(KeptCap::Auto(4 * GIB).limit(Some(&card(24 * GIB, 22 * GIB)), 0, 4 * GIB), 512 * MIB);
+        assert_eq!(KeptCap::Auto(4 * GIB).limit(Some(&card(0, 0)), GIB, 4 * GIB), 0);
+    }
+
+    #[test]
+    fn the_vram_policy_keeps_the_headroom_and_follows_the_room_left() {
+        // 16 GiB: ceiling three sixteenths (3 GiB), room enough for it.
+        assert_eq!(KeptCap::Vram.limit(Some(&card(16 * GIB, 4 * GIB)), 0, 0), 3 * GIB);
+        // A full card: nothing left past the headroom and the reserve.
+        assert_eq!(KeptCap::Vram.limit(Some(&card(16 * GIB, 15 * GIB)), GIB, 3 * GIB), 0);
+        // The kept levels count as the cache's own room: 1 GiB used by them.
+        // Room 16 - 12 + 1 - 1 (headroom) - 1 (reserve) = 3 GiB.
+        assert_eq!(KeptCap::Vram.limit(Some(&card(16 * GIB, 12 * GIB)), GIB, 0), 3 * GIB);
+        // Under 10 GiB the policy keeps the default ceiling at most.
+        let small = card(8 * GIB, 2 * GIB);
+        assert_eq!(KeptCap::Vram.limit(Some(&small), 0, 0), KeptCap::Default.limit(Some(&small), 0, 0));
     }
 
     #[test]

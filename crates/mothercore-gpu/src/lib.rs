@@ -149,6 +149,7 @@ mod pickwatch;
 mod texlevels;
 pub mod tdr;
 mod texture;
+mod texture_policy;
 mod titleviews;
 pub mod planes;
 mod stall;

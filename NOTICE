@@ -47,6 +47,14 @@ code came from:
   ported by boludoz), FIocker's single-hook form, and sov87's weather-fix
   (GPL-3.0-or-later, ported by maxdoorman); the story flags and their seasons
   from VI-Patch's Weather fix (ZiZc3, TaPiOn-, idarius).
+- Tequila (https://github.com/recompdev/tequila), tag v0.3.0 (commit 18c679d),
+  GPL-3.0-or-later, itself built on VODKA (https://github.com/skuza-oss/vodka),
+  by skuza and the larp community: native DLAA at the output's own size
+  (crates/mothercore-gpu/src/dlss.rs), the tight-budget, automatic and
+  budget-following ceilings of the kept mip levels (MOTHERCORE_KEPT_MIPS_AUTO_GB,
+  MOTHERCORE_TEXTURE_POLICY, crates/mothercore-gpu/src/texture_policy.rs) and
+  x86-64-v3 release builds (tools/build-release.ps1). Brought over by hand and
+  renamed to this tree.
 - The trees named in the NOTICE of the earlier Mothercore (branch
   perf/optimization of this repository), for the work brought over from it.
 

@@ -13,8 +13,12 @@
   Nothing from the game and no third-party binary is copied: the two folders
   to fill get a note of where their files come from.
 
-  Usage:  cargo build --release -p mothercore -p mothercore-launcher
+  Usage:  powershell -ExecutionPolicy Bypass -File tools\build-release.ps1
           powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Out C:\Games\Mothercore
+
+  (tools\build-release.ps1 builds x86-64-v3 code, as published; a plain
+  `cargo build --release -p mothercore -p mothercore-launcher` builds for the
+  baseline x86-64 level.)
 
   -Approved <folder>: a folder of launchers already shipped and found clean by antivirus
   programs, each named <key>.exe. The key is of the launcher's sources (apps\mothercore-launcher,
