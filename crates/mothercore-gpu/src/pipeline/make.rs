@@ -668,9 +668,11 @@ fn hold_none() -> bool {
     false
 }
 
+/// The hold [`hold_drawn`] chose, once it has (`true`: `drawn`, `false`: `all`).
+static HOLD_DRAWN: OnceLock<bool> = OnceLock::new();
+
 fn hold_drawn() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
+    *HOLD_DRAWN.get_or_init(|| {
         if hold_none() {
             return false;
         }
@@ -702,6 +704,19 @@ fn hold_drawn() -> bool {
     })
 }
 
+/// The hold for the startup log, without choosing it early (the choice reads the
+/// drawn list, which may not be loaded yet): [`hold_drawn`]'s choice once made,
+/// else what `MOTHERCORE_PIPELINE_HOLD` asks for (an asked `drawn` hold still
+/// falls back to `all` when the drawn list is short).
+fn hold_mode() -> &'static str {
+    match HOLD_DRAWN.get() {
+        Some(true) => "drawn",
+        Some(false) => "all",
+        None if parse_hold_drawn(std::env::var("MOTHERCORE_PIPELINE_HOLD").ok().as_deref()) => "drawn (asked)",
+        None => "all",
+    }
+}
+
 /// Entries the drawn list needs for a `drawn` hold ([`hold_drawn`]).
 const DRAWN_HOLD_MIN: usize = 200;
 
@@ -725,22 +740,39 @@ fn parse_hold_drawn(value: Option<&str>) -> bool {
 /// contend with gameplay recording threads, and every drawn pipeline is still
 /// compiled synchronously with zero dropped draws.
 /// Under Wine / vkd3d-proton the driver compiler serializes calls anyway; keep the background
-/// set small and let foreground title work go first.
+/// set small and let foreground title work go first. These are defaults only: an explicit
+/// `MOTHERCORE_PIPELINE_BACKGROUND_THREADS` ([`background_workers_for`]) or
+/// `MOTHERCORE_PRELOAD_THREADS` ([`wine_capped`]) value always wins.
 const WINE_WORKERS: usize = 2;
 const WINE_BACKGROUND_WORKERS: usize = 1;
 
-fn background_workers_for(count: usize, wine: bool) -> usize {
-    if wine { count.min(WINE_BACKGROUND_WORKERS) } else { count }
+/// An explicit `MOTHERCORE_PIPELINE_BACKGROUND_THREADS` count (0 to 32), if one is set.
+fn explicit_background_workers(value: Option<&str>) -> Option<usize> {
+    value.and_then(|v| v.trim().parse::<usize>().ok()).map(|n| n.clamp(0, 32))
+}
+
+/// The background workers: an explicit count wins, also under Wine, whose
+/// default is [`WINE_BACKGROUND_WORKERS`].
+fn background_workers_for(value: Option<&str>, wine: bool) -> usize {
+    if wine && explicit_background_workers(value).is_none() {
+        WINE_BACKGROUND_WORKERS
+    } else {
+        parse_background_workers(value)
+    }
 }
 
 fn background_workers() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();
-    let count = *COUNT.get_or_init(|| parse_background_workers(std::env::var("MOTHERCORE_PIPELINE_BACKGROUND_THREADS").ok().as_deref()));
-    background_workers_for(count, crate::host::on_wine())
+    *COUNT.get_or_init(|| {
+        background_workers_for(
+            std::env::var("MOTHERCORE_PIPELINE_BACKGROUND_THREADS").ok().as_deref(),
+            crate::host::on_wine(),
+        )
+    })
 }
 
 fn parse_background_workers(value: Option<&str>) -> usize {
-    value.and_then(|v| v.trim().parse::<usize>().ok()).map_or(BACKGROUND_WORKERS, |n| n.clamp(0, 32))
+    explicit_background_workers(value).unwrap_or(BACKGROUND_WORKERS)
 }
 
 const BACKGROUND_WORKERS: usize = 4;
@@ -2553,8 +2585,10 @@ fn next(index: usize, workers: usize, slot: usize) -> Option<(Arc<Pending>, bool
 /// while the title is held at its menu ([`hold_workers_for`]): the second
 /// count, of which those past the first leave when the hold ends.
 /// On AMD the default is capped at 8: the driver's compiler (amdxc64)
-/// crashes under parallel load (mothercore #208). An explicit
-/// `MOTHERCORE_PRELOAD_THREADS` (or `MOTHERCORE_PRELOAD_CPU`) value still wins:
+/// crashes under parallel load (mothercore #208). Under Wine the defaults are
+/// capped to [`WINE_WORKERS`] ([`wine_capped`]). An explicit
+/// `MOTHERCORE_PRELOAD_THREADS` (or `MOTHERCORE_PRELOAD_CPU` /
+/// `MOTHERCORE_PIPELINE_WORKERS`) value still wins over both caps:
 /// `low`, `medium`, `high`, `max` or a number.
 fn worker_count() -> (usize, usize) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -2576,7 +2610,8 @@ fn worker_count() -> (usize, usize) {
         Some(n) => (n, n),
         None => (default, hold_workers_for(logical, ram_gib)),
     };
-    if asked.is_none() && !crate::host::on_wine() && amd_host() {
+    let wine = crate::host::on_wine();
+    if asked.is_none() && !wine && amd_host() {
         workers = workers.min(8);
         while_held = while_held.min(8);
         tracing::info!(
@@ -2586,12 +2621,29 @@ fn worker_count() -> (usize, usize) {
             "host pipeline workers: AMD default capped at 8 (amdxc64 compiler crashes, mothercore #208; MOTHERCORE_PRELOAD_THREADS wins)"
         );
     }
-    if crate::host::on_wine() {
-        workers = workers.min(WINE_WORKERS);
-        while_held = while_held.min(WINE_WORKERS);
-    }
-    tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
+    let (workers, while_held) = wine_capped(workers, while_held, asked.is_some(), wine);
+    tracing::info!(
+        workers,
+        while_held,
+        background_workers = background_workers(),
+        hold = hold_mode(),
+        wine,
+        explicit_workers = asked.is_some(),
+        logical,
+        ram_gib = ?ram_gib,
+        "host pipeline workers: started"
+    );
     (workers, while_held)
+}
+
+/// Under Wine the default worker counts are capped to [`WINE_WORKERS`]; an
+/// explicit count (`asked`) is never capped.
+fn wine_capped(workers: usize, while_held: usize, asked: bool, wine: bool) -> (usize, usize) {
+    if wine && !asked {
+        (workers.min(WINE_WORKERS), while_held.min(WINE_WORKERS))
+    } else {
+        (workers, while_held)
+    }
 }
 
 /// Installed physical RAM in GiB (rounded down), or `None` if unavailable.
@@ -4393,6 +4445,23 @@ mod tests {
         assert_eq!(parse_background_workers(Some(" 4 ")), 4);
         assert_eq!(parse_background_workers(Some("0")), 0);
         assert_eq!(parse_background_workers(Some("99")), 32);
+    }
+
+    #[test]
+    fn explicit_worker_counts_win_under_wine() {
+        // Background workers: the Wine default is 1, an explicit count is kept.
+        assert_eq!(background_workers_for(None, false), BACKGROUND_WORKERS);
+        assert_eq!(background_workers_for(None, true), WINE_BACKGROUND_WORKERS);
+        assert_eq!(background_workers_for(Some("x"), true), WINE_BACKGROUND_WORKERS);
+        assert_eq!(background_workers_for(Some(" 4 "), true), 4);
+        assert_eq!(background_workers_for(Some("0"), true), 0);
+        assert_eq!(background_workers_for(Some("99"), true), 32);
+        assert_eq!(background_workers_for(Some("6"), false), 6);
+        // Makers: the Wine cap applies to defaults only.
+        assert_eq!(wine_capped(12, 16, false, true), (WINE_WORKERS, WINE_WORKERS));
+        assert_eq!(wine_capped(12, 16, true, true), (12, 16));
+        assert_eq!(wine_capped(12, 16, false, false), (12, 16));
+        assert_eq!(wine_capped(1, 1, false, true), (1, 1));
     }
 
     #[test]

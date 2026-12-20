@@ -47,6 +47,15 @@ impl Style {
             _ => Style::Classic,
         }
     }
+
+    /// The value `settings.ini` and `MOTHERCORE_OVERLAY_STYLE` keep for it.
+    pub fn value(self) -> &'static str {
+        match self {
+            Style::Classic => "classic",
+            Style::Wide => "wide",
+            Style::Mini => "mini",
+        }
+    }
 }
 
 /// Set from the in-game settings menu (`overlay_style`); 0 follows `MOTHERCORE_OVERLAY_STYLE`.
@@ -73,26 +82,53 @@ pub fn style() -> Style {
 
 /// Applies the shared `settings.ini` overlay keys at startup: `overlay_style`
 /// (`classic`/`wide`/`mini`) and `perf_overlay` (off/on or legacy `mini`).
+/// A `MOTHERCORE_OVERLAY_STYLE` that chooses ([`env_chooses_style`]; the
+/// launcher sets it on every Play) goes first: the file's style is then not
+/// applied, so an older file value cannot silently replace the launcher's
+/// choice. The in-game menu still changes the style at once ([`set_style`])
+/// and keeps it in the file.
 pub fn configure(overlay_style: Option<&str>, perf_overlay: Option<&str>) {
-    let mut style_given = false;
-    if let Some(style) = overlay_style {
-        let style = Style::of(style);
+    let env = std::env::var("MOTHERCORE_OVERLAY_STYLE").ok();
+    let env_chosen = env_chooses_style(env.as_deref());
+    if let Some(style) = start_style(env_chosen, overlay_style, perf_overlay) {
         set_style(style);
-        style_given = true;
+    } else if let Some(file) = overlay_style.filter(|file| env_chosen && Style::of(file) != style()) {
+        tracing::info!(
+            env = env.as_deref().unwrap_or_default(),
+            file,
+            "overlay: MOTHERCORE_OVERLAY_STYLE goes first; settings.ini overlay_style not applied"
+        );
     }
     if let Some(value) = perf_overlay {
-        let lower = value.trim().to_ascii_lowercase();
-        let size = match lower.as_str() {
+        let size = match value.trim().to_ascii_lowercase().as_str() {
             "" | "0" | "off" | "false" | "no" => Size::Off,
             "mini" | "small" => Size::Small,
             _ => Size::Medium,
         };
-        if matches!(lower.as_str(), "mini" | "small") {
-            set_style(Style::Mini);
-        } else if !style_given && lower == "medium" {
-            set_style(Style::Wide);
-        }
         set_start_size(size);
+    }
+}
+
+/// Whether `MOTHERCORE_OVERLAY_STYLE` chooses the style: set, and neither blank
+/// nor `default`.
+fn env_chooses_style(value: Option<&str>) -> bool {
+    value.map(str::trim).is_some_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"))
+}
+
+/// The style the shared file keys set at startup: none when the environment
+/// chooses (`env_chosen`); else a legacy `perf_overlay` of `mini`/`small`
+/// (Small), else `overlay_style`, else a legacy `perf_overlay` of `medium`
+/// (Medium).
+fn start_style(env_chosen: bool, overlay_style: Option<&str>, perf_overlay: Option<&str>) -> Option<Style> {
+    if env_chosen {
+        return None;
+    }
+    let legacy = perf_overlay.map(|v| v.trim().to_ascii_lowercase());
+    match legacy.as_deref() {
+        Some("mini" | "small") => Some(Style::Mini),
+        _ if overlay_style.is_some() => overlay_style.map(Style::of),
+        Some("medium") => Some(Style::Wide),
+        _ => None,
     }
 }
 
@@ -328,6 +364,27 @@ fn overlay_style_parses_wide_and_defaults_classic() {
     assert_eq!(Style::of(""), Style::Classic);
     assert_eq!(Style::of("classic"), Style::Classic);
     assert_eq!(Style::of("other"), Style::Classic);
+}
+
+#[test]
+fn launcher_overlay_style_goes_before_the_file() {
+    assert!(env_chooses_style(Some("wide")));
+    assert!(!env_chooses_style(None));
+    assert!(!env_chooses_style(Some("  ")));
+    assert!(!env_chooses_style(Some("Default")));
+    // The environment chooses: neither the file's style nor a legacy size replaces it.
+    assert_eq!(start_style(true, Some("mini"), Some("mini")), None);
+    assert_eq!(start_style(true, Some("classic"), None), None);
+    // No choice in the environment: the file, as before.
+    assert_eq!(start_style(false, Some("wide"), None), Some(Style::Wide));
+    assert_eq!(start_style(false, Some("wide"), Some("mini")), Some(Style::Mini));
+    assert_eq!(start_style(false, None, Some("medium")), Some(Style::Wide));
+    assert_eq!(start_style(false, Some("classic"), Some("medium")), Some(Style::Classic));
+    assert_eq!(start_style(false, None, Some("1")), None);
+    assert_eq!(start_style(false, None, None), None);
+    for style in [Style::Classic, Style::Wide, Style::Mini] {
+        assert_eq!(Style::of(style.value()), style);
+    }
 }
 
 /// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Both F9

@@ -178,6 +178,7 @@ unsafe extern "system" fn hook_spatial_init(
 ) -> u32 {
     let orig_addr = ORIGINAL.load(Ordering::Acquire);
     if orig_addr == 0 {
+        tracing::warn!("audio: spatial audio hook ran before its original initializer was set; reporting failure");
         return 0;
     }
     // SAFETY: `ORIGINAL` holds the trampoline created by `mothercore_loader::detour`
@@ -543,6 +544,7 @@ mod win_probe {
         };
         let count = unsafe { collection.GetCount() }.unwrap_or(0);
         if count == 0 {
+            tracing::warn!("audio: spatial fallback found no active render endpoint");
             return 0;
         }
 
@@ -550,6 +552,7 @@ mod win_probe {
         let mut candidates: Vec<CandidateInfo> = Vec::with_capacity(count as usize);
         for i in 0..count {
             let Ok(dev) = (unsafe { collection.Item(i) }) else {
+                tracing::warn!(index = i, "audio: spatial fallback could not open a render endpoint; skipped");
                 devices.push(None);
                 continue;
             };
@@ -607,6 +610,10 @@ mod win_probe {
             }
         }
 
+        tracing::warn!(
+            endpoints = count,
+            "audio: spatial fallback found no render endpoint that initializes; spatial audio stays off"
+        );
         0
     }
 

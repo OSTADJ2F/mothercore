@@ -51,7 +51,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging and this switch itself.
-const RUNTIME_ONLY: [&str; 26] = [
+const RUNTIME_ONLY: [&str; 41] = [
     "MOTHERCORE_PRELOAD",
     "MOTHERCORE_KEEP_GRAPHICS_PIPELINES",
     "MOTHERCORE_KEEP_DRAWN_PIPELINES",
@@ -90,6 +90,31 @@ const RUNTIME_ONLY: [&str; 26] = [
     "MOTHERCORE_MOUSE_CAMERA",
     "MOTHERCORE_KEYBOARD_DRIVING",
     "MOTHERCORE_VEHICLE_AUTO_CENTER",
+    // When pipelines are made and how many make them (`pipeline::make`): the
+    // hold and the worker counts schedule the making, they never reach a
+    // description. A tester's A/B of them kept throwing the manifest away.
+    "MOTHERCORE_PIPELINE_HOLD",
+    "MOTHERCORE_PIPELINE_BACKGROUND_THREADS",
+    "MOTHERCORE_PIPELINE_WORKERS",
+    // What the launcher sets on every Play beside the title's own choices:
+    // the overlay and menu looks, the mouse, process and thread priority,
+    // frame pacing, metrics, the monitor, the intro videos and the audio
+    // lock. Each is read in its own module (the overlay, the input module,
+    // the runtime, the queue, the frame pacer, metrics, the monitor, Bink,
+    // audio), none in a description or a translation's settings, so changing
+    // one of them in the launcher no longer starts the next run cold.
+    "MOTHERCORE_OVERLAY_STYLE",
+    "MOTHERCORE_PERF_OVERLAY",
+    "MOTHERCORE_MENU_STYLE",
+    "MOTHERCORE_MOUSE_SENS",
+    "MOTHERCORE_MOUSE_INVERT_Y",
+    "MOTHERCORE_PRIORITY",
+    "MOTHERCORE_MMCSS",
+    "MOTHERCORE_EVEN_PACING",
+    "MOTHERCORE_METRICS",
+    "MOTHERCORE_MONITOR",
+    "MOTHERCORE_SKIP_INTRO",
+    "MOTHERCORE_AUDIO_LOCK",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["MOTHERCORE_PRELOAD_", "MOTHERCORE_LOG_"];
@@ -102,7 +127,7 @@ const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["MOTHERCORE_PRELOAD_", "MOTHERCORE_LOG
 /// with its own rules). Not
 /// `MOTHERCORE_SHADER_REPLACE`, whose replacements a description is made from, nor
 /// `MOTHERCORE_GAME_DIR`, the title itself.
-const PLACES: [&str; 11] = [
+const PLACES: [&str; 12] = [
     "MOTHERCORE_DATA_DIR",
     "MOTHERCORE_CACHE_DIR",
     "MOTHERCORE_CAPTURE",
@@ -110,6 +135,7 @@ const PLACES: [&str; 11] = [
     "MOTHERCORE_CONTROLS_INI",
     "MOTHERCORE_DLSS_PATH",
     "MOTHERCORE_FSR_PATH",
+    "MOTHERCORE_XESS_PATH",
     "MOTHERCORE_DITTOSR_PATH",
     "MOTHERCORE_STREAMLINE_DIR",
     "MOTHERCORE_SDL_PATH",

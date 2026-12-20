@@ -243,7 +243,8 @@ pub(super) fn live_now(o: &Start) -> bool {
     match o.store {
         Store::VehicleAutoCenter => crate::vehicle::auto_center_hook_active(),
         Store::Sensitivity | Store::InvertY | Store::WheelInvert => true,
-        Store::Settings => false,
+        // The overlay style is painted anew at once ([`mothercore_gpu::overlay::perf::set_style`]).
+        Store::Settings => o.key == "overlay_style",
         Store::Menu => matches!(
             o.key,
             "display_mode" | "graphics_preset" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain"
@@ -293,6 +294,12 @@ pub(super) fn selection(s: &State, i: usize) -> Selection {
         Store::Menu => menu::value(s, o.key)
             .and_then(|k| o.values.iter().position(|(v, _)| *v == k))
             .unwrap_or_else(|| default_of(o)),
+        // What the overlay paints: the launcher's `MOTHERCORE_OVERLAY_STYLE` goes before the
+        // file at start, so the file's value can differ until F10 changes it.
+        Store::Settings if o.key == "overlay_style" => {
+            let live = mothercore_gpu::overlay::perf::style().value();
+            o.values.iter().position(|(v, _)| *v == live).unwrap_or_else(|| default_of(o))
+        }
         Store::Settings => {
             let raw = if o.key == "profile" {
                 super::file_value(s, "profile")
@@ -510,6 +517,8 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         }
         let note = if o.key == "allow_gate_violations" && value == "1" {
             format!("; {}", mothercore_core::i18n::text("look.start.allow_gate_violations.warning"))
+        } else if live_now(o) {
+            String::new()
         } else {
             " at the next start".to_owned()
         };
