@@ -66,8 +66,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_FEATURE_D3D12_OPTIONS, D3D12_FEATURE_DATA_D3D12_OPTIONS, D3D12_HEAP_DESC, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
     D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_NONE,
     D3D12_HEAP_FLAGS, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
-    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_HEAP_TIER_2, ID3D12Heap,
-    ID3D12Resource,
+    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_HEAP_TIER_2, ID3D12Device,
+    ID3D12Heap, ID3D12Resource,
 };
 
 const PAGE: usize = 64 << 10;
@@ -114,7 +114,9 @@ struct State {
     /// tried again.
     refused: Vec<(usize, usize, u64)>,
     /// The heaps of layouts the title let go, newest last, at most
-    /// [`SPARES`], for the next layout to be laid out in ([`reuse`]).
+    /// [`SPARES`], at Low priority ([`pool_priority`]), for the layout being
+    /// laid out now to take ([`reuse`]); what it does not take goes once the
+    /// card has settled for its placement ([`release_unused_spares`]).
     spares: Vec<ID3D12Heap>,
     /// The placement the card was last waited for before a spare was taken.
     settled: u64,
@@ -230,6 +232,30 @@ pub(crate) fn take_to_init() -> Vec<(windows::Win32::Graphics::Direct3D12::ID3D1
 /// The most heaps of let-go layouts kept for [`reuse`]: the last few
 /// placements (a mode and back finds the heap of the size it needs).
 const SPARES: usize = 3;
+
+/// The residency priority of a pool heap: [`crate::residency::Priority::Critical`]
+/// while it holds the current layout, and [`crate::residency::Priority::Low`]
+/// as soon as its layout is superseded, so WDDM evicts an old pool before the
+/// current layout's, until a later layout takes it back as a spare.
+fn pool_priority(current: bool) -> crate::residency::Priority {
+    if current { crate::residency::Priority::Critical } else { crate::residency::Priority::Low }
+}
+
+/// Sets `heap`'s residency priority to [`pool_priority`] of `current`, where
+/// the alias pool's heaps are prioritised ([`crate::residency::alias_pool`]).
+fn prioritise(device: &ID3D12Device, heap: &ID3D12Heap, current: bool) {
+    if crate::residency::alias_pool() {
+        crate::residency::set_heap(device, heap, pool_priority(current));
+    }
+}
+
+/// Lets go the spare heaps a layout change did not take: once the card has
+/// settled for the new placement (`settled`, [`place`] waits for it once
+/// before laying out), nothing in flight still reads them. Before then none
+/// are let go: they stay held at Low priority for a later layout to take.
+fn release_unused_spares<T>(spares: &mut Vec<T>, settled: bool) -> Vec<T> {
+    if settled { std::mem::take(spares) } else { Vec::new() }
+}
 
 /// The best spare for a heap of `desc`: of its flags, alignment at least
 /// its, the least size at least its.
@@ -365,32 +391,48 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
     let s = g.as_mut()?;
     if !s.layouts.iter().any(|l| l.range == range && l.placement == placement) {
         // The layouts of placements before this one go, and of reservations
-        // the title freed: their heaps stay with what is still placed in
-        // them (and, with [`reuse`], as spares).
+        // the title freed: their heaps are demoted to Low at once (the title
+        // has let those pools go; the system evicts them before the current
+        // layout's) and, with [`reuse`], stay as spares for the layout laid
+        // out below to take; what is still placed in them holds them.
         let live = crate::regions::pool_ranges();
         let (keep, gone): (Vec<Layout>, Vec<Layout>) =
             std::mem::take(&mut s.layouts).into_iter().partition(|l| l.placement == placement && live.contains(&l.range));
         s.layouts = keep;
+        let gone: Vec<ID3D12Heap> = gone.into_iter().flat_map(|l| l.heaps).collect();
+        if crate::residency::alias_pool() {
+            if let Some(host) = crate::host::host() {
+                for heap in &gone {
+                    prioritise(&host.device, heap, false);
+                }
+            }
+        }
         if reuse() {
-            s.spares.extend(gone.into_iter().flat_map(|l| l.heaps));
+            s.spares.extend(gone);
             let extra = s.spares.len().saturating_sub(SPARES);
             s.spares.drain(..extra);
+        } else {
+            drop(gone);
         }
         s.refused.retain(|r| r.2 == placement && live.contains(&(r.0, r.1)));
+        if !s.refused.contains(&(range.0, range.1, placement)) {
+            match lay_out(&s.members, range, placement, &mut s.spares) {
+                Ok(layout) => s.layouts.push(layout),
+                Err(Why::Busy) => {
+                    COUNT[BUSY].fetch_add(1, Relaxed);
+                }
+                Err(Why::NoHeap) => {
+                    COUNT[NO_HEAP].fetch_add(1, Relaxed);
+                    s.refused.push((range.0, range.1, placement));
+                }
+            }
+        }
+        // The spares this layout did not take go once the card has settled
+        // for this placement; none are kept for a later layout, which brings
+        // its own superseded heaps.
+        drop(release_unused_spares(&mut s.spares, s.settled == placement));
         if s.refused.contains(&(range.0, range.1, placement)) {
             return None;
-        }
-        match lay_out(&s.members, range, placement, &mut s.spares) {
-            Ok(layout) => s.layouts.push(layout),
-            Err(Why::Busy) => {
-                COUNT[BUSY].fetch_add(1, Relaxed);
-                return None;
-            }
-            Err(Why::NoHeap) => {
-                COUNT[NO_HEAP].fetch_add(1, Relaxed);
-                s.refused.push((range.0, range.1, placement));
-                return None;
-            }
         }
     }
     let layout = s.layouts.iter().find(|l| l.range == range && l.placement == placement)?;
@@ -685,6 +727,7 @@ fn lay_out(
         if let Some(i) = best_spare(&of_spares, &desc) {
             let heap = spares.remove(i);
             COUNT[REUSED].fetch_add(1, Relaxed);
+            prioritise(&host.device, &heap, true);
             crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n} (a let-go layout's)", range.0, range.1 - range.0));
             held += of_spares[i].0;
             heaps.push(heap);
@@ -719,9 +762,7 @@ fn lay_out(
         // `crate::resource` (`residency::for_texture_flags`), placed here
         // they take their heap's priority, which is theirs (high) unless
         // turned off (`residency::alias_pool`, MOTHERCORE_RESIDENCY_ALIAS_POOL=0).
-        if crate::residency::alias_pool() {
-            crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Critical);
-        }
+        prioritise(&host.device, &heap, true);
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
         held += desc.SizeInBytes;
         heaps.push(heap);
@@ -918,5 +959,23 @@ mod tests {
         assert_eq!(best_spare(&spares, &want(100 << 20, 4 << 20, any)), None);
         // Another kind's flags: only its own.
         assert_eq!(best_spare(&spares, &want(100 << 20, 64 << 10, rt)), Some(2));
+    }
+
+    #[test]
+    fn a_superseded_pool_is_demoted_to_low_and_released_after_settle() {
+        // A heap of a layout no longer current is Low; the layout laid out
+        // now raises a spare it takes back to Critical.
+        assert_eq!(pool_priority(false), crate::residency::Priority::Low);
+        assert_eq!(pool_priority(true), crate::residency::Priority::Critical);
+
+        // The spares a layout change did not take are not let go until the
+        // card has settled for the new placement, then all are.
+        let mut spares = vec![11usize, 22, 33];
+        let released = release_unused_spares(&mut spares, false);
+        assert!(released.is_empty());
+        assert_eq!(spares, [11, 22, 33]);
+        let released = release_unused_spares(&mut spares, true);
+        assert_eq!(released, [11, 22, 33]);
+        assert!(spares.is_empty());
     }
 }
