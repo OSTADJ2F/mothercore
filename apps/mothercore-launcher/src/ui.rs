@@ -540,23 +540,30 @@ impl App {
     }
 
     /// The launcher's choices that F10 changed since the last Play ([`play::f10_changes`]), taken
-    /// where the launcher's pages offer the value, so that they show what the game will use. Only
-    /// when the files F10 writes were touched after this launcher last saved its own ini
-    /// ([`play::f10_newer_than`]): a choice made here more recently stays, and reaches
+    /// where the launcher's pages offer the value, so that they show what the game will use and
+    /// the next Play passes them (`MOTHERCORE_OVERLAY_STYLE`, which goes first at the game's
+    /// start, among them). Only where no choice made here is newer: every launcher choice is in
+    /// the game's files ([`play::launcher_in_sync`]; then a value F10 wrote since is the newest of
+    /// its key), or the files F10 writes were touched after this launcher last saved its own ini
+    /// ([`play::f10_newer_than`]). A choice made here more recently stays, and reaches
     /// `settings.ini` at the next Play, instead of being silently overwritten by an older F10 state.
-    fn take_f10_changes(&mut self) {
-        let Some(layer) = self.root.layer.clone() else { return };
-        if !play::f10_newer_than(&layer, self.s.get("game_dir"), &self.root.ini()) {
-            return;
+    /// True when a choice was taken.
+    fn take_f10_changes(&mut self) -> bool {
+        let Some(layer) = self.root.layer.clone() else { return false };
+        if !play::launcher_in_sync(&self.s, &layer) && !play::f10_newer_than(&layer, self.s.get("game_dir"), &self.root.ini()) {
+            return false;
         }
         let dlss = self.has_nvidia && play::has_dlss(Some(&layer));
+        let mut taken = false;
         for (key, value) in play::f10_changes_of(&layer, self.s.get("game_dir"), dlss) {
             let (values, _) = self.choices(key);
             let offered = if values.is_empty() { value == "on" || value == "off" } else { values.contains(&value) };
-            if offered {
+            if offered && self.s.get(key) != value {
                 self.s.set(key, value);
+                taken = true;
             }
         }
+        taken
     }
 
     /// Whether the launcher speaks Chinese, so that the fonts carry Han characters.
@@ -1506,6 +1513,12 @@ impl App {
             return;
         }
         self.save_settings();
+        // What F10 changed while the game last ran (the overlay's style among them), taken once
+        // the files hold every choice made here: this start passes the game's newest choices,
+        // not the launcher's older ones over them.
+        if self.take_f10_changes() {
+            self.save_settings();
+        }
         match play::start(&self.s, &layer) {
             Ok(()) => {
                 if self.s.on("rpc") {
@@ -1777,6 +1790,7 @@ impl App {
             }
         }
         // This folder's game, looked for once a second (a process list each frame would cost).
+        let mut closed = false;
         if let Some(layer) = &self.root.layer
             && self.running.0.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1))
         {
@@ -1787,7 +1801,13 @@ impl App {
                 let preload_pid = p.run.child.id();
                 pids.retain(|pid| *pid != preload_pid);
             }
+            closed = !self.running.1.is_empty() && pids.is_empty();
             self.running = (Some(std::time::Instant::now()), pids);
+        }
+        // The game closed: what F10 changed while it ran shows on the launcher's pages now, so a
+        // choice made here starts from what the game last used.
+        if closed {
+            self.take_f10_changes();
         }
         // Smooth 60 FPS animation when focused, low-power refresh when unfocused/minimized.
         let focused = ctx.input(|i| i.focused);

@@ -51,7 +51,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging and this switch itself.
-const RUNTIME_ONLY: [&str; 41] = [
+const RUNTIME_ONLY: [&str; 43] = [
     "MOTHERCORE_PRELOAD",
     "MOTHERCORE_KEEP_GRAPHICS_PIPELINES",
     "MOTHERCORE_KEEP_DRAWN_PIPELINES",
@@ -115,6 +115,14 @@ const RUNTIME_ONLY: [&str; 41] = [
     "MOTHERCORE_MONITOR",
     "MOTHERCORE_SKIP_INTRO",
     "MOTHERCORE_AUDIO_LOCK",
+    // What a shaders preload (`--preload-shaders --headless`) sets in its own
+    // process before the identity is taken (`apps/mothercore` `run`): hidden
+    // windows with no display mode switch, and no controller haptics (which a
+    // play run takes from F10's `ds_haptics` instead). Neither reaches a
+    // description; left in, every play run threw away the manifest the
+    // preload had just written and held the start cold to make it again.
+    "MOTHERCORE_HEADLESS",
+    "MOTHERCORE_DS_HAPTICS",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["MOTHERCORE_PRELOAD_", "MOTHERCORE_LOG_"];
@@ -739,6 +747,31 @@ mod tests {
             let entries = decode(&bytes, &recording.identity())
                 .unwrap_or_else(|| panic!("{key} invalidated the manifest"));
             assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        }
+    }
+
+    /// A shaders preload sets `MOTHERCORE_HEADLESS=1` and `MOTHERCORE_DS_HAPTICS=0`
+    /// in its own process; a play run sets neither, or haptics from F10. The
+    /// manifest the preload writes is the one the next play run reads.
+    #[test]
+    fn a_preloads_manifest_serves_the_play_run() {
+        let env = |vars: &[(&str, &str)]| blob_env(vars.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))));
+        let shared: &[(&str, &str)] = &[("MOTHERCORE_PROFILE", "series-x"), ("VKD3D_CONFIG", "dxr")];
+        let preload: &[(&str, &str)] = &[("MOTHERCORE_PRELOAD", "1"), ("MOTHERCORE_HEADLESS", "1"), ("MOTHERCORE_DS_HAPTICS", "0")];
+        let preload_env = env(&[shared, preload].concat());
+        assert_eq!(preload_env, env(shared), "a preload's own variables are left out of the identity");
+        let plays: [&[(&str, &str)]; 3] = [&[], &[("MOTHERCORE_DS_HAPTICS", "1")], &[("MOTHERCORE_DS_HAPTICS", "0")]];
+        for haptics in plays {
+            assert_eq!(env(&[shared, haptics].concat()), preload_env, "{haptics:?}");
+        }
+        let base = parts();
+        let mut preloading = base.clone();
+        preloading.env.extend(env(preload));
+        let bytes = encode(&preloading.identity(), vec![(name(1), name(2))]);
+        let entries = decode(&bytes, &base.identity()).expect("the preload's manifest was thrown away");
+        assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        for knob in ["MOTHERCORE_HEADLESS", "MOTHERCORE_DS_HAPTICS", "mothercore_headless"] {
+            assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
     }
 

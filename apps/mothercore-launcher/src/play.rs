@@ -439,6 +439,22 @@ pub fn f10_newer_than(layer: &Layer, game_dir: &str, launcher_ini: &std::path::P
         .any(|t| t > saved)
 }
 
+/// Whether [`WRITTEN`] holds every value the launcher's choices (`s`) give the game's files: each
+/// choice made on the launcher's pages since reached them (it writes them at each save,
+/// [`sync_files`], and at each Play). Then a file value that differs from the record is one F10
+/// wrote after the launcher last wrote that key ([`f10_changes`]), and taking it overwrites no newer
+/// launcher choice, however the times of the files and of the launcher's ini fall
+/// ([`f10_newer_than`]). With no record (no title id, no save or Play yet) nothing is known.
+pub fn launcher_in_sync(s: &Settings, layer: &Layer) -> bool {
+    let Some(id) = crate::paths::title_id(s.get("game_dir")) else { return false };
+    let kept = crate::options::read_text(&layer.home.join("data").join(id).join(WRITTEN));
+    let (file, menu) = file_choices(s, Some(layer));
+    let controls = controls_choices(s);
+    [("settings", &file), ("menu", &menu), ("controls", &controls)].iter().all(|(name, values)| {
+        values.iter().all(|(k, v)| crate::options::value_in(&kept, &format!("{name}.{k}")).as_deref() == Some(v.as_str()))
+    })
+}
+
 /// The ultra quality switch turned off: the options it put at `ultra` back to the title's own,
 /// in the `settings.ini` of `game_dir`'s title (nothing where its id is not known).
 pub fn ultra_off(layer: &Layer, game_dir: &str) -> std::io::Result<()> {
@@ -1311,6 +1327,45 @@ mod tests {
         // No launcher ini yet: there is nothing newer to protect.
         std::fs::remove_file(&launcher_ini).unwrap();
         assert!(f10_newer_than(&layer, game_dir, &launcher_ini));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The overlay's style picked in F10 while the game ran comes back to the launcher whatever
+    /// the files' times, while every launcher choice is in the files, and the next Play passes
+    /// it (`MOTHERCORE_OVERLAY_STYLE` goes first at the game's start) instead of the older one.
+    #[test]
+    fn an_f10_overlay_style_comes_back_while_the_launcher_is_in_sync() {
+        let dir = scratch("f10-sync");
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("MicrosoftGame.config"), "<TitleId>ABCDEF01</TitleId>").unwrap();
+        let layer = layer_in(&dir, false, false);
+        let mut s = Settings::default();
+        s.set("game_dir", game.to_str().unwrap());
+        s.set("overlay_style", "classic");
+        // No save or Play yet: no record, nothing known.
+        assert!(!launcher_in_sync(&s, &layer));
+        sync_files(&s, &layer).unwrap();
+        assert!(launcher_in_sync(&s, &layer));
+        // F10 picks the wide panel while the game runs; the launcher's choices stay as they were.
+        let ini = dir.join("data").join("ABCDEF01").join("settings.ini");
+        set_ini_values(&ini, &vec![("overlay_style", "wide".to_owned())]).unwrap();
+        assert!(launcher_in_sync(&s, &layer));
+        let got = f10_changes_of(&layer, s.get("game_dir"), false);
+        assert!(got.contains(&("overlay_style", "wide".to_owned())), "{got:?}");
+        // Taken, the next Play starts the game with F10's choice, and writes it over nothing.
+        s.set("overlay_style", "wide");
+        let e = environment(&s, &layer, true, "20260101-000000");
+        assert!(e.contains(&("MOTHERCORE_OVERLAY_STYLE".to_owned(), "wide".to_owned())), "{e:?}");
+        sync_files(&s, &layer).unwrap();
+        assert!(launcher_in_sync(&s, &layer));
+        assert_eq!(crate::options::value_in(&crate::options::read_text(&ini), "overlay_style").as_deref(), Some("wide"));
+        // A launcher choice the files do not hold yet is newer than anything F10 wrote.
+        s.set("overlay_style", "mini");
+        assert!(!launcher_in_sync(&s, &layer));
+        sync_files(&s, &layer).unwrap();
+        assert!(!f10_changes_of(&layer, s.get("game_dir"), false).iter().any(|(k, _)| *k == "overlay_style"));
+        assert_eq!(crate::options::value_in(&crate::options::read_text(&ini), "overlay_style").as_deref(), Some("mini"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
