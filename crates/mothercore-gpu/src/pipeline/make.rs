@@ -394,19 +394,20 @@ impl Pending {
 
     /// Whether a `drawn` hold makes it before the title gets its input
     /// ([`hold_drawn`]): a graphics pipeline draws of earlier runs asked
-    /// for (the drawn list, [`drawn_list`]), a compute pipeline dispatches
-    /// of earlier runs asked for, and every compute pipeline while no
-    /// dispatch is listed (a list of the builds before this). A dispatch
-    /// with a compute pipeline not made waits for it whatever it costs
-    /// (what it writes is read by later passes and frames,
-    /// [`Pending::lasting`]); with the list those are the few the earlier
-    /// runs did not dispatch.
+    /// for (the drawn list, [`drawn_list`]), a quad mask variant whose base
+    /// is in that list, a compute pipeline dispatches of earlier runs asked
+    /// for, and every compute pipeline while no dispatch is listed (a list
+    /// of the builds before this). A dispatch with a compute pipeline not
+    /// made waits for it whatever it costs (what it writes is read by later
+    /// passes and frames, [`Pending::lasting`]); with the list those are the
+    /// few the earlier runs did not dispatch.
     fn first_lane(&self) -> bool {
         if self.computes() {
             let dispatched = dispatched_list();
             dispatched.is_empty() || dispatched.contains(&self.key)
         } else {
-            drawn_before(&self.key)
+            let drawn = drawn_list();
+            in_drawn_lane(&self.key, self.base.as_ref().map(|base| base.key.as_str()), drawn)
         }
     }
 
@@ -594,6 +595,12 @@ fn drawn_before(key: &str) -> bool {
     drawn_list().contains(key)
 }
 
+/// Whether a graphics pipeline is in the drawn hold's first lane: it was
+/// drawn before, or it is a quad mask variant whose base pipeline was.
+fn in_drawn_lane(key: &str, base: Option<&str>, drawn: &HashSet<String>) -> bool {
+    drawn.contains(key) || base.is_some_and(|base| drawn.contains(base))
+}
+
 /// The keys of the graphics pipelines draws of earlier runs asked for
 /// (`super::created::drawn`, `drawn-pipelines.txt`), read once; empty with
 /// `MOTHERCORE_KEEP_DRAWN_PIPELINES` off and in a preload run
@@ -613,6 +620,20 @@ fn drawn_list() -> &'static HashSet<String> {
             "pipelines: graphics pipelines draws asked for in earlier runs are kept resident (MOTHERCORE_KEEP_DRAWN_PIPELINES=0 to disable)"
         );
         drawn
+    })
+}
+
+/// The drawn-pipeline keys used to choose quad mask variants to prewarm.
+/// Unlike [`drawn_list`] this also reads the list in a preload run, where
+/// the drawn pipelines themselves are not kept resident; an explicit
+/// `MOTHERCORE_KEEP_DRAWN_PIPELINES=0` still turns it off.
+fn quad_drawn_list() -> &'static HashSet<String> {
+    static DRAWN: OnceLock<HashSet<String>> = OnceLock::new();
+    DRAWN.get_or_init(|| {
+        if !parse_keep_drawn_pipelines(std::env::var("MOTHERCORE_KEEP_DRAWN_PIPELINES").ok().as_deref()) {
+            return HashSet::new();
+        }
+        super::created::drawn()
     })
 }
 
@@ -1626,18 +1647,17 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
         p.world.store(true, Ordering::Relaxed);
     }
     queue(&p);
-    // `MOTHERCORE_QUAD_PREWARM`: a creation before the render phases (the menu's
-    // set, the world's load) has its quad mask variant queued with it, so
-    // that the hold and the load make both, and keep it (`keeps_quad_variant`,
-    // under the commit guard). Without it, on a start with no list of
-    // variants (a new install) each variant's first draw finds none: drawn
-    // whole with its base pipeline until the workers have made it
-    // (`BudgetedWait::SkipQuadVariant`, the dithered fade-in flickering), or
-    // made on the draw thread with `MOTHERCORE_QUAD_VARIANT_WAIT=1`. `shared` and
-    // the queue hand back the one already queued or made, so a variant is
-    // never queued twice.
-    if quad_prewarm()
-        && !PHASES_DONE.load(Ordering::Relaxed)
+    // A creation after the render phases (the title's in-play pipelines), or any
+    // creation with `MOTHERCORE_QUAD_PREWARM`, has its quad mask variant queued
+    // with it, so a fade-in draw does not find it unseen: the hold and the load
+    // make both and keep the variant (`keeps_quad_variant`, under the commit
+    // guard). Without it, on a start with no list of variants (a new install)
+    // each variant's first draw finds none: drawn whole with its base pipeline
+    // until the workers have made it (`BudgetedWait::SkipQuadVariant`, the
+    // dithered fade-in flickering), or made on the draw thread with
+    // `MOTHERCORE_QUAD_VARIANT_WAIT=1`. `shared` and the queue hand back the
+    // one already queued or made, so a variant is never queued twice.
+    if (quad_prewarm() || PHASES_DONE.load(Ordering::Relaxed))
         && let Some(g) = p.graphics.as_deref()
         && g.takes_quad_mask()
     {
@@ -1735,12 +1755,36 @@ fn in_world_load(hooked: bool, hold: bool, phases_done: bool, hold_ended_ms: u64
 /// second batch included, which the title itself creates only when its
 /// world loads.
 ///
-/// Prewarm quad mask variants ([`Pending::quad_of`]) only for pipeline
-/// keys a previous draw requested. Many pipelines share render targets
-/// with fading draws but never use the mask. A first request for a new
+/// Which prewarm rule selected a quad mask variant while reading the listed
+/// creations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListedQuadVariant {
+    Recorded,
+    Drawn,
+    Exhaustive,
+}
+
+/// The listed-pipeline quad prewarm rule: a recorded variant, or a base in the
+/// drawn list that can take the mask (default); `exhaustive` (explicit
+/// `MOTHERCORE_QUAD_PREWARM=1`) also takes every pipeline that can.
+fn listed_quad_variant(recorded: bool, drawn: bool, takes: bool, exhaustive: bool) -> Option<ListedQuadVariant> {
+    if recorded {
+        Some(ListedQuadVariant::Recorded)
+    } else if takes && drawn {
+        Some(ListedQuadVariant::Drawn)
+    } else if takes && exhaustive {
+        Some(ListedQuadVariant::Exhaustive)
+    } else {
+        None
+    }
+}
+
+/// Prewarm quad mask variants ([`Pending::quad_of`]) for pipelines a
+/// previous draw asked a variant of and for drawn-list bases that can take
+/// the mask; many other pipelines share render targets with fading draws but
+/// never use the mask. `MOTHERCORE_QUAD_PREWARM=1` ([`quad_prewarm`]) adds the
+/// variant of every pipeline that can take it. A first request for any other
 /// variant is handled by [`ready`], including its usual cache lookup.
-/// `MOTHERCORE_QUAD_PREWARM=1` ([`quad_prewarm`]) adds the variant of every
-/// pipeline that can take the mask.
 fn listed() {
     // What the hold is for, settled before anything is queued: a creation
     // queues in the first lane or behind it by it ([`start`]).
@@ -1758,7 +1802,9 @@ fn listed() {
         // passed over undescribed (`Pending::make`).
         super::manifest::load();
         let with_variant = super::created::quads();
-        let [mut queued, mut variants] = [0u64; 2];
+        let drawn_quad = quad_drawn_list();
+        let exhaustive = quad_prewarm();
+        let [mut queued, mut variants, mut recorded_variants, mut drawn_variants, mut guessed_variants] = [0u64; 5];
         // What is read here is also what the first save of the list needs
         // of the files (`super::created::seed`), so that the blobs' writer
         // does not read and key them again; only when both read whole.
@@ -1766,24 +1812,31 @@ fn listed() {
             let p = shared(pending);
             queue(&p);
             queued += 1;
-            // `MOTHERCORE_QUAD_PREWARM=1`: also every pipeline that can take the
-            // quad sample mask (the title's dithered fade-in), not only those
-            // an earlier run's draw asked a variant of. An unseen variant is
-            // not ready at its first fade-in draw: since v1.2.1 that draw is
-            // drawn whole with the base pipeline until the workers have made
-            // it (by default), or waits for it to be compiled on the draw
-            // thread, 0.3-1.8 s each (83 of one run's 93 in-play compiles),
-            // with `MOTHERCORE_QUAD_VARIANT_WAIT=1`. Prewarmed, it is made here and
-            // kept (`keeps_quad_variant`), so it is ready. Guessing is why it
-            // is opt-in: #109 narrowed the startup prewarm to the variants
-            // used before, as guessed ones caused real creations on warm
-            // starts. `takes_quad_mask` keeps the guess to pipelines that can
-            // take the mask at all.
-            if let Some(g) = p.graphics.as_deref()
-                && (with_variant.contains(p.key()) || (quad_prewarm() && g.takes_quad_mask()))
-            {
-                queue(&shared(Pending::quad_of(&p)));
-                variants += 1;
+            // Prewarm a quad mask variant when earlier runs recorded it, when its
+            // base is in the drawn list and can take the mask (default), or with
+            // `MOTHERCORE_QUAD_PREWARM=1` for every pipeline that can take it.
+            // An unseen variant is not ready at its first fade-in draw: since
+            // v1.2.1 that draw is drawn whole with the base pipeline until the
+            // workers have made it (by default), or waits for it to be compiled
+            // on the draw thread, 0.3-1.8 s each (83 of one run's 93 in-play
+            // compiles), with `MOTHERCORE_QUAD_VARIANT_WAIT=1`. Prewarmed, it is
+            // made here and kept (`keeps_quad_variant`), so it is ready. #109
+            // narrowed startup prewarm to previously used variants because
+            // guessing every variant caused real creations on warm starts;
+            // `takes_quad_mask` keeps the guess to pipelines that can take it.
+            if let Some(g) = p.graphics.as_deref() {
+                let takes = g.takes_quad_mask();
+                let recorded = with_variant.contains(p.key());
+                let drawn = takes && drawn_quad.contains(p.key());
+                if let Some(kind) = listed_quad_variant(recorded, drawn, takes, exhaustive) {
+                    queue(&shared(Pending::quad_of(&p)));
+                    variants += 1;
+                    match kind {
+                        ListedQuadVariant::Recorded => recorded_variants += 1,
+                        ListedQuadVariant::Drawn => drawn_variants += 1,
+                        ListedQuadVariant::Exhaustive => guessed_variants += 1,
+                    }
+                }
             }
             p
         }));
@@ -1803,6 +1856,9 @@ fn listed() {
             listed = queued + without_shader,
             queued,
             quad_mask_variants = variants,
+            quad_mask_recorded = recorded_variants,
+            quad_mask_drawn = drawn_variants,
+            quad_mask_guessed = guessed_variants,
             without_a_stored_shader = without_shader,
             ms = began.elapsed().as_millis() as u64,
             "pipelines: those of the title's creations in earlier runs are queued"
@@ -1818,12 +1874,14 @@ fn listed() {
 
 /// `MOTHERCORE_QUAD_PREWARM=1`: [`listed`] and [`created`] also prewarm the quad
 /// mask variant of every pipeline that can take the mask
-/// (`GraphicsState::takes_quad_mask`), not only those a draw asked for in an
-/// earlier run. Opt-in: upstream's #109 narrowed the startup prewarm to
-/// previously used variants because guessing caused real creations on warm
-/// starts. Since v1.2.1 every quad mask variant made is kept resident while
-/// the commit headroom holds (`keeps_quad_variant`), so the guessed ones cost
-/// memory too; the drawn-pipeline commit guard pauses that.
+/// (`GraphicsState::takes_quad_mask`): listed ones regardless of draw history,
+/// created ones before and after the render phases. The default prewarms the
+/// recorded variants, drawn-list bases at startup, and in-play creations.
+/// Opt-in: upstream's #109 narrowed startup prewarm to previously used variants
+/// because guessing every variant caused real creations on warm starts. Since
+/// v1.2.1 every quad mask variant made is kept resident while the commit
+/// headroom holds (`keeps_quad_variant`), so the guessed ones cost memory too;
+/// the drawn-pipeline commit guard pauses that.
 fn quad_prewarm() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -1840,8 +1898,8 @@ fn parse_quad_prewarm(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "1")
 }
 
-/// Quad mask variants queued with their pipeline's creation before the
-/// render phases (`MOTHERCORE_QUAD_PREWARM`).
+/// Quad mask variants queued with their pipeline's creation
+/// (`MOTHERCORE_QUAD_PREWARM` before the render phases, or after them).
 static QUAD_AT_CREATION: AtomicU64 = AtomicU64::new(0);
 
 /// Whether [`listed`] has queued all it had.
@@ -4083,6 +4141,26 @@ mod tests {
         assert!(!parse_quad_prewarm(Some("11")));
         assert!(parse_quad_prewarm(Some("1")));
         assert!(parse_quad_prewarm(Some(" 1 ")));
+    }
+
+    #[test]
+    fn listed_quad_variant_prewarms_recorded_and_drawn_bases_without_guessing() {
+        use ListedQuadVariant::{Drawn, Exhaustive, Recorded};
+        assert_eq!(listed_quad_variant(true, false, false, false), Some(Recorded));
+        assert_eq!(listed_quad_variant(false, true, true, false), Some(Drawn));
+        assert_eq!(listed_quad_variant(false, true, false, false), None);
+        assert_eq!(listed_quad_variant(false, false, true, false), None);
+        assert_eq!(listed_quad_variant(false, false, true, true), Some(Exhaustive));
+        assert_eq!(listed_quad_variant(true, false, true, true), Some(Recorded));
+    }
+
+    #[test]
+    fn drawn_lane_includes_a_quad_variant_whose_base_was_drawn() {
+        let drawn = HashSet::from(["base".to_owned()]);
+        assert!(in_drawn_lane("base", None, &drawn));
+        assert!(in_drawn_lane("variant", Some("base"), &drawn));
+        assert!(!in_drawn_lane("variant", None, &drawn));
+        assert!(!in_drawn_lane("variant", Some("other-base"), &drawn));
     }
 
     #[test]
