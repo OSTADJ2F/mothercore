@@ -4,6 +4,7 @@
 //! update) on threads of their own so that the window is never held.
 
 use std::collections::VecDeque;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -334,11 +335,86 @@ enum Goto {
     Status,
 }
 
+/// A file's cache key: its byte length and last write time, `None` where it is missing.
+type FileSig = (u64, Option<std::time::SystemTime>);
+
+fn file_sig(path: &std::path::Path) -> Option<FileSig> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+const LOG_TAIL_BYTES: u64 = 64 * 1024;
+const LOG_TAIL_LINES: usize = 200;
+
+/// The last `max_lines` lines of `path`, reading at most its last `window` bytes. When the read
+/// starts past the beginning, its first (partial) line is dropped.
+fn read_log_tail(path: &std::path::Path, window: u64, max_lines: usize) -> Vec<String> {
+    let Ok(mut file) = std::fs::File::open(path) else { return Vec::new() };
+    let Ok(len) = file.metadata().map(|m| m.len()) else { return Vec::new() };
+    let start = len.saturating_sub(window);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    if start > 0 && !lines.is_empty() {
+        lines.remove(0);
+    }
+    let n = lines.len();
+    if n > max_lines { lines[n - max_lines..].to_vec() } else { lines }
+}
+
+const SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+
+#[derive(Debug, PartialEq, Eq)]
+enum SaveTick {
+    Idle,
+    Wait(std::time::Duration),
+    Save,
+}
+
+/// Holds a dirty settings save until the settings have been unchanged for [`SAVE_DEBOUNCE`].
+#[derive(Default)]
+struct SaveDebounce {
+    pending: Option<(std::time::Instant, Settings)>,
+}
+
+impl SaveDebounce {
+    fn tick(&mut self, now: std::time::Instant, current: &Settings, saved: &Settings) -> SaveTick {
+        if current == saved {
+            self.pending = None;
+            return SaveTick::Idle;
+        }
+        if let Some((since, seen)) = self.pending.take() {
+            if &seen == current {
+                let elapsed = now.saturating_duration_since(since);
+                if elapsed >= SAVE_DEBOUNCE {
+                    return SaveTick::Save;
+                }
+                self.pending = Some((since, seen));
+                return SaveTick::Wait(SAVE_DEBOUNCE.saturating_sub(elapsed));
+            }
+        }
+        self.pending = Some((now, current.clone()));
+        SaveTick::Wait(SAVE_DEBOUNCE)
+    }
+
+    fn clear(&mut self) {
+        self.pending = None;
+    }
+}
+
 pub struct App {
     root: Root,
     lang: Lang,
     s: Settings,
     saved: Settings,
+    /// Defers disk writes while a setting is still being changed (slider drags).
+    save_debounce: SaveDebounce,
     /// The last write of `launcher.ini` failed and was already said once; cleared by the
     /// next write that lands.
     save_failed: bool,
@@ -388,6 +464,8 @@ pub struct App {
     power: (Option<std::time::Instant>, Option<&'static str>),
     /// The Mods page's list, read when the page is shown (again after a change or Refresh).
     mods_view: Option<ModsView>,
+    /// Parsed mod-load failures of the last `logs\play.log`, keyed by path and file signature.
+    mods_fail_cache: Option<(PathBuf, Option<FileSig>, Vec<mods::Failure>)>,
     /// Preloaded mods ticked for a single batch download.
     preload_sel: Vec<mods::PreloadKind>,
     /// The Game options page: what it shows, and the catalogue being asked for.
@@ -419,6 +497,7 @@ pub struct App {
     cache_rx: Option<Receiver<(u64, u64)>>,
     log_tail: Vec<String>,
     log_at: Option<std::time::Instant>,
+    log_sig: Option<FileSig>,
 }
 
 /// A `Preload Shaders` run: the child, its last `PRELOAD_PROGRESS` counts, and its state.
@@ -450,8 +529,14 @@ struct OptionsView {
     files: Option<options::Files>,
     values: options::Values,
     read: Option<std::time::Instant>,
+    /// (length, modified) of `files.settings`, `.menu`, `.controls` at the last read.
+    sig: Option<(Option<FileSig>, Option<FileSig>, Option<FileSig>)>,
     tab: usize,
     error: Option<String>,
+}
+
+fn options_sig(files: &options::Files) -> (Option<FileSig>, Option<FileSig>, Option<FileSig>) {
+    (file_sig(&files.settings), file_sig(&files.menu), file_sig(&files.controls))
 }
 
 /// What the Mods page shows of the mods folders.
@@ -499,6 +584,7 @@ impl App {
         };
         let mut app = App {
             saved: s.clone(),
+            save_debounce: SaveDebounce::default(),
             save_failed: false,
             theme_applied: s.get("theme").to_owned(),
             tray: None,
@@ -528,6 +614,7 @@ impl App {
             folder_rx: None,
             power: (None, None),
             mods_view: None,
+            mods_fail_cache: None,
             preload_sel: Vec::new(),
             opts: OptionsView::default(),
             running: (None, Vec::new()),
@@ -544,6 +631,7 @@ impl App {
             cache_rx: None,
             log_tail: Vec::new(),
             log_at: None,
+            log_sig: None,
             root,
         };
         app.take_f10_changes();
@@ -673,6 +761,7 @@ impl App {
         match self.s.save(&self.root.ini()) {
             Ok(()) => {
                 self.saved = self.s.clone();
+                self.save_debounce.clear();
                 self.save_failed = false;
                 if let Some(layer) = self.root.layer.clone() {
                     let _ = crate::play::sync_files(&self.s, &layer);
@@ -686,6 +775,14 @@ impl App {
                 }
                 false
             }
+        }
+    }
+
+    /// Writes a still-pending debounced save now (before something reads the files, or on exit).
+    fn flush_save(&mut self) {
+        self.save_debounce.clear();
+        if self.s != self.saved {
+            self.save_settings();
         }
     }
 
@@ -1844,6 +1941,7 @@ impl App {
         // The game closed: what F10 changed while it ran shows on the launcher's pages now, so a
         // choice made here starts from what the game last used.
         if closed {
+            self.flush_save();
             self.take_f10_changes();
         }
         // Smooth 60 FPS animation when focused, low-power refresh when unfocused/minimized.
@@ -2867,6 +2965,7 @@ impl App {
         ui.horizontal(|ui| {
             if button(ui, "Refresh", false, 110.0, 32.0).clicked() {
                 self.log_at = None;
+                self.log_sig = None;
             }
             if button(ui, "Open log folder", false, 150.0, 32.0).clicked() {
                 open = true;
@@ -2881,24 +2980,15 @@ impl App {
         }
         if self.log_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1)) {
             self.log_at = Some(std::time::Instant::now());
-            self.log_tail = match &self.root.layer {
-                Some(l) => {
-                    let p = l.home.join("logs").join("play.log");
-                    match std::fs::read_to_string(&p) {
-                        Ok(s) => {
-                            let lines: Vec<String> = s.lines().map(|x| x.to_owned()).collect();
-                            let n = lines.len();
-                            if n > 200 {
-                                lines[n - 200..].to_vec()
-                            } else {
-                                lines
-                            }
-                        }
-                        Err(_) => Vec::new(),
-                    }
-                }
-                None => Vec::new(),
-            };
+            let path = self.root.layer.as_ref().map(|l| l.home.join("logs").join("play.log"));
+            let sig = path.as_ref().and_then(|p| file_sig(p));
+            if sig.is_none() {
+                self.log_sig = None;
+                self.log_tail = Vec::new();
+            } else if self.log_sig != sig {
+                self.log_tail = path.as_ref().map(|p| read_log_tail(p, LOG_TAIL_BYTES, LOG_TAIL_LINES)).unwrap_or_default();
+                self.log_sig = sig;
+            }
         }
         ui.add_space(8.0);
         egui::Frame::new()
@@ -3874,6 +3964,7 @@ impl App {
         };
         let lang = self.lang;
         let (unavailable, not_written, next_start) = (self.t("opt_unavailable"), self.t("opt_not_written"), self.t("opt_next_start"));
+        self.flush_save();
         let o = &mut self.opts;
         if let Some((l, rx)) = &o.rx
             && let Ok(cat) = rx.try_recv()
@@ -3908,10 +3999,19 @@ impl App {
             return;
         };
         let o = &mut self.opts;
-        if o.files.as_ref() != Some(&files) || o.read.is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0) {
+        let sig = options_sig(&files);
+        if o.files.as_ref() != Some(&files) || o.read.is_none() {
             o.values = options::Values::read(&cat, &files);
             o.files = Some(files.clone());
+            o.sig = Some(sig);
             o.read = Some(std::time::Instant::now());
+        } else if o.read.is_some_and(|t| t.elapsed().as_secs_f32() >= 1.0) {
+            o.read = Some(std::time::Instant::now());
+            if o.sig.as_ref() != Some(&sig) {
+                o.values = options::Values::read(&cat, &files);
+                o.files = Some(files.clone());
+                o.sig = Some(sig);
+            }
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         o.tab = o.tab.min(cat.tabs.len().saturating_sub(1));
@@ -4077,6 +4177,24 @@ impl App {
         }
     }
 
+    /// The last `play.log`'s mod-load failures, parsed again only when the log's file signature changes.
+    fn mod_failures(&mut self, layer: &crate::paths::Layer) -> Vec<mods::Failure> {
+        let path = layer.home.join("logs").join("play.log");
+        let sig = file_sig(&path);
+        if let Some((cached_path, cached_sig, failures)) = &self.mods_fail_cache
+            && *cached_path == path && *cached_sig == sig
+        {
+            return failures.clone();
+        }
+        let failures = if sig.is_some() {
+            std::fs::read(&path).map(|b| mods::failures(&String::from_utf8_lossy(&b))).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.mods_fail_cache = Some((path, sig, failures.clone()));
+        failures
+    }
+
     /// The mods `mothercore.exe` loads from its mods folders, each with its switch (a mod turned off
     /// is renamed to `.off`), the switch for all of them, and the folder.
     fn page_mods(&mut self, ui: &mut egui::Ui) {
@@ -4089,8 +4207,8 @@ impl App {
             None => {
                 let dirs = mods::dirs(&layer);
                 let list = mods::list(&dirs);
-                let log = std::fs::read(layer.home.join("logs").join("play.log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-                let v = ModsView { failures: mods::failures(&log), dirs, list, opti: optiscaler::state(&layer.bin), available: mods::available(&mods::available_dir(&layer)) };
+                let failures = self.mod_failures(&layer);
+                let v = ModsView { failures, dirs, list, opti: optiscaler::state(&layer.bin), available: mods::available(&mods::available_dir(&layer)) };
                 self.mods_view = Some(v.clone());
                 v
             }
@@ -4629,9 +4747,20 @@ impl eframe::App for App {
             self.run(then, &ctx);
             ctx.request_repaint();
         }
-        if self.s != self.saved {
-            self.save_settings();
+        match self.save_debounce.tick(std::time::Instant::now(), &self.s, &self.saved) {
+            SaveTick::Idle => {}
+            SaveTick::Wait(wait) => ctx.request_repaint_after(wait),
+            SaveTick::Save => {
+                self.save_settings();
+                if self.s != self.saved {
+                    ctx.request_repaint_after(SAVE_DEBOUNCE);
+                }
+            }
         }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_save();
     }
 }
 
@@ -4895,5 +5024,73 @@ mod tests {
         frames(&mut app, &ctx, 2);
         assert_eq!(app.s.get("game_dir"), "D:\\G");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn log_tail_reads_short_files_and_keeps_the_last_lines() {
+        let dir = std::env::temp_dir().join(format!("mothercore-tail-short-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("play.log");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        assert_eq!(read_log_tail(&path, 1024, 200), vec!["one", "two", "three"]);
+        assert_eq!(read_log_tail(&path, 1024, 2), vec!["two", "three"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn log_tail_drops_the_partial_first_line_when_cut_mid_line() {
+        let dir = std::env::temp_dir().join(format!("mothercore-tail-mid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("play.log");
+        let content = "first line\nsecond line\nthird line\n";
+        std::fs::write(&path, content).unwrap();
+        let window = 20;
+        assert!(content.len() as u64 > window);
+        assert_eq!(read_log_tail(&path, window, 200), vec!["third line"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn log_tail_drops_a_cut_multi_byte_char_with_the_partial_line() {
+        let dir = std::env::temp_dir().join(format!("mothercore-tail-utf8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("play.log");
+        let content = "ααα\nβββ\n";
+        std::fs::write(&path, content).unwrap();
+        let window = 9;
+        assert!(content.len() as u64 > window);
+        assert_eq!(read_log_tail(&path, window, 200), vec!["βββ"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn log_tail_of_a_missing_file_is_empty() {
+        let dir = std::env::temp_dir().join(format!("mothercore-tail-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(read_log_tail(&dir.join("play.log"), 1024, 200).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_save_debounce_waits_for_half_a_second_of_quiet() {
+        use std::time::{Duration, Instant};
+        let mut debounce = SaveDebounce::default();
+        let saved = Settings::default();
+        let mut current = saved.clone();
+        let t0 = Instant::now();
+        assert_eq!(debounce.tick(t0, &current, &saved), SaveTick::Idle);
+        current.set("vsync", "on");
+        assert_eq!(debounce.tick(t0, &current, &saved), SaveTick::Wait(Duration::from_millis(500)));
+        assert_eq!(debounce.tick(t0 + Duration::from_millis(300), &current, &saved), SaveTick::Wait(Duration::from_millis(200)));
+        // Another change restarts the wait.
+        current.set("resolution", "1920x1080");
+        assert_eq!(debounce.tick(t0 + Duration::from_millis(300), &current, &saved), SaveTick::Wait(Duration::from_millis(500)));
+        assert_eq!(debounce.tick(t0 + Duration::from_millis(799), &current, &saved), SaveTick::Wait(Duration::from_millis(1)));
+        assert_eq!(debounce.tick(t0 + Duration::from_millis(800), &current, &saved), SaveTick::Save);
+        assert_eq!(debounce.tick(t0 + Duration::from_millis(800), &current, &current), SaveTick::Idle);
     }
 }
