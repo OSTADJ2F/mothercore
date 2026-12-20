@@ -3446,6 +3446,10 @@ impl<'a> Lower<'a> {
             }) || lane_constant_masks(x.st)
                 // (a branch the wave takes together asks the wave)
                 || !x.st.wide.is_empty();
+            // `v_readfirstlane_b32` takes its value from the first live lane of the console's wave: the
+            // host declares the console's wave size where it can run it (below). Only the width is
+            // pinned, not console lane order, which is `console_lanes`.
+            let first_lane_reads = insts().any(|i| i.name() == "v_readfirstlane_b32");
             let mut wave = if x.native.wave64 { 64 } else { 32 };
             let group = cs.threads.iter().product::<u32>();
             let one_wave = group <= wave;
@@ -3589,7 +3593,12 @@ impl<'a> Lower<'a> {
                 gone_slot = Some(s.lds_dwords);
                 s.lds_dwords += group.div_ceil(32);
             }
-            if console_lanes || one_wave && s.lds_dwords > 0 {
+            if console_lanes
+                || one_wave && s.lds_dwords > 0
+                // (a host of at most 32 lanes refuses `WaveSize(64)`: there a console wave64 program
+                // that only reads first lanes keeps the host's width, as before)
+                || first_lane_reads && !(wave == 64 && host_uses_wave32())
+            {
                 s.wave_size = Some(wave);
             }
         }
@@ -17250,6 +17259,122 @@ mod int_image_load_tests {
         ] {
             assert_eq!(super::user_zero_for(nvidia, stage), wanted, "nvidia {nvidia}, {stage:?}");
         }
+    }
+
+    #[test]
+    fn readfirstlane_sets_console_wave_size() {
+        // `v_readfirstlane_b32` pins the console wave size without `console_lanes` (target
+        // 7b2c3c1db2298f44 / CS_ShadowTileBalanceRTCost). `s0` feeds the stored `v0`.
+        let body = [
+            vop1(0x002, 0, 256 + 5), // v_readfirstlane_b32 s0, v5
+            vop1(0x001, 0, 0),       // v_mov_b32 v0, s0
+        ];
+        let lowered = lower_image_load_cs_with(image_load_2d(5, 1, 16, 1), &body);
+        assert_eq!(lowered.wave_size, Some(32), "v_readfirstlane_b32 sets wave_size");
+    }
+
+    #[test]
+    fn readfirstlane_wave64_needs_a_64_lane_host() {
+        // A 32-lane host refuses `WaveSize(64)`: a console wave64 program that only reads first
+        // lanes keeps the host's width (`wave_size` stays `None`); a 64-lane host declares 64.
+        fn lower_wave64_cs(body: &[u32]) -> super::Lowered {
+            let mut words = vec![s_mov_b32(5, 0x80), s_mov_b32(7, 0x80)];
+            words.extend_from_slice(&s_load_dwordx4(8, 4));
+            words.extend_from_slice(&s_load_dwordx8(16, 6));
+            for i in 0..4u8 {
+                words.push(vop1(0x001, i + 1, i as u16));
+            }
+            words.extend_from_slice(&image_load_2d(5, 1, 16, 1));
+            words.extend_from_slice(body);
+            words.extend_from_slice(&buffer_store_dword(0, 8, 0));
+            words.push(S_ENDPGM);
+            let native = NativeProgram {
+                stage: HwStage::Cs,
+                wave64: true,
+                vgprs: 8,
+                layout: vec![
+                    RootParam {
+                        root: RootType::Constants,
+                        table_offset_dwords: 0,
+                        sgprs: 4,
+                        base_register: 0,
+                        user_data: 0,
+                        slot: 0,
+                    },
+                    RootParam {
+                        root: RootType::Table,
+                        table_offset_dwords: 0,
+                        sgprs: 1,
+                        base_register: 0,
+                        user_data: 4,
+                        slot: 1,
+                    },
+                    RootParam {
+                        root: RootType::Table,
+                        table_offset_dwords: 0,
+                        sgprs: 1,
+                        base_register: 0,
+                        user_data: 6,
+                        slot: 2,
+                    },
+                ],
+                used: vec![
+                    UsedResource {
+                        kind: ResourceType::Uav,
+                        root: RootType::Table,
+                        table_offset_dwords: 0,
+                        lower_bound: 0,
+                        stride: 0,
+                        dwords: 4,
+                        user_data: 4,
+                        slot: 1,
+                    },
+                    UsedResource {
+                        kind: ResourceType::Srv,
+                        root: RootType::Table,
+                        table_offset_dwords: 0,
+                        lower_bound: 0,
+                        stride: 0,
+                        dwords: 8,
+                        user_data: 6,
+                        slot: 2,
+                    },
+                ],
+                io: StageIo::Cs(ComputeIo {
+                    rsrc2: 7 << 1,
+                    threads: [64, 1, 1],
+                }),
+                code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            };
+            let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+            let st = structure::structure(&p).expect("structure");
+            let res = resource::track(&p, &native.layout, native.stage, Some(&st))
+                .expect("resource::track");
+            let stage_io = io::raise(&p, &native).expect("io::raise");
+            super::lower(&super::Parts {
+                native: &native,
+                p: &p,
+                st: &st,
+                io: &stage_io,
+                res: &res,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                prims: Vec::new(),
+                mesh_stride: 0,
+            })
+            .expect("lower")
+        }
+        let body = [
+            vop1(0x002, 0, 256 + 5), // v_readfirstlane_b32 s0, v5
+            vop1(0x001, 0, 0),       // v_mov_b32 v0, s0
+        ];
+        let was = crate::emit::lower::TEST_HOST_WAVE32.replace(Some(true));
+        let wave32_host = lower_wave64_cs(&body);
+        crate::emit::lower::TEST_HOST_WAVE32.set(Some(false));
+        let wave64_host = lower_wave64_cs(&body);
+        crate::emit::lower::TEST_HOST_WAVE32.set(was);
+        assert_eq!(wave32_host.wave_size, None, "a 32-lane host keeps its width");
+        assert_eq!(wave64_host.wave_size, Some(64), "a 64-lane host pins wave64");
     }
 
     fn emit_image_load_cs(body: &[u32]) -> Vec<u8> {
