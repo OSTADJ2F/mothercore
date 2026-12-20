@@ -204,20 +204,34 @@ pub fn title_id(game_dir: &str) -> Option<String> {
     (id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_ascii_uppercase())
 }
 
+/// The files in `dir`'s tree and their rounded total size in MB, counted in one walk.
+pub fn folder_stats(dir: &Path) -> (u64, u64) {
+    fn walk(d: &Path, files: &mut u64, bytes: &mut u64) {
+        if *files > 300_000 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(d) else { return };
+        for e in entries.flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => walk(&e.path(), files, bytes),
+                Ok(_) => {
+                    *files += 1;
+                    if let Ok(m) = e.metadata() {
+                        *bytes = bytes.saturating_add(m.len());
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    let (mut files, mut bytes) = (0, 0);
+    walk(dir, &mut files, &mut bytes);
+    (files, (bytes + (1 << 19)) >> 20)
+}
+
 /// The size of a folder's files, in MB (rounded).
 pub fn folder_mb(dir: &Path) -> u64 {
-    fn walk(d: &Path) -> u64 {
-        let Ok(entries) = std::fs::read_dir(d) else { return 0 };
-        entries
-            .flatten()
-            .map(|e| match e.file_type() {
-                Ok(t) if t.is_dir() => walk(&e.path()),
-                Ok(_) => e.metadata().map_or(0, |m| m.len()),
-                Err(_) => 0,
-            })
-            .sum()
-    }
-    (walk(dir) + (1 << 19)) >> 20
+    folder_stats(dir).1
 }
 
 /// Whether a process named `mothercore.exe` (the game) runs.

@@ -351,8 +351,14 @@ pub struct App {
     /// When the window hid to the tray; the game must be seen running before its end brings
     /// the window back.
     tray_since: Option<std::time::Instant>,
-    /// What setup lacks, read once a frame (the header, the PLAY buttons and Enter go by it).
+    /// What setup lacks, cached and refreshed only when setup may have changed (the header,
+    /// the PLAY buttons and Enter go by it).
     setup: Option<Missing>,
+    /// The game folder `setup` (and `game`) were last read for, and when.
+    setup_dir: String,
+    setup_at: Option<std::time::Instant>,
+    /// The game-file state cached from the last setup refresh.
+    game: GameExe,
     /// Where the Game page is to go next, once drawn.
     goto: Option<Goto>,
     /// A first start on an NVIDIA card still waits for its DLSS upscaler default (DLSS or the
@@ -410,6 +416,7 @@ pub struct App {
     /// Library numbers), and the Logs page's last-read log tail.
     cache_files: u64,
     cache_at: Option<std::time::Instant>,
+    cache_rx: Option<Receiver<(u64, u64)>>,
     log_tail: Vec<String>,
     log_at: Option<std::time::Instant>,
 }
@@ -499,6 +506,9 @@ impl App {
             s,
             lang,
             setup: None,
+            setup_dir: String::new(),
+            setup_at: None,
+            game: GameExe::Missing,
             goto: None,
             nv_default_pending: first_open && has_nvidia,
             rate_custom: false,
@@ -531,11 +541,13 @@ impl App {
             preload: None,
             cache_files: 0,
             cache_at: None,
+            cache_rx: None,
             log_tail: Vec::new(),
             log_at: None,
             root,
         };
         app.take_f10_changes();
+        app.refresh_setup();
         app
     }
 
@@ -604,7 +616,7 @@ impl App {
         if self.tray.is_none() {
             return;
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
         let acts: Vec<crate::tray::Act> = match &self.tray {
             Some(t) => std::iter::from_fn(|| t.act.try_recv().ok()).collect(),
             None => Vec::new(),
@@ -627,7 +639,7 @@ impl App {
         }
         if self.tray.is_some()
             && self.tray_since.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(3))
-            && !paths::game_running()
+            && self.running.1.is_empty()
         {
             self.tray_show(ctx);
         }
@@ -789,7 +801,7 @@ impl App {
             }
             Then::ClearCache(dir) => {
                 services::clear_cache(&dir);
-                self.cache_mb = None;
+                self.invalidate_cache_stats();
             }
             Then::MoveCache(from, to) => {
                 if paths::game_running() {
@@ -843,7 +855,27 @@ impl App {
     }
 
     fn game_state(&self) -> GameExe {
-        paths::game_exe(self.s.get("game_dir"))
+        self.game
+    }
+
+    /// Re-reads the game folder and Agility SDK once and caches the result; called at startup,
+    /// when the game folder or a dependency changes, and after a throttle, never every frame.
+    fn refresh_setup(&mut self) {
+        self.game = paths::game_exe(self.s.get("game_dir"));
+        self.setup = self.missing();
+        self.setup_dir = self.s.get("game_dir").to_owned();
+        self.setup_at = Some(std::time::Instant::now());
+    }
+
+    /// Refreshes setup only when the game folder changed or the cached answer is stale.
+    fn poll_setup(&mut self) {
+        const SETUP_REFRESH: std::time::Duration = std::time::Duration::from_secs(5);
+        let dir = self.s.get("game_dir");
+        let changed = self.setup_dir != dir;
+        let stale = self.setup_at.is_none_or(|at| at.elapsed() >= SETUP_REFRESH);
+        if changed || stale {
+            self.refresh_setup();
+        }
     }
 
     /// The first thing setup lacks before the game can start, or `None`: the layer, then the game's
@@ -1739,11 +1771,11 @@ impl App {
                     self.say(e, Kind::Warning);
                 }
                 (Some(Work::MoveCache(_, to)), Ok(_)) => {
-                    self.cache_mb = None;
+                    self.invalidate_cache_stats();
                     self.say(fmt(self.t("m_cache_moved"), &[&to.display().to_string()]), Kind::Info);
                 }
                 (Some(Work::MoveCache(..)), Err(e)) => {
-                    self.cache_mb = None;
+                    self.invalidate_cache_stats();
                     self.say(fmt(self.t("m_cache_move_bad"), &[&e]), Kind::Warning);
                 }
                 (Some(Work::OptiScaler(part, _)), result) => {
@@ -1764,6 +1796,7 @@ impl App {
                 }
                 (Some(Work::Deps(_)), Ok(lines)) => {
                     self.nvidia_default();
+                    self.refresh_setup();
                     self.say(fmt(self.t("m_deps_done"), &[&lines.join("
 ")]), Kind::Info);
                 }
@@ -1816,12 +1849,12 @@ impl App {
         // Smooth 60 FPS animation when focused, low-power refresh when unfocused/minimized.
         let focused = ctx.input(|i| i.focused);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        if !minimized && focused {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
-        } else if !minimized {
-            ctx.request_repaint_after(std::time::Duration::from_millis(66));
-        } else {
+        if self.tray.is_some() || minimized {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        } else if focused {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         if self.task.is_some() || matches!(self.check, Check::Checking(_)) || self.hw_rx.is_some() || self.folder_rx.is_some() || self.tdr.1.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -2466,33 +2499,55 @@ impl App {
         });
     }
 
-    /// Counts the on-disk shader cache (files and megabytes) for the sidebar and
-    /// the Library numbers. Cheap enough at this size to run every few seconds.
+    /// Starts counting the on-disk shader cache (files and megabytes) on a worker thread, so a
+    /// large cache never blocks the UI thread.
     fn refresh_cache_stats(&mut self) {
-        fn walk(dir: &std::path::Path, count: &mut u64) {
-            if *count > 300_000 {
-                return;
-            }
-            let Ok(rd) = std::fs::read_dir(dir) else { return };
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    walk(&p, count);
-                } else {
-                    *count += 1;
-                }
-            }
-        }
         let Some(layer) = self.root.layer.clone() else {
+            self.cache_rx = None;
             self.cache_files = 0;
             self.cache_mb = Some(0);
+            self.cache_at = Some(std::time::Instant::now());
             return;
         };
         let dir = paths::cache_dir(&layer.home, self.s.get("cache_dir"));
-        let mut count = 0u64;
-        walk(&dir, &mut count);
-        self.cache_files = count;
-        self.cache_mb = Some(paths::folder_mb(&dir));
+        let (tx, rx) = channel();
+        self.cache_rx = Some(rx);
+        self.cache_at = Some(std::time::Instant::now());
+        std::thread::spawn(move || {
+            let _ = tx.send(paths::folder_stats(&dir));
+        });
+    }
+
+    /// Takes a finished background cache count, and starts a new one at startup, after an
+    /// invalidation, or every 60 seconds. Never blocks the UI thread.
+    fn poll_cache_stats(&mut self) {
+        if let Some(rx) = &self.cache_rx {
+            match rx.try_recv() {
+                Ok((files, mb)) => {
+                    self.cache_rx = None;
+                    self.cache_files = files;
+                    self.cache_mb = Some(mb);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.cache_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        const CACHE_STATS_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+        if self.cache_rx.is_none()
+            && self.cache_at.is_none_or(|at| at.elapsed() >= CACHE_STATS_EVERY)
+        {
+            self.refresh_cache_stats();
+        }
+    }
+
+    /// Drops the cached cache count and any in-flight scan after the cache changed.
+    fn invalidate_cache_stats(&mut self) {
+        self.cache_rx = None;
+        self.cache_at = None;
+        self.cache_files = 0;
+        self.cache_mb = None;
     }
 
     /// Settings: four clean sub-tabs - Profiles, Display & Overlay, Launch, Advanced.
@@ -3341,9 +3396,6 @@ impl App {
     fn status(&mut self, ui: &mut egui::Ui) {
         let layer = self.root.layer.clone();
         let l = layer.as_ref();
-        if self.cache_mb.is_none() && let Some(layer) = l {
-            self.cache_mb = Some(paths::folder_mb(&paths::cache_dir(&layer.home, self.s.get("cache_dir"))));
-        }
         #[derive(Clone, Copy, PartialEq)]
         enum Dot {
             Good,
@@ -4017,7 +4069,7 @@ impl App {
         } else {
             self.s.set("cache_dir", to.display().to_string().trim_end_matches('\\'));
         }
-        self.cache_mb = None;
+        self.invalidate_cache_stats();
         let mb = paths::folder_mb(&from);
         if from != to && mb > 0 {
             let ask = fmt(self.t("m_cache_move"), &[&mb.to_string(), &to.display().to_string()]);
@@ -4528,13 +4580,12 @@ impl eframe::App for App {
         self.poll(&ctx);
         self.poll_preload(&ctx);
         self.tray_poll(&ctx);
-        // What setup lacks, read once for this frame: the sidebar's logo, both PLAY buttons and Enter go by it.
-        self.setup = self.missing();
+        // What setup lacks, from the cached check (refreshed only when the folder or a
+        // dependency changes, or after a throttle): the sidebar's logo, PLAY buttons and Enter
+        // go by it. Cache stats are polled non-blocking from the worker thread.
+        self.poll_setup();
+        self.poll_cache_stats();
         let enter = self.keys(&ctx);
-        if self.cache_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5)) {
-            self.refresh_cache_stats();
-            self.cache_at = Some(std::time::Instant::now());
-        }
         egui::Panel::left("sidebar").exact_size(232.0).resizable(false).frame(egui::Frame::new().fill(c::side())).show(ui, |ui| self.sidebar(ui));
         egui::Panel::bottom("footer").exact_size(56.0).resizable(false).frame(egui::Frame::new().fill(c::base())).show(ui, |ui| self.footer(ui, &ctx, 0.0));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c::page())).show(ui, |ui| {
